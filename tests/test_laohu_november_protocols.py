@@ -579,7 +579,8 @@ class LaohuUpscalerContractTests(unittest.IsolatedAsyncioTestCase):
         client = FakeAsyncClient([{"id": "upscale-task"}], [])
         upload = AsyncMock(return_value="https://upload.example/source.mp4")
         save_result = AsyncMock(return_value="/api/results/upscaled.mp4")
-        with patch.object(main.httpx, "AsyncClient", return_value=client), \
+        with patch.object(main, "provider_env_key_value", return_value="fixture-key"), \
+             patch.object(main.httpx, "AsyncClient", return_value=client), \
              patch.object(main, "ai_money_upload_reference", new=upload), \
              patch.object(main, "video_output_urls", return_value=["https://cdn.example/upscaled.mp4"]), \
              patch.object(main, "save_remote_video_to_output", new=save_result):
@@ -820,7 +821,8 @@ class LaohuNovemberHttpFlowTests(unittest.IsolatedAsyncioTestCase):
         profile = ai_money_profile_from_model_id("seedream-v5.5-layer-decomposition", "image_generation")
         profile["provider_id"] = "ai-money"
         profile["validation_mode"] = "strict"
-        with patch.object(main.httpx, "AsyncClient", return_value=client), \
+        with patch.object(main, "provider_env_key_value", return_value="fixture-key"), \
+             patch.object(main.httpx, "AsyncClient", return_value=client), \
              patch.object(main, "get_api_provider", return_value=provider), \
              patch.object(main, "resolve_model_capability_request", return_value=profile), \
              patch.object(main.MODEL_CAPABILITY_REGISTRY, "platform_parameters", return_value={}), \

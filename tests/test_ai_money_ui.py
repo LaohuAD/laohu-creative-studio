@@ -30,7 +30,7 @@ class AiMoneyUiTests(unittest.TestCase):
 
         self.assertIn("const AI_MONEY_DEFAULT_BASE_URL = 'https://api.lao-hu.com';", script)
         self.assertIn("const order = ['modelscope', 'runninghub', 'volcengine', 'ai-money', 'agnes'];", script)
-        self.assertIn("/static/images/ai-money.png", script)
+        self.assertIn('<span class="provider-logo-name">老胡的模型小屋</span>', script)
         self.assertIn("https://api.lao-hu.com/sign-up?aff=460d", script)
         self.assertIn("const AI_MONEY_HOME_URL = 'https://api.lao-hu.com/';", script)
         for path in ('keys', 'wallet', 'usage-logs', 'sign-in'):

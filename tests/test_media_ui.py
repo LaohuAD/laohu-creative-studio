@@ -158,7 +158,9 @@ syncCapabilityNumericControls(control,32);assert.equal(peer.value,'32');assert.e
 
     def test_import_remaps_nested_node_references_without_altering_source(self):
         source=(ROOT/'static/js/smart-canvas.js').read_text()
-        helper=source[source.index('function remapImportedWorkflowNodeRefs'):source.index('function insertSmartWorkflowIntoCanvas')]
+        markers = source[source.index('function modelTextMentionPattern'):source.index('function selectedModelReference')]
+        markers += source[source.index('function modelTextMarker('):source.index('function modelMentionSources(')]
+        helper=markers+source[source.index('function remapImportedWorkflowNodeRefs'):source.index('function insertSmartWorkflowIntoCanvas')]
         code="const assert=require('node:assert/strict');\n"+helper+"""
 const original={id:'a',resultVersions:[{runInputRefs:[{nodeId:'b',url:'/api/results/r'}]}],promptDraftHtml:'<span data-node-id="b">ref</span>',other:'ordinary prose'};
 const mapped=remapImportedWorkflowNodeRefs(original,new Map([['a','new-a'],['b','new-b']]));

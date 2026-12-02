@@ -2450,8 +2450,8 @@ console.log(JSON.stringify([matches(mixed,'image_generation',{{image:0}}),matche
         self.assertTrue(bindings)
         self.assertTrue(all(item["canonical_family_id"] == "series-image-seedream" for item in bindings))
         by_model = {item["match"]["model_id"]:item["display_mode"] for item in bindings}
-        self.assertEqual(by_model["5.0Pro"], "5.0 · Pro · 文生图／图生图")
-        self.assertEqual(by_model["5.0"], "5.0 · 文生图／图生图")
+        self.assertEqual(by_model["5.0Pro"], "5.0 Pro · 文生图 / 图生图")
+        self.assertEqual(by_model["5.0"], "5.0 · 文生图 / 图生图")
         self.assertNotIn("5.0 · Pro · 图生图 / 5.0 · Pro · 文生图", by_model.values())
 
     def test_text_model_aliases_are_grouped_into_the_nine_requested_families(self):
@@ -3149,7 +3149,8 @@ console.log(JSON.stringify({
         self.assertIn("setSmartNodeOverlayOwner(composer, subject.id)", source)
         self.assertIn("setSmartNodeOverlayOwner(promptPresetPanel, nodeId)", source)
         self.assertIn("setSmartNodeOverlayOwner(promptTemplatePanel, nodeId)", source)
-        self.assertIn(".image-node,.smart-node-owned-overlay,.composer", source)
+        self.assertIn("const nodeEl = e.target.closest('.image-node')", source)
+        self.assertIn("e.target.closest('.smart-node-owned-overlay,.composer,", source)
 
     def test_composer_follows_node_and_repositions_after_params_render(self):
         source = (ROOT / "static/js/smart-canvas.js").read_text(encoding="utf-8")

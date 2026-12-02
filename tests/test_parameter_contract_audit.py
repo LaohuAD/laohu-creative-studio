@@ -82,7 +82,7 @@ console.log(JSON.stringify(failures));
 const fs=require('fs');
 const source=fs.readFileSync('static/js/smart-canvas.js','utf8');
 const start=source.indexOf('function capabilityParameterControlKind(');
-const end=source.indexOf('function renderCapabilityUnsetChoice(',start);
+const end=source.indexOf('function capabilityParameterIcon(',start);
 function capabilityParameterSemantic(key){return key;}
 eval(source.slice(start,end));
 console.log(JSON.stringify({

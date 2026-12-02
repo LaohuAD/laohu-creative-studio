@@ -1389,7 +1389,9 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
         self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id=article-settings&mode=article-settings"})
         self.wait_for(lambda: self.evaluate("typeof canvas!=='undefined' && canvas?.id==='article-settings' && typeof createNodeFromMenu==='function'"), "文章配置图未加载")
         self.evaluate("openCreateMenu({clientX:350,clientY:200});document.querySelector('[data-create-type=material]').click();true")
-        self.wait_for(lambda: self.evaluate("!!document.querySelector('#smartTextEditorModal.open [data-text-editor-input]')"), "文本输入没有直接打开编辑器")
+        self.assertFalse(self.evaluate("!!document.querySelector('#smartTextEditorModal.open')"), "新建素材应保留画布选中状态")
+        self.evaluate("beginSmartInlineTextEdit(nodes.at(-1).id,0);true")
+        self.wait_for(lambda: self.evaluate("!!document.querySelector('#smartTextEditorModal.open [data-text-editor-input]')"), "主动编辑素材后未打开编辑器")
         self.assertEqual(self.evaluate("document.querySelector('[data-text-editor-title]').textContent"), '素材')
         self.assertTrue(self.evaluate("!!document.querySelector('#smartTextEditorModal [data-text-editor-upload]')"))
         for width in (1440, 390):
@@ -1425,7 +1427,7 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
     def test_material_editor_upload_preserves_cancelled_draft_and_replaces_same_node(self):
         self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id=article-settings&mode=article-settings"})
         self.wait_for(lambda: self.evaluate("typeof canvas!=='undefined' && canvas?.id==='article-settings'"), "文章配置图未加载")
-        self.evaluate("createNodeFromMenu('material');document.querySelector('[data-text-editor-input]').value='上传前的文字草稿';true")
+        self.evaluate("beginSmartInlineTextEdit(createNodeFromMenu('material').id,0);document.querySelector('[data-text-editor-input]').value='上传前的文字草稿';true")
         node_id = self.evaluate("smartTextEditorState.nodeId")
         self.evaluate("document.querySelector('[data-text-editor-upload]').click();document.querySelector('[data-material-file-picker]').dispatchEvent(new Event('cancel'));true")
         self.wait_for(lambda: self.evaluate("!smartTextEditorState.uploading"), "取消选择后未恢复编辑")
@@ -1444,7 +1446,7 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
         self.assertEqual(self.evaluate("nodes[0].sourceKind"), 'input')
         self.assertTrue(self.evaluate("nodes[0].resultVersions.some(v=>v.images?.[0]?.text==='上传前的文字草稿')"), '替换前草稿没有保留为版本')
         self.assertEqual(self.write_paths.count('/api/ai/upload'), 1)
-        self.evaluate("createNodeFromMenu('material');document.querySelector('[data-creation-notes]').value='这张图的使用说明';document.querySelector('[data-text-editor-upload]').click();var picker=document.querySelector('[data-material-file-picker]');var dt=new DataTransfer();dt.items.add(new File(['fixture'],'reference.png',{type:'image/png'}));picker.files=dt.files;picker.dispatchEvent(new Event('change'));true")
+        self.evaluate("beginSmartInlineTextEdit(createNodeFromMenu('material').id,0);document.querySelector('[data-creation-notes]').value='这张图的使用说明';document.querySelector('[data-text-editor-upload]').click();var picker=document.querySelector('[data-material-file-picker]');var dt=new DataTransfer();dt.items.add(new File(['fixture'],'reference.png',{type:'image/png'}));picker.files=dt.files;picker.dispatchEvent(new Event('change'));true")
         self.wait_for(lambda: self.evaluate("!document.querySelector('#smartTextEditorModal.open') && nodes.length===2 && nodes[1].images?.[0]?.assetId==='fixture-upload'"), '空白文字不能阻止直接上传媒体')
         self.assertEqual(self.evaluate("CanvasCreation.detailsMarkdown(nodes[1].creationDetails)"), '这张图的使用说明')
         self.assertEqual(self.write_paths.count('/api/canvas-text-results'), 1, '空白文字不能伪造共享文本结果')
@@ -2354,7 +2356,8 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
             f"JSON.stringify((()=>{{const result=applyMergedServerCanvas({json.dumps(higher_revision_remote)},{{prompt:false,scheduleSave:false}});return {{stale:result?.stale===true,conflicts:result?.conflicts?.map(item=>item.path)||[],model:nodes.find(node=>node.id==='image-run')?.runSettings?.model,otherTitle:nodes.find(node=>node.id==='image-other')?.title,revision:canvas.revision}};}})())"
         ))
         self.assertFalse(higher_result["stale"], f"更高 revision 的远端快照应参与合并: {higher_result}")
-        self.assertEqual(higher_result["conflicts"], [], f"其他节点的独立更新应无冲突合并: {higher_result}")
+        self.assertEqual(higher_result["conflicts"], ["nodes.image-other.promptDraftText"],
+                         f"独立更新应合并，原有正文冲突应保留至用户复核: {higher_result}")
         self.assertEqual(higher_result["model"], "fixture-image-next", f"更高 revision 的另一节点更新不能覆盖所选模型: {higher_result}")
         self.assertEqual(higher_result["otherTitle"], "higher-revision remote edit", f"更高 revision 的其他节点更新应进入画布: {higher_result}")
         self.assertEqual(higher_result["revision"], saved_revision + 1)

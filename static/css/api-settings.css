@@ -6864,6 +6864,9 @@ html:is([data-studio-theme="lamplit-bindery"],[data-studio-theme="tidal-atlas"],
     & .sidebar .provider-meta { font-size:11px; line-height:1.35; }
     & .sidebar .provider-card:not(.active) .provider-meta { color:var(--studio-muted) !important; }
     & #settingsContent { padding:clamp(12px,1.25vw,20px) !important; }
+    @media (max-width: 420px) {
+        & .layout:has(.hypit-settings-canvas:not([hidden])) #settingsContent { padding-inline:6px !important; }
+    }
     & #settingsContent :is(.content-head,.hypit-settings-toolbar,.canvas-settings-toolbar) {
         position:relative; background:var(--studio-material); border:1px solid var(--api-keyline);
         border-inline-start:3px solid var(--studio-accent-line); border-radius:8px;
