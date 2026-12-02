@@ -535,8 +535,9 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
 
     def open_settings_canvas(self):
         self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.port}/static/api-settings.html"})
-        self.wait_for("document.readyState==='complete'&&!!document.getElementById('canvasModelsNav')",
-                      "API 设置页没有加载")
+        self.wait_for("location.pathname==='/static/api-settings.html' && document.readyState==='complete' && "
+                      "document.querySelector('#settingsContent[aria-busy=false]') && !!document.getElementById('canvasModelsNav')",
+                      "API 设置页尚未完成首次读取")
         self.evaluate("document.getElementById('canvasModelsNav').click(); true")
         self.wait_for("(()=>{const f=document.getElementById('canvasSettingsCanvasFrame');return !!f&&!f.hidden&&f.contentWindow?.location?.pathname==='/static/smart-canvas.html'&&!!f.contentWindow.document.getElementById('world')})()",
                       "画布模型入口没有加载共享 settings canvas")
