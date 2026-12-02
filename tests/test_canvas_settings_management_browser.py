@@ -533,11 +533,12 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail(message() if callable(message) else message)
 
-    def open_settings_canvas(self):
+    def open_settings_canvas(self, *, wait_for_providers=True):
         self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.port}/static/api-settings.html"})
         self.wait_for("location.pathname==='/static/api-settings.html' && document.readyState==='complete' && "
-                      "document.querySelector('#settingsContent[aria-busy=false]') && !!document.getElementById('canvasModelsNav')",
-                      "API 设置页尚未完成首次读取")
+                      "!!document.getElementById('canvasModelsNav')", "API 设置页没有加载")
+        if wait_for_providers:
+            self.wait_for("!!document.querySelector('#settingsContent[aria-busy=false]')", "API 设置页尚未完成首次读取")
         self.evaluate("document.getElementById('canvasModelsNav').click(); true")
         self.wait_for("(()=>{const f=document.getElementById('canvasSettingsCanvasFrame');return !!f&&!f.hidden&&f.contentWindow?.location?.pathname==='/static/smart-canvas.html'&&!!f.contentWindow.document.getElementById('world')})()",
                       "画布模型入口没有加载共享 settings canvas")
@@ -1410,7 +1411,7 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
         state = type(self).state
         state["delayed_api"] = {"/api/model-capabilities": gate}
         try:
-            self.open_settings_canvas()
+            self.open_settings_canvas(wait_for_providers=False)
             deadline = time.monotonic() + 3
             while not state["catalog_gets"] and time.monotonic() < deadline:
                 time.sleep(.02)
