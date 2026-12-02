@@ -406,7 +406,7 @@ class MotionLibraryTests(unittest.TestCase):
 
     def test_preferences_read_existing_markdown_before_first_write(self):
         prompt = "### 构图\n\n保留手作拼贴的层次。"
-        self.knowledge.write_text(f"{self.manual}\n{START}\n\n{prompt}\n\n{END}\n手写结尾\n")
+        self.knowledge.write_bytes(f"{self.manual}\n{START}\n\n{prompt}\n\n{END}\n手写结尾\n".encode())
         path = self.library / "preferences.json"
         for existing in (None, {"preference_prompt": "  ", "preview_first": True}):
             with self.subTest(existing=existing):

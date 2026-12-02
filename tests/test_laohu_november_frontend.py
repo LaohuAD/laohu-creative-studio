@@ -48,7 +48,9 @@ vm.runInNewContext(fs.readFileSync('./static/js/smart-model-capabilities.js','ut
 const c=context.module.exports;
 """
         result = subprocess.run(
-            ["node", "-e", bootstrap + source],
+            ["node", "-"],
+            input=bootstrap + source,
+            encoding="utf-8",
             cwd=ROOT,
             check=True,
             capture_output=True,

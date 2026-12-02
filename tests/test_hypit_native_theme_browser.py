@@ -55,12 +55,17 @@ class NativeStudioTextContrastBrowserTests(unittest.TestCase):
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         active_port = cls.profile / "DevToolsActivePort"
         deadline = time.monotonic() + 10
-        while time.monotonic() < deadline and not active_port.exists():
+        cls.debug_port = None
+        while time.monotonic() < deadline and cls.chrome.poll() is None:
+            if active_port.is_file():
+                lines = active_port.read_text(encoding="utf-8").splitlines()
+                if lines and lines[0].isdigit():
+                    cls.debug_port = lines[0]
+                    break
             time.sleep(.1)
-        if not active_port.exists():
+        if cls.debug_port is None:
             cls.tearDownClass()
             raise unittest.SkipTest("Chrome 未能启动隔离调试会话")
-        cls.debug_port = active_port.read_text(encoding="utf-8").splitlines()[0]
         target = None
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline and target is None:

@@ -746,6 +746,10 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
                     self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id=canvas-settings"})
                     self.wait_for("typeof nodes!=='undefined' && nodes.length===2", "普通画布没有加载节点")
                     evaluate = self.evaluate
+                rendered = "['fixture-node-a','fixture-node-b'].every(id=>world.querySelector('.image-node[data-id='+id+']'))"
+                if embedded:
+                    rendered = "document.getElementById('canvasSettingsCanvasFrame').contentWindow.eval(" + json.dumps(rendered) + ")"
+                self.wait_for(rendered, "框选操作需要两个已渲染的节点")
                 def key(name, modifiers=0):
                     for phase in ("rawKeyDown", "keyUp"):
                         self.cdp("Input.dispatchKeyEvent", {"type": phase, "key": name, "modifiers": modifiers})
@@ -1015,8 +1019,11 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
         self.assertEqual(routing['negative'].rstrip(), '避免文字水印')
         widths = []
         for zoom in (.15, .5, 1, 2):
-            geometry = self.evaluate(f"""(()=>{{
+            geometry = self.evaluate(f"""(async()=>{{
                 viewport.scale={zoom};viewport.x=10;viewport.y=200;applyViewport();
+                await new Promise(requestAnimationFrame);
+                await Promise.all([world,composer].flatMap(el=>el.getAnimations()).map(anim=>anim.finished.catch(()=>{{}})));
+                await new Promise(requestAnimationFrame);
                 const n=world.querySelector('.image-node[data-id="field-fixture-5"]');
                 const card=composer.getBoundingClientRect(), art=n.getBoundingClientRect();
                 const field=modelPromptFields.getBoundingClientRect(), main=promptInput.getBoundingClientRect();
@@ -1025,7 +1032,7 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
             self.assertGreater(geometry['gap'], 0, geometry)
             self.assertTrue(geometry['split'], geometry)
             widths.append(geometry['width'])
-        self.assertLess(max(widths[1:]) - min(widths[1:]), 2)
+        self.assertLess(max(widths[1:]) - min(widths[1:]), 2, widths)
         self.assertAlmostEqual(widths[0] / widths[-1], .8, delta=.03)
 
         # Reproduce the two Suno editors with real keyboard input, a mid-sentence
