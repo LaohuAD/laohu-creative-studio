@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-studio-scale="off">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <link rel="icon" href="/static/images/logo.png" type="image/png">
+    <title>动画制作</title>
+    <script>
+        (function(){try{var key='studio_theme_selection_v1',ids=['lamplit-bindery','tidal-atlas','crimson-court','peapod-garden'];var raw=localStorage.getItem(key)??localStorage.getItem('studio_theme_preference_v1'),pref=null;try{pref=raw?JSON.parse(raw):null;}catch(e){}if(!pref||pref.version!==1||!['light','dark','system'].includes(pref.appearance)){var old=localStorage.getItem('studio_theme'),legacy=localStorage.getItem('canvas_theme');pref={version:1,themeId:'lamplit-bindery',appearance:old==='dark'||old==='light'?old:legacy==='dark'||legacy==='light'?legacy:'light'};if(raw===null)localStorage.setItem(key,JSON.stringify(pref));}var theme=ids.includes(pref.themeId)?pref.themeId:'lamplit-bindery';var mode=['light','dark','system'].includes(pref.appearance)?pref.appearance:'light';var appearance=mode==='system'&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':mode==='system'?'light':mode;document.documentElement.dataset.studioTheme=theme;document.documentElement.dataset.studioAppearance=appearance;document.documentElement.dataset.studioAppearanceMode=mode;document.documentElement.style.colorScheme=appearance;document.documentElement.classList.toggle('studio-theme-dark',appearance==='dark');document.documentElement.classList.toggle('theme-dark',appearance==='dark');}catch(e){}})();
+    </script>
+    <script src="/static/vendor/js/lucide.js"></script>
+    <script src="/static/js/theme.js"></script>
+    <script src="/static/js/i18n.js"></script>
+    <link rel="stylesheet" href="/static/css/theme.css">
+    <link rel="stylesheet" href="/static/css/studio-ui-polish.css">
+    <link rel="stylesheet" href="/static/css/studio-projects.css">
+    <link rel="stylesheet" href="/static/css/studio-theme-palettes.css">
+    <link rel="stylesheet" href="/static/css/studio-motion-library.css?v=2026.11.30.preferences">
+</head>
+<body data-studio-module="motion">
+    <div class="studio-project-page">
+        <main class="studio-project-main" data-motion-view="projects">
+            <section class="studio-project-toolbar" aria-labelledby="studioProjectListTitle">
+                <div class="studio-project-toolbar-top">
+                    <div class="studio-project-toolbar-heading">
+                        <h2 id="studioProjectListTitle">动画制作</h2>
+                        <p id="studioProjectDescription" class="studio-project-description">每个项目都有独立的动画工作台。导入录屏、画面和声音，检查片段与成片。</p>
+                    </div>
+                    <div class="studio-project-toolbar-actions">
+                        <label class="studio-search-field" for="studioProjectSearch"><i data-lucide="search" aria-hidden="true"></i><input id="studioProjectSearch" type="search" autocomplete="off" placeholder="搜索项目" aria-label="搜索项目"></label>
+                        <button id="studioPrepareButton" class="studio-secondary-button" type="button"><i data-lucide="book-open-check" aria-hidden="true"></i><span>准备创作技能</span></button>
+                        <button id="studioNewProjectButton" class="studio-primary-button" type="button"><i data-lucide="plus" aria-hidden="true"></i><span>新建项目</span></button>
+                    </div>
+                </div>
+                <div id="motionModeTabs" class="asset-tabs motion-mode-tabs" role="tablist" aria-label="动画制作视图" data-motion-aria-en="Animation workspace views">
+                    <button id="motionModeProjects" type="button" role="tab" aria-selected="true" aria-controls="motionProjectsView" data-mode="projects"><i data-lucide="film" aria-hidden="true"></i><span data-motion-en="Animation projects">动画项目</span></button>
+                    <button id="motionModeLibrary" type="button" role="tab" aria-selected="false" aria-controls="motionLibraryView" tabindex="-1" data-mode="library"><i data-lucide="library" aria-hidden="true"></i><span data-motion-en="Reference library">效果参考与对标库</span></button>
+                    <button id="motionModePreferences" type="button" role="tab" aria-selected="false" aria-controls="motionPreferencesView" tabindex="-1" data-mode="preferences"><i data-lucide="sliders-horizontal" aria-hidden="true"></i><span data-motion-en="Aesthetic preferences">审美偏好</span></button>
+                </div>
+            </section>
+            <section id="motionProjectsView" role="tabpanel" aria-labelledby="motionModeProjects">
+                <section id="studioProjectState" class="studio-project-state" aria-live="polite" role="status">
+                    <div class="studio-state-icon"><i data-lucide="loader-circle" aria-hidden="true"></i></div><strong>正在读取项目</strong><span>项目记录来自服务端。</span>
+                </section>
+                <section id="studioProjectGrid" class="studio-project-grid" aria-live="polite"></section>
+            </section>
+
+            <section id="motionLibraryView" class="motion-library-view" role="tabpanel" aria-labelledby="motionModeLibrary" hidden>
+                <div class="motion-workbench">
+                    <aside class="asset-panel asset-nav motion-nav" aria-labelledby="motionNavTitle">
+                        <header class="panel-head">
+                            <div class="panel-title">
+                                <strong id="motionNavTitle" data-motion-en="Templates and references">模板与参考库</strong>
+                                <span id="motionLibraryTotal"></span>
+                            </div>
+                            <button id="motionUploadButton" class="asset-btn motion-btn primary" type="button"><i data-lucide="plus" aria-hidden="true"></i><span data-motion-en="Upload">上传</span></button>
+                        </header>
+                        <div class="nav-scroll">
+                            <div id="motionSourceTabs" class="nav-tree motion-source-tabs" role="tablist" aria-orientation="vertical" aria-label="参考来源" data-motion-aria-en="Reference sources"></div>
+                            <p id="motionOverviewStatus" class="motion-status" role="status" hidden></p>
+                        </div>
+                        <div id="motionSideUpload" class="side-upload-card">
+                            <div class="side-upload-main">
+                                <i data-lucide="upload" aria-hidden="true"></i>
+                                <div><strong data-motion-en="Drop a reference here">拖放参考素材</strong><span data-motion-en="Videos and images">支持视频与图片</span></div>
+                            </div>
+                            <button id="motionSideUploadButton" class="asset-btn motion-btn" type="button" data-motion-en="Choose file">选择文件</button>
+                        </div>
+                    </aside>
+                    <section id="motionSourcePanel" class="asset-panel asset-content motion-content" role="tabpanel">
+                        <header class="content-toolbar motion-content-toolbar">
+                            <div class="content-heading">
+                                <strong id="motionLibraryHeading"></strong>
+                                <span id="motionLibraryResults"></span>
+                            </div>
+                            <div class="asset-tools motion-tools">
+                                <label class="asset-search-wrap motion-search-wrap" for="motionLibrarySearch">
+                                    <i data-lucide="search" aria-hidden="true"></i>
+                                    <input id="motionLibrarySearch" class="asset-search" type="search" autocomplete="off" placeholder="搜索参考" aria-label="搜索参考" data-motion-placeholder-en="Search references" data-motion-aria-en="Search references">
+                                </label>
+                                <select id="motionLibraryCategory" aria-label="参考分类" data-motion-aria-en="Reference category" hidden></select>
+                                <label id="motionSpecimenField" class="motion-specimen-field" hidden>
+                                    <input id="motionSpecimenText" class="motion-field" type="text" value="五层蛋糕模型 · AI 算力底座 2026" autocomplete="off" aria-label="样张文字" data-motion-aria-en="Specimen text">
+                                </label>
+                                <button id="motionBasketToggle" class="asset-btn motion-btn" type="button" aria-expanded="false" aria-controls="motionBasketPanel"><i data-lucide="inbox" aria-hidden="true"></i><span data-motion-en="Reference basket">本片参考篮</span><b id="motionBasketCount">(0/8)</b><i data-lucide="chevron-down" aria-hidden="true"></i></button>
+                            </div>
+                        </header>
+                        <p id="motionLibraryFeedback" class="motion-status motion-panel-notice" role="status" hidden></p>
+                        <div class="content-scroll">
+                            <div id="motionLibraryState" class="motion-library-state" aria-live="polite" hidden></div>
+                            <div id="motionLibraryGrid" class="asset-grid motion-library-grid"></div>
+                        </div>
+                        <nav id="motionLibraryPages" class="motion-pagination" aria-label="参考库分页" data-motion-aria-en="Reference pages" hidden>
+                            <button id="motionLibraryPrev" class="asset-btn motion-btn" type="button" data-motion-en="Previous">上一页</button>
+                            <span id="motionLibraryPageLabel"></span>
+                            <button id="motionLibraryNext" class="asset-btn motion-btn" type="button" data-motion-en="Next">下一页</button>
+                        </nav>
+                    </section>
+                    <aside id="motionInspector" class="asset-panel asset-detail motion-inspector" aria-labelledby="motionInspectorTitle">
+                        <header class="panel-head">
+                            <div class="panel-title"><strong id="motionInspectorTitle" data-motion-en="Preview and details">预览与详情</strong></div>
+                            <div id="motionInspectorActions" class="panel-actions compact-actions"></div>
+                        </header>
+                        <p id="motionInspectorStatus" class="motion-status motion-panel-notice" role="status" hidden></p>
+                        <div id="motionInspectorBody" class="detail-scroll"></div>
+                    </aside>
+                </div>
+                <aside id="motionBasket" class="asset-panel motion-basket" aria-labelledby="motionBasketToggle" hidden>
+                    <header class="panel-head motion-basket-head">
+                        <div class="panel-title"><strong data-motion-en="Reference basket">本片参考篮</strong></div>
+                        <button id="motionBasketClose" class="asset-icon-btn motion-icon-btn" type="button" title="收起参考篮" aria-label="收起参考篮" data-motion-title-en="Collapse basket" data-motion-aria-en="Collapse basket"><i data-lucide="x" aria-hidden="true"></i></button>
+                    </header>
+                    <div id="motionBasketPanel" class="motion-basket-panel" hidden>
+                        <div id="motionBasketItems" class="motion-basket-items"></div>
+                        <div class="motion-basket-fields">
+                            <label><span data-motion-en="Target project">目标项目</span><select id="motionBasketProject" class="motion-field"><option value="" data-motion-en="No specific project">不绑定特定项目</option></select></label>
+                            <label><span data-motion-en="Additional instruction (optional)">补充要求（可选）</span><input id="motionBasketInstruction" class="motion-field" type="text" autocomplete="off"></label>
+                        </div>
+                        <div class="motion-form-actions">
+                            <button id="motionBasketClear" class="asset-btn motion-btn" type="button" data-motion-en="Clear basket">清空参考篮</button>
+                            <button id="motionBasketCopy" class="asset-btn motion-btn primary" type="button" data-motion-en="Copy instructions for Agent">一键复制给 Agent 制作指令</button>
+                            <span id="motionBasketFeedback" class="motion-status" role="status"></span>
+                        </div>
+                    </div>
+                </aside>
+            </section>
+
+            <section id="motionPreferencesView" class="motion-preferences-view" role="tabpanel" aria-labelledby="motionModePreferences" hidden>
+                <section class="asset-panel motion-pref-panel" aria-labelledby="motionPreferencesTitle">
+                    <header class="panel-head">
+                        <div class="motion-pref-heading">
+                            <h2 id="motionPreferencesTitle" data-motion-en="Aesthetic preferences">动画审美偏好</h2>
+                            <p data-motion-en="Maintain this prompt in Agent chat. Huamengfang reads and applies it by default to every animation.">纯文本审美提示词，由 Agent 对话维护；在画梦枋中制作任何动画时默认自动读取并生效。</p>
+                        </div>
+                        <div class="panel-actions">
+                            <button id="motionPreferencesAgentCopy" class="asset-btn motion-btn primary" type="button"><i data-lucide="sparkles" aria-hidden="true"></i><span data-motion-en="Copy prompt for Agent to update">复制给 Agent 修改偏好</span></button>
+                            <button id="motionPreferencesCopyRaw" class="asset-btn motion-btn" type="button" disabled><i data-lucide="copy" aria-hidden="true"></i><span data-motion-en="Copy prompt text">复制偏好全文</span></button>
+                            <button id="motionPreferencesRefresh" class="asset-icon-btn motion-icon-btn" type="button" title="刷新" aria-label="刷新" data-motion-title-en="Refresh" data-motion-aria-en="Refresh"><i data-lucide="refresh-cw" aria-hidden="true"></i></button>
+                        </div>
+                    </header>
+                    <div class="motion-pref-meta">
+                        <span id="motionPreferencesDefaultBadge" class="motion-sync-badge" data-motion-en="Applied by default">所有动画默认生效</span>
+                        <span id="motionPreferencesSync" class="motion-sync-badge" hidden></span>
+                        <time id="motionPreferencesUpdated" hidden></time>
+                        <span id="motionPreferencesStatus" class="motion-status" role="status"></span>
+                        <button id="motionPreferencesRetry" class="asset-btn motion-btn" type="button" data-motion-en="Retry" hidden>重新读取</button>
+                    </div>
+                    <div id="motionPreferencesBody" class="motion-pref-body" hidden>
+                        <article id="motionPreferencesDocument" class="motion-pref-document" hidden></article>
+                        <div id="motionPreferencesEmpty" class="detail-empty" hidden>
+                            <i data-lucide="sparkles" aria-hidden="true"></i>
+                            <strong data-motion-en="No aesthetic preference prompt yet">尚未设置动画审美偏好提示词</strong>
+                            <p data-motion-en="Tell your Agent how you want your animations to look and move.">在 Agent 对话里描述你喜欢的画面和动效，Agent 会保存为通用偏好。</p>
+                            <button id="motionPreferencesEmptyCopy" class="asset-btn motion-btn primary" type="button" data-motion-en="Copy instructions for Agent to set preferences">复制给 Agent 设定审美偏好</button>
+                        </div>
+                    </div>
+                </section>
+            </section>
+        </main>
+        <div id="studioOpenFallback" class="studio-open-fallback" hidden>
+            <div class="studio-open-fallback-panel" role="status"><div class="studio-state-icon"><i data-lucide="external-link" aria-hidden="true"></i></div><div><strong id="studioOpenFallbackTitle">浏览器拦截了新标签</strong><p id="studioOpenFallbackText">点击下面的按钮打开项目。</p></div><div class="studio-open-fallback-actions"><button id="studioOpenFallbackButton" class="studio-primary-button" type="button">打开项目</button><button id="studioOpenFallbackClose" class="studio-secondary-button" type="button">关闭</button></div></div>
+        </div>
+    </div>
+    <dialog id="motionUploadDialog" class="motion-dialog" aria-labelledby="motionUploadTitle">
+        <form id="motionUploadForm" class="motion-dialog-content">
+            <header class="motion-dialog-header">
+                <h2 id="motionUploadTitle" data-motion-en="Upload reference">上传对标参考</h2>
+                <button class="asset-icon-btn motion-icon-btn" type="button" data-close-dialog title="关闭" aria-label="关闭" data-motion-title-en="Close" data-motion-aria-en="Close"><i data-lucide="x" aria-hidden="true"></i></button>
+            </header>
+            <input id="motionUploadFile" type="file" accept=".mp4,.mov,.webm,.m4v,.gif,.png,.jpg,.jpeg,.webp" hidden>
+            <button id="motionUploadDrop" class="motion-drop" type="button">
+                <i data-lucide="upload" aria-hidden="true"></i>
+                <strong data-motion-en="Drop a file here or choose a file">拖放文件到这里，或点此选择</strong>
+                <span>MP4 · MOV · WebM · M4V · GIF · PNG · JPG · WebP</span>
+            </button>
+            <p id="motionUploadFilename" class="motion-status" hidden></p>
+            <div class="motion-upload-fields">
+                <label><span data-motion-en="Title (defaults to filename)">标题（可选，默认文件名）</span><input class="motion-field" name="title" type="text"></label>
+                <label><span data-motion-en="Tags (comma separated)">标签（逗号分隔）</span><input class="motion-field" name="tags" type="text" placeholder="转场, 镜头, 信息密度" data-motion-placeholder-en="Transition, Camera, Information density"></label>
+                <label><span data-motion-en="What you like or want to borrow">喜欢它的原因／借鉴备注</span><textarea name="notes" class="motion-field" rows="3"></textarea></label>
+                <label><span data-motion-en="Source link (optional)">来源链接（可选）</span><input class="motion-field" name="source_url" type="url" placeholder="https://"></label>
+            </div>
+            <div class="motion-form-actions">
+                <button id="motionUploadSubmit" class="asset-btn motion-btn primary" type="submit" data-motion-en="Upload to my picks">上传到我的精选</button>
+                <span id="motionUploadStatus" class="motion-status" role="status"></span>
+            </div>
+        </form>
+    </dialog>
+    <dialog id="motionDetailDialog" class="motion-dialog motion-detail-dialog" aria-labelledby="motionDetailTitle">
+        <div class="motion-dialog-content">
+            <header class="motion-dialog-header">
+                <h2 id="motionDetailTitle"></h2>
+                <button class="asset-icon-btn motion-icon-btn" type="button" data-close-dialog title="关闭" aria-label="关闭" data-motion-title-en="Close" data-motion-aria-en="Close"><i data-lucide="x" aria-hidden="true"></i></button>
+            </header>
+            <div id="motionDetailBody"></div>
+            <p id="motionDetailStatus" class="motion-status" role="status" hidden></p>
+        </div>
+    </dialog>
+    <dialog id="motionLightbox" class="asset-lightbox motion-lightbox" aria-label="放大预览" data-motion-aria-en="Enlarged preview">
+        <div class="media-preview-exit-hints"><span data-motion-en="Click the backdrop or press Esc to exit">点击空白处或按 ESC 退出预览</span></div>
+        <button id="motionLightboxClose" class="asset-icon-btn motion-icon-btn motion-lightbox-close" type="button" data-close-dialog title="关闭" aria-label="关闭" data-motion-title-en="Close" data-motion-aria-en="Close" autofocus><i data-lucide="x" aria-hidden="true"></i></button>
+        <div id="motionLightboxMedia" class="asset-lightbox-inner"></div>
+        <p id="motionLightboxStatus" class="motion-status" role="status" hidden></p>
+    </dialog>
+    <dialog id="motionConfirmDialog" class="motion-dialog" aria-labelledby="motionConfirmTitle" aria-describedby="motionConfirmText">
+        <form method="dialog" class="motion-dialog-content">
+            <header class="motion-dialog-header"><h2 id="motionConfirmTitle"></h2></header>
+            <p id="motionConfirmText"></p>
+            <div class="motion-form-actions">
+                <button class="studio-secondary-button" value="cancel" autofocus data-motion-en="Cancel">取消</button>
+                <button id="motionConfirmSubmit" class="studio-primary-button" value="confirm"></button>
+            </div>
+        </form>
+    </dialog>
+    <script src="/static/js/studio-projects.js?v=2026.11.30.motion-library"></script>
+    <script src="/static/js/studio-motion-library.js?v=2026.11.30.preferences"></script>
+</body>
+</html>

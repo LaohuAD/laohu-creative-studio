@@ -3,6 +3,7 @@ import importlib
 import importlib.util
 import hashlib
 import json
+import os
 import re
 import tempfile
 import unittest
@@ -33,7 +34,7 @@ class FakeCanvasAdapter:
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-TEST_TMP_ROOT = REPO_ROOT / "cache" / "studio-tests" / "tmp"
+TEST_TMP_ROOT = Path(os.environ.get("LAOHU_ARTICLE_TEST_TMP_ROOT", str(REPO_ROOT / "cache" / "studio-tests" / "tmp")))
 REAL_CATALOG = REPO_ROOT / "static" / "article-templates" / "catalog.json"
 
 
@@ -175,6 +176,182 @@ SECOND_GOOD_HTML = '<section><h2><span leaf="">另一个真实主题结构</span
 
 
 class StudioArticleTests(unittest.TestCase):
+    def test_spoken_manuscript_and_wechat_share_version_selection_and_keep_rich_layout(self):
+        TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as temporary, client_for(Path(temporary)) as client:
+            project = client.post("/api/studio/projects", json={"module":"article","name":"文章创作"}).json()["project"]
+            path = f"/api/studio/articles/{project['id']}"
+            first = client.get(path).json()["article"]
+            self.assertEqual(first["spoken_text"], "")
+            published = client.put(path, json={"expected_revision":first["revision"], "title":"发布标题",
+                                                "source_markdown":"发布原文","variants":{"moyu-green":{"body_html":GOOD_HTML}}}).json()["article"]
+            raw = "从【能源】 / 开始。↘\n\n看 [GPU] \\ 设备。↑\nhttps://example.test/a/b 1/2 C:\\work\\demo"
+            response = client.put(path, json={"expected_revision":published["revision"],"spoken_title":"口播标题","spoken_text":raw})
+            self.assertEqual(response.status_code, 200, response.text)
+            saved = client.get(path).json()["article"]
+            self.assertEqual(saved["spoken_title"], "口播标题")
+            self.assertEqual(saved["spoken_text"], raw)
+            self.assertEqual(saved["spoken_voice_text"], "从能源开始。\n\n看 GPU设备。\nhttps://example.test/a/b 1/2 C:\\work\\demo")
+            self.assertEqual(published["spoken_text"], "一段保留原文的正文。")
+            updated_html = saved["variants"]["moyu-green"]["body_html"]
+            self.assertIn("从能源开始。", updated_html)
+            self.assertIn(GOOD_HTML[GOOD_HTML.index("<img"):], updated_html)
+            self.assertNotEqual(saved["body_version_id"], published["body_version_id"])
+            for field in ("source_markdown","title","source_sha256","selected_title_variant_id"):
+                self.assertEqual(saved[field], published[field], field)
+            self.assertEqual(client.put(path, json={"expected_revision":published["revision"], "spoken_text":"旧改写"}).status_code,409)
+            updated = client.put(path, json={"expected_revision":saved["revision"],"title":"新标题"}).json()["article"]
+            self.assertEqual(updated["spoken_text"],raw)
+            self.assertEqual(updated["spoken_title"],"口播标题")
+            self.assertEqual(updated["title"],"新标题")
+            for version, expected in ((published,"一段保留原文的正文。"), (saved,raw)):
+                url = path+"/versions/body/"+version["body_version_id"]
+                detail = client.get(url).json()["snapshot"]["layouts"][0]
+                self.assertEqual(detail["spoken_text"], expected)
+                updated = client.post(url+"/restore", json={"expected_revision":updated["revision"],"body_view":"preview"}).json()["article"]
+                self.assertEqual(updated["body_version_id"], version["body_version_id"])
+                self.assertEqual(updated["spoken_text"], expected)
+                self.assertEqual(updated["variants"]["moyu-green"]["body_html"], detail["body_html"])
+                self.assertEqual(updated["spoken_title"], "口播标题")
+
+    def test_edit_voice_text_writes_only_marked_source_at_current_revision(self):
+        from studio_articles import _NarrationLayout
+        TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as temporary, client_for(Path(temporary)) as client:
+            project = client.post("/api/studio/projects", json={"module":"article","name":"同稿编辑"}).json()["project"]
+            path = f"/api/studio/articles/{project['id']}"
+            first = client.get(path).json()["article"]
+            raw = "看【五层蛋糕】 / 怎么拆。↘\n\n【能源】很重要。↗"
+            self.assertEqual(client.put(path, json={"expected_revision":first["revision"],"spoken_text":raw,
+                               "variants":{"moyu-green":{"body_html":GOOD_HTML}}}).status_code,400)
+            saved = client.put(path, json={"expected_revision":first["revision"],"spoken_text":raw,
+                               "title":"公众号标题"}).json()["article"]
+            html = saved["variants"]["moyu-green"]["body_html"]
+            self.assertEqual(html.count("<p "), 2)
+            self.assertIn('<strong><span leaf="">五层蛋糕</span></strong>', html)
+            self.assertEqual(_NarrationLayout(html).text, saved["spoken_voice_text"])
+            marked = client.put(path,json={"expected_revision":saved["revision"],"spoken_text":raw.replace("↘","↓")}).json()["article"]
+            self.assertEqual(saved["body_version_id"], marked["body_version_id"])
+            saved = marked
+            edit = {"expected_revision":saved["revision"], "spoken_voice_text":"看千层蛋糕怎么拆。"}
+            changed = client.put(path, json=edit).json()["article"]
+            self.assertEqual(changed["spoken_text"], "看【千层蛋糕】 / 怎么拆。↓")
+            self.assertEqual(changed["spoken_voice_text"], edit["spoken_voice_text"])
+            self.assertEqual(_NarrationLayout(changed["variants"]["moyu-green"]["body_html"]).text, edit["spoken_voice_text"])
+            for field in ("title","source_sha256","source_markdown"):
+                self.assertEqual(changed[field], saved[field])
+            self.assertEqual(client.put(path, json=edit).status_code, 409)
+            edit["expected_revision"] = changed["revision"]
+            self.assertEqual(client.put(path, json=edit).json()["article"]["revision"], changed["revision"])
+            for invalid in ({"spoken_text":"重复字段"}, {"spoken_voice_text":"这是【新标注】。"},
+                            {"spoken_voice_text":"新词", "spoken_edit_span":[90,91]}):
+                self.assertEqual(client.put(path, json={**edit, **invalid}).status_code, 400)
+            self.assertEqual(client.get(path).json()["article"]["spoken_text"], changed["spoken_text"])
+
+    def test_independent_publication_covers_and_spoken_title_history(self):
+        TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as temporary, client_for(Path(temporary)) as client:
+            project = client.post("/api/studio/projects", json={"module":"article","name":"发布封面"}).json()["project"]
+            path = f"/api/studio/articles/{project['id']}"
+            start = client.get(path).json()["article"]
+            self.assertEqual(start["cover_default_ratios"], {"wechat":["21:9"],"spoken":["3:4","4:3","16:9"]})
+            choices = {"3:4":"portrait","4:3":"wide","16:9":"video"}
+            saved = client.put(path,json={"expected_revision":start["revision"],"spoken_title":"口播一","title":"公众号",
+                "cover_variants":[{"id":"wechat","asset_id":"mat_cover"}],"selected_cover_variant_id":"wechat",
+                "spoken_cover_variants":[{"ratio":ratio,"id":key,"result_id":"res_cover"} for ratio,key in choices.items()],
+                "selected_spoken_covers":choices}).json()["article"]
+            self.assertEqual(saved["selected_spoken_covers"], choices)
+            self.assertEqual([c["id"] for c in saved["cover_variants"]], ["wechat"])
+            self.assertTrue(all(c["valid"] and c["url"] for c in saved["spoken_cover_variants"]))
+            self.assertEqual(client.put(path,json={"expected_revision":saved["revision"],"selected_spoken_covers":{"3:4":"video"}}).status_code,400)
+            edited = client.put(path,json={"expected_revision":saved["revision"],"selected_spoken_covers":{"3:4":None},
+                                           "spoken_title":"口播二"}).json()["article"]
+            self.assertEqual(edited["selected_spoken_covers"], {**choices,"3:4":None})
+            self.assertEqual(edited["selected_cover_variant_id"],"wechat")
+            self.assertEqual([entry["title"] for entry in edited["spoken_title_history"]],["口播一","口播二"])
+            self.assertEqual(edited["title"],"公众号")
+
+    def test_manual_html_edit_refreshes_narration_for_that_version_only(self):
+        TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as temporary, client_for(Path(temporary)) as client:
+            project = client.post("/api/studio/projects", json={"module":"article","name":"同稿双向编辑"}).json()["project"]
+            path = f"/api/studio/articles/{project['id']}"
+            a = client.get(path).json()["article"]
+            html = '<section><p><span leaf>从<strong>春天</strong>开始。</span></p></section>'
+            a = client.put(path,json={"expected_revision":a["revision"],"spoken_text":"从【春天】 / 开始。↗",
+                                      "variants":{"moyu-green":{"body_html":html}}}).json()["article"]
+            version = a["body_version_id"]
+            digest = a["variants"]["moyu-green"]["html_sha256"]
+            b = client.put(path,json={"expected_revision":a["revision"],"spoken_voice_text":"从冬天开始。"}).json()["article"]
+            self.assertIn("<strong>冬天</strong>", b["variants"]["moyu-green"]["body_html"])
+            edited = client.put(path+"/versions/body/"+version,json={
+                "expected_revision":b["revision"],"theme_id":"moyu-green","expected_html_sha256":digest,
+                "client_operation_id":"historical-shared-edit","body_html":html.replace("春天","夏季")})
+            self.assertEqual(edited.status_code,200,edited.text)
+            self.assertEqual(edited.json()["article"]["spoken_text"], "从【冬天】 / 开始。↗")
+            detail = client.get(path+"/versions/body/"+version).json()["snapshot"]["layouts"][0]
+            self.assertEqual(detail["spoken_text"], "从【夏季】 / 开始。↗")
+            self.assertEqual(detail["spoken_voice_text"], "从夏季开始。")
+
+    def test_sync_from_narration_cleans_legacy_layout_and_preserves_inline_formatting(self):
+        from studio_articles import _NarrationLayout
+        TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as temporary, client_for(Path(temporary)) as client:
+            project = client.post("/api/studio/projects", json={"module":"article","name":"排版同步"}).json()["project"]
+            path = f"/api/studio/articles/{project['id']}"
+            first = client.get(path).json()["article"]
+            raw = "读【春天】。// 再读 1/2。↗"
+            html = '<section><h2 style="color:#047857"><span leaf>读【春天】。</span></h2><p><span leaf>// 再读 1/2。↗</span></p></section>'
+            published = client.put(path, json={"expected_revision":first["revision"], "spoken_text":raw,
+                                   "variants":{"moyu-green":{"body_html":html}}}).json()["article"]
+            saved = client.put(path, json={"expected_revision":published["revision"],
+                               "spoken_text":raw.replace("春天","冬天")}).json()["article"]
+            updated_html = saved["variants"]["moyu-green"]["body_html"]
+            self.assertIn('<h2 style="color:#047857">', updated_html)
+            self.assertEqual(_NarrationLayout(updated_html).text.replace("\n",""), "读冬天。再读 1/2。")
+            self.assertEqual(saved["spoken_text"], raw.replace("春天","冬天"))
+
+    def test_legacy_narration_only_upgrade_is_idempotent(self):
+        from studio_articles import StudioArticleStore, _NarrationLayout
+        TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as temporary:
+            root = Path(temporary)
+            projects = StudioProjectStore(root, FakeCanvasAdapter())
+            project = projects.create("article","旧口播稿")
+            record = projects.read_article_record(project["id"])
+            record["article"]["spoken_text"] = "【今天】 / 开始。↗"
+            projects.write_article_record(record)
+            storage = ProjectStorage(root)
+            storage.ensure_layout()
+            store = StudioArticleStore(root, projects, catalog_fixture(root/"catalog.json"),
+                                       register_managed_result=storage.register_managed_result)
+            store.migrate_standalone_spoken_projects()
+            saved = store.get(project["id"])
+            self.assertEqual(saved["body_version_id"], "body_v1")
+            self.assertEqual(saved["spoken_text"], "【今天】 / 开始。↗")
+            self.assertEqual(_NarrationLayout(saved["variants"]["moyu-green"]["body_html"]).text, "今天开始。")
+            store.migrate_standalone_spoken_projects()
+            self.assertEqual(store.get(project["id"])["revision"], saved["revision"])
+
+    def test_voice_edit_keeps_only_cues_attached_to_surviving_text(self):
+        from studio_articles import edit_spoken_voice_text, spoken_voice_text
+        cases = [
+            ("🎙【好】好", "🎙好", (1,2), "🎙好"),
+            ("🎙【好】好", "🎙好", (2,3), "🎙【好】"),
+            ("从【春天】 / 出发。↑", "从秋日出发。", None, "从【秋日】 / 出发。↑"),
+            ("从【春天】出发。↑", "从出发。", None, "从出发。↑"),
+            ("Go / now.↑", "Go today.", None, "Go / today.↑"),
+            ("先看。// 再看【芯片】。↘", "先看。再看模型。", None, "先看。// 再看【模型】。↘"),
+            ("网址 https://example.test/a/b 看 [CPU]。↓", "网址 https://example.test/a/b 看 GPU。", None,
+             "网址 https://example.test/a/b 看 [GPU]。↓"),
+            ("【甲】。↑\n【乙】。↓", "", None, ""),
+        ]
+        for raw, clean, span, expected in cases:
+            with self.subTest(raw=raw, clean=clean, span=span):
+                result = edit_spoken_voice_text(raw, clean, span)
+                self.assertEqual(result, expected)
+                self.assertEqual(spoken_voice_text(result), clean)
+
     def test_article_service_module_exists(self):
         self.assertIsNotNone(importlib.util.find_spec("studio_articles"), "公众号文章 API 尚未实现")
 
@@ -740,7 +917,8 @@ class StudioArticleTests(unittest.TestCase):
         TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as temporary:
             root = Path(temporary)
-            with client_for(root) as client:
+            storage = ProjectStorage(root)
+            with client_for(root, project_storage=storage) as client:
                 project = client.post("/api/studio/projects", json={
                     "module": "article", "name": "HTML 正文版本身份",
                 }).json()["project"]
@@ -922,6 +1100,590 @@ class StudioArticleTests(unittest.TestCase):
                 after = client.get(f"{path}/versions").json()["streams"][2]["versions"]
                 self.assertEqual(sum(bool(item["layout_active"]) for item in after), 1)
                 self.assertTrue(next(item for item in after if item["id"] == "body_v1__graphite-minimal")["layout_active"])
+
+    def test_body_version_text_edit_pins_ids_and_only_adopts_exact_stable_current_version(self):
+        TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as temporary:
+            root = Path(temporary)
+            storage = ProjectStorage(root)
+            with client_for(root, project_storage=storage) as client:
+                first_project = client.post("/api/studio/projects", json={
+                    "module": "article", "name": "历史正文原位编辑",
+                }).json()["project"]
+                first_path = f"/api/studio/articles/{first_project['id']}"
+                initial = client.get(first_path).json()["article"]
+                theme_a, theme_b = "red-white", "graphite-minimal"
+                html_a = GOOD_HTML
+                html_b = GOOD_HTML.replace("一段保留原文的正文。", "另一主题正文。")
+                saved = client.put(first_path, json={
+                    "expected_revision": initial["revision"],
+                    "title": "标题不改",
+                    "source_markdown": "内部 Markdown 原稿",
+                    "selected_theme_id": theme_a,
+                    "variants": {theme_a: {"body_html": html_a}, theme_b: {"body_html": html_b}},
+                })
+                self.assertEqual(saved.status_code, 200, saved.text)
+                article = saved.json()["article"]
+                source_hash = article["source_sha256"]
+                old_hash_a = hashlib.sha256(html_a.encode()).hexdigest()
+                old_hash_b = hashlib.sha256(html_b.encode()).hexdigest()
+                original_media_ids = {
+                    str(item.get("asset_id") or item.get("result_id") or "")
+                    for item in article["media_refs"] if isinstance(item, dict)
+                }
+                history_path = f"{first_path}/versions"
+                before_manifest = client.get(history_path).json()
+                before_body = next(item["versions"] for item in before_manifest["streams"] if item["kind"] == "body")
+                self.assertEqual(
+                    [(item["id"], item["number"]) for item in before_body],
+                    [("body_v1__red-white", 1), ("body_v1__graphite-minimal", 2)],
+                )
+                self.assertEqual(before_manifest["active_body_version"]["id"], "body_v1__red-white")
+
+                second_project = client.post("/api/studio/projects", json={
+                    "module": "article", "name": "共享哈希保持原文",
+                }).json()["project"]
+                second_path = f"/api/studio/articles/{second_project['id']}"
+                second_initial = client.get(second_path).json()["article"]
+                second_saved = client.put(second_path, json={
+                    "expected_revision": second_initial["revision"],
+                    "title": "另一项目",
+                    "source_markdown": "独立原稿",
+                    "variants": {"moyu-green": {"body_html": html_a}},
+                })
+                self.assertEqual(second_saved.status_code, 200, second_saved.text)
+                old_blob = root / "assets" / "output" / "text" / "articles" / f"{old_hash_a}.html"
+                self.assertEqual(old_blob.read_text(encoding="utf-8"), html_a)
+
+                edit_b = html_b.replace("另一主题正文。", "手工编辑后的共享正文。<br>第二行")
+                request_b = {
+                    "expected_revision": article["revision"],
+                    "theme_id": theme_b,
+                    "expected_html_sha256": old_hash_b,
+                    "body_html": edit_b,
+                    "client_operation_id": "edit-history-b-001",
+                }
+                response_b = client.put(f"{first_path}/versions/body/body_v1__{theme_b}", json=request_b)
+                self.assertEqual(response_b.status_code, 200, response_b.text)
+                data_b = response_b.json()
+                self.assertFalse(data_b["adopted"])
+                self.assertEqual(data_b["version"]["id"], f"body_v1__{theme_b}")
+                self.assertEqual(data_b["version"]["number"], 2)
+                self.assertEqual(data_b["version"]["body_html"], edit_b)
+                self.assertEqual(data_b["version"]["html_sha256"], hashlib.sha256(edit_b.encode()).hexdigest())
+                new_hash_b = hashlib.sha256(edit_b.encode()).hexdigest()
+                self.assertRegex(data_b["version"]["result_id"], r"^res_[a-f0-9]{24}$")
+                new_blob_b = root / "assets" / "output" / "text" / "articles" / f"{new_hash_b}.html"
+                self.assertEqual(new_blob_b.read_text(encoding="utf-8"), edit_b)
+                self.assertEqual(hashlib.sha256(new_blob_b.read_bytes()).hexdigest(), new_hash_b)
+                result_record = storage.get_result(data_b["version"]["result_id"])
+                self.assertIsNotNone(result_record)
+                self.assertEqual(result_record["sha256"], new_hash_b)
+                result_path = storage.result_path(data_b["version"]["result_id"])
+                self.assertIsNotNone(result_path)
+                self.assertEqual(result_path.read_text(encoding="utf-8"), edit_b)
+                self.assertEqual(hashlib.sha256(result_path.read_bytes()).hexdigest(), new_hash_b)
+                self.assertEqual(data_b["version"]["content_revision"], 1)
+                self.assertEqual(data_b["version"]["manual_html_edit"]["original_html_sha256"], old_hash_b)
+                self.assertEqual(data_b["article"]["selected_theme_id"], theme_a)
+                self.assertEqual(data_b["article"]["variants"][theme_a]["body_html"], html_a)
+                self.assertEqual(data_b["article"]["variants"][theme_b]["body_html"], edit_b,
+                                 "非当前主题索引若精确指向唯一被编辑版本，应同步其HTML引用")
+                self.assertEqual(data_b["article"]["source_markdown"], "内部 Markdown 原稿")
+                self.assertEqual(data_b["article"]["source_sha256"], source_hash)
+                self.assertTrue(original_media_ids)
+                updated_media_ids = {
+                    str(item.get("asset_id") or item.get("result_id") or "")
+                    for item in data_b["article"]["media_refs"] if isinstance(item, dict)
+                }
+                self.assertTrue(original_media_ids.issubset(updated_media_ids))
+                self.assertTrue(all(item.get("valid") for item in data_b["article"]["media_refs"]))
+                self.assertEqual(len(data_b["article"]["media_refs"]), len(article["media_refs"]))
+                self.assertEqual(old_blob.read_text(encoding="utf-8"), html_a)
+                old_blob_b = root / "assets" / "output" / "text" / "articles" / f"{old_hash_b}.html"
+                self.assertEqual(old_blob_b.read_text(encoding="utf-8"), html_b)
+                other_article = client.get(second_path).json()["article"]
+                self.assertEqual(other_article["variants"]["moyu-green"]["body_html"], html_a)
+                self.assertEqual(other_article["source_markdown"], "独立原稿")
+
+                # Make the current layout content-identical to the other pinned version.
+                # Both public version IDs/numbers must survive hash de-duplication.
+                revision_after_b = data_b["revision"]
+                request_a = {
+                    "expected_revision": revision_after_b,
+                    "theme_id": theme_a,
+                    "expected_html_sha256": old_hash_a,
+                    "body_html": edit_b,
+                    "client_operation_id": "edit-current-a-001",
+                }
+                response_a = client.put(f"{first_path}/versions/body/body_v1__{theme_a}", json=request_a)
+                self.assertEqual(response_a.status_code, 200, response_a.text)
+                data_a = response_a.json()
+                self.assertTrue(data_a["adopted"])
+                self.assertEqual(data_a["version"]["id"], f"body_v1__{theme_a}")
+                self.assertEqual(data_a["version"]["number"], 1)
+                self.assertEqual(data_a["article"]["variants"][theme_a]["body_html"], edit_b)
+                self.assertEqual(data_a["article"]["variants"][theme_b]["body_html"], edit_b)
+                self.assertEqual(data_a["article"]["selected_theme_id"], theme_a)
+                manifest = client.get(history_path).json()
+                body_versions = next(item["versions"] for item in manifest["streams"] if item["kind"] == "body")
+                self.assertEqual(
+                    [(item["id"], item["number"]) for item in body_versions],
+                    [("body_v1__red-white", 1), ("body_v1__graphite-minimal", 2)],
+                )
+                self.assertEqual(
+                    [item["html_sha256"] for item in (
+                        client.get(f"{first_path}/versions/body/body_v1__{theme_a}").json()["snapshot"]["layouts"][0],
+                        client.get(f"{first_path}/versions/body/body_v1__{theme_b}").json()["snapshot"]["layouts"][0],
+                    )],
+                    [hashlib.sha256(edit_b.encode()).hexdigest()] * 2,
+                )
+                self.assertEqual(manifest["active_body_version"]["id"], f"body_v1__{theme_a}")
+                self.assertEqual(manifest["active_body_version"]["theme_id"], theme_a)
+
+                # Restore uses the edited historical pointer and selects only its theme.
+                restore = client.post(f"{first_path}/versions/body/body_v1__{theme_b}/restore", json={
+                    "expected_revision": data_a["revision"], "body_view": "preview",
+                })
+                self.assertEqual(restore.status_code, 200, restore.text)
+                restored = restore.json()["article"]
+                self.assertEqual(restored["selected_theme_id"], theme_b)
+                self.assertEqual(restored["variants"][theme_b]["body_html"], edit_b)
+                self.assertEqual(restored["variants"][theme_a]["body_html"], edit_b)
+                active = client.get(history_path).json()["active_body_version"]
+                self.assertEqual(active["id"], f"body_v1__{theme_b}")
+                self.assertEqual(active["theme_id"], theme_b)
+
+                # Normal later article PUT still creates a new body version after pinned IDs.
+                later_html = GOOD_HTML.replace("一段保留原文的正文。", "后续正式排版。")
+                later = client.put(first_path, json={
+                    "expected_revision": restore.json()["revision"],
+                    "variants": {theme_b: {"body_html": later_html}},
+                })
+                self.assertEqual(later.status_code, 200, later.text)
+                later_versions = next(item["versions"] for item in client.get(history_path).json()["streams"] if item["kind"] == "body")
+                self.assertEqual(
+                    [(item["id"], item["number"]) for item in later_versions],
+                    [("body_v1__red-white", 1), ("body_v1__graphite-minimal", 2), ("body_v3", 3)],
+                )
+
+    def test_nonselected_theme_layout_edit_keeps_stable_identity_and_can_be_reedited_after_switch(self):
+        TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as temporary:
+            with client_for(Path(temporary)) as client:
+                project = client.post("/api/studio/projects", json={
+                    "module": "article", "name": "非当前主题正文可继续编辑",
+                }).json()["project"]
+                path = f"/api/studio/articles/{project['id']}"
+                initial = client.get(path).json()["article"]
+                theme_a, theme_b = "red-white", "graphite-minimal"
+                html_a = GOOD_HTML
+                html_b = GOOD_HTML.replace("一段保留原文的正文。", "另一主题原始正文。")
+                saved = client.put(path, json={
+                    "expected_revision": initial["revision"],
+                    "title": "当前仍是A主题",
+                    "source_markdown": "内部源稿保持不变",
+                    "selected_theme_id": theme_a,
+                    "variants": {theme_a: {"body_html": html_a}, theme_b: {"body_html": html_b}},
+                })
+                self.assertEqual(saved.status_code, 200, saved.text)
+                before = client.get(f"{path}/versions").json()
+                body_versions = next(item["versions"] for item in before["streams"] if item["kind"] == "body")
+                target = next(item for item in body_versions if item["theme_id"] == theme_b)
+                self.assertEqual((target["id"], target["number"]), ("body_v1__graphite-minimal", 2))
+                self.assertEqual(before["active_body_version"]["theme_id"], theme_a)
+
+                edited_b = html_b.replace("另一主题原始正文。", "非当前主题已手工编辑。")
+                edit = client.put(f"{path}/versions/body/{target['id']}", json={
+                    "expected_revision": before["revision"],
+                    "theme_id": theme_b,
+                    "expected_html_sha256": target["html_sha256"],
+                    "body_html": edited_b,
+                    "client_operation_id": "nonselected-theme-edit-001",
+                })
+                self.assertEqual(edit.status_code, 200, edit.text)
+                self.assertFalse(edit.json()["adopted"])
+                self.assertEqual(edit.json()["version"]["id"], target["id"])
+                self.assertEqual(edit.json()["version"]["number"], target["number"])
+                self.assertEqual(edit.json()["article"]["selected_theme_id"], theme_a)
+                self.assertEqual(edit.json()["article"]["variants"][theme_a]["body_html"], html_a)
+                self.assertEqual(edit.json()["article"]["variants"][theme_b]["body_html"], edited_b)
+                self.assertEqual(edit.json()["article"]["source_markdown"], "内部源稿保持不变")
+                after_edit = client.get(f"{path}/versions").json()
+                self.assertEqual(after_edit["active_body_version"]["theme_id"], theme_a)
+                self.assertEqual(len(next(item["versions"] for item in after_edit["streams"] if item["kind"] == "body")), 2)
+
+                switch = client.put(path, json={
+                    "expected_revision": after_edit["revision"],
+                    "selected_theme_id": theme_b,
+                })
+                self.assertEqual(switch.status_code, 200, switch.text)
+                active = client.get(f"{path}/versions").json()["active_body_version"]
+                self.assertEqual(active["id"], target["id"])
+                self.assertEqual(active["number"], target["number"])
+                self.assertEqual(active["theme_id"], theme_b)
+                self.assertEqual(active["html_sha256"], hashlib.sha256(edited_b.encode()).hexdigest())
+
+                edited_again = edited_b.replace("非当前主题已手工编辑。", "切换后仍是同一版继续编辑。")
+                second_edit = client.put(f"{path}/versions/body/{target['id']}", json={
+                    "expected_revision": switch.json()["article"]["revision"],
+                    "theme_id": theme_b,
+                    "expected_html_sha256": active["html_sha256"],
+                    "body_html": edited_again,
+                    "client_operation_id": "nonselected-theme-edit-002",
+                })
+                self.assertEqual(second_edit.status_code, 200, second_edit.text)
+                self.assertTrue(second_edit.json()["adopted"])
+                self.assertEqual(second_edit.json()["version"]["id"], target["id"])
+                self.assertEqual(second_edit.json()["version"]["number"], target["number"])
+                self.assertEqual(second_edit.json()["article"]["variants"][theme_b]["body_html"], edited_again)
+                self.assertEqual(second_edit.json()["article"]["variants"][theme_a]["body_html"], html_a)
+                final_manifest = client.get(f"{path}/versions").json()
+                final_versions = next(item["versions"] for item in final_manifest["streams"] if item["kind"] == "body")
+                self.assertEqual([(item["id"], item["number"]) for item in final_versions],
+                                 [("body_v1__red-white", 1), ("body_v1__graphite-minimal", 2)])
+                self.assertEqual(final_manifest["active_body_version"]["id"], target["id"])
+                self.assertEqual(final_manifest["active_body_version"]["html_sha256"], hashlib.sha256(edited_again.encode()).hexdigest())
+
+    def test_body_version_edit_receipt_conflicts_noop_and_text_only_html_guard(self):
+        TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        calls = []
+        def submit_generation(*args, **kwargs):
+            calls.append((args, kwargs))
+            raise AssertionError("原位正文编辑不得触发生成")
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as temporary:
+            root = Path(temporary)
+            with client_for(root, submit_generation=submit_generation) as client:
+                project = client.post("/api/studio/projects", json={
+                    "module": "article", "name": "正文保存回执",
+                }).json()["project"]
+                path = f"/api/studio/articles/{project['id']}"
+                article = client.get(path).json()["article"]
+                saved = client.put(path, json={
+                    "expected_revision": article["revision"],
+                    "title": "固定标题",
+                    "source_markdown": "固定 Markdown",
+                    "selected_theme_id": "moyu-green",
+                    "variants": {"moyu-green": {"body_html": GOOD_HTML.replace('leaf=""', "leaf")}},
+                })
+                self.assertEqual(saved.status_code, 200, saved.text)
+                article = saved.json()["article"]
+                original_html = GOOD_HTML.replace('leaf=""', "leaf")
+                old_hash = hashlib.sha256(original_html.encode()).hexdigest()
+                edit_one = GOOD_HTML.replace("一段保留原文的正文。", "第一轮手工编辑。")
+                request_one = {
+                    "expected_revision": article["revision"],
+                    "theme_id": "moyu-green",
+                    "expected_html_sha256": old_hash,
+                    "body_html": edit_one,
+                    "client_operation_id": "stable-op-001",
+                }
+                first = client.put(f"{path}/versions/body/body_v1", json=request_one)
+                self.assertEqual(first.status_code, 200, first.text)
+                first_data = first.json()
+                self.assertEqual(first_data["version"]["body_html"], edit_one)
+                revision_one = first_data["revision"]
+
+                edit_two = edit_one.replace("第一轮手工编辑。", "第二轮手工编辑。")
+                request_two = {
+                    "expected_revision": revision_one,
+                    "theme_id": "moyu-green",
+                    "expected_html_sha256": hashlib.sha256(edit_one.encode()).hexdigest(),
+                    "body_html": edit_two,
+                    "client_operation_id": "stable-op-002",
+                }
+                second = client.put(f"{path}/versions/body/body_v1", json=request_two)
+                self.assertEqual(second.status_code, 200, second.text)
+                self.assertEqual(second.json()["revision"], revision_one + 1)
+
+                replay = client.put(f"{path}/versions/body/body_v1", json=request_one)
+                self.assertEqual(replay.status_code, 200, replay.text)
+                replay_data = replay.json()
+                self.assertTrue(replay_data["operation"]["replayed"])
+                self.assertEqual(replay_data["operation"]["committed_html_sha256"], hashlib.sha256(edit_one.encode()).hexdigest())
+                self.assertEqual(replay_data["operation"]["committed_revision"], revision_one)
+                self.assertEqual(replay_data["revision"], revision_one + 1)
+                self.assertEqual(replay_data["version"]["body_html"], edit_two)
+                self.assertEqual(replay_data["version"]["html_sha256"], hashlib.sha256(edit_two.encode()).hexdigest())
+
+                reused = dict(request_one)
+                reused["body_html"] = request_one["body_html"].replace("第一轮", "不同内容")
+                conflict_op = client.put(f"{path}/versions/body/body_v1", json=reused)
+                self.assertEqual(conflict_op.status_code, 409, conflict_op.text)
+                self.assertEqual(conflict_op.json()["detail"]["revision"], revision_one + 1)
+                stale = dict(request_two)
+                stale["client_operation_id"] = "stable-op-003"
+                stale["expected_revision"] = revision_one
+                conflict_revision = client.put(f"{path}/versions/body/body_v1", json=stale)
+                self.assertEqual(conflict_revision.status_code, 409, conflict_revision.text)
+                self.assertEqual(conflict_revision.json()["detail"]["revision"], revision_one + 1)
+
+                unchanged = dict(request_two)
+                unchanged.update({
+                    "expected_revision": revision_one + 1,
+                    "expected_html_sha256": hashlib.sha256(edit_two.encode()).hexdigest(),
+                    "body_html": edit_two,
+                    "client_operation_id": "stable-op-noop",
+                })
+                no_op = client.put(f"{path}/versions/body/body_v1", json=unchanged)
+                self.assertEqual(no_op.status_code, 200, no_op.text)
+                self.assertEqual(no_op.json()["revision"], revision_one + 1)
+                self.assertEqual(no_op.json()["version"]["content_revision"], 2)
+                body_versions = next(item["versions"] for item in client.get(f"{path}/versions").json()["streams"] if item["kind"] == "body")
+                self.assertEqual([(item["id"], item["number"]) for item in body_versions], [("body_v1", 1)])
+
+                changed_style = edit_two.replace("max-width:100%", "max-width:99%")
+                unsafe_edit = dict(unchanged)
+                unsafe_edit.update({
+                    "body_html": changed_style,
+                    "client_operation_id": "stable-op-style",
+                })
+                rejected = client.put(f"{path}/versions/body/body_v1", json=unsafe_edit)
+                self.assertEqual(rejected.status_code, 400, rejected.text)
+                changed_image_source = re.sub(
+                    r'src="[^"]+"', 'src="https://example.test/another.png"', edit_two, count=1,
+                )
+                changed_image = dict(unsafe_edit)
+                changed_image.update({
+                    "body_html": changed_image_source,
+                    "client_operation_id": "stable-op-image-source",
+                })
+                rejected_image_change = client.put(f"{path}/versions/body/body_v1", json=changed_image)
+                self.assertEqual(rejected_image_change.status_code, 400, rejected_image_change.text)
+                self.assertEqual(client.get(path).json()["article"]["revision"], revision_one + 1)
+                self.assertEqual(calls, [])
+
+    def test_body_version_edit_pins_only_visible_history_and_does_not_reuse_hidden_duplicate(self):
+        TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as temporary:
+            root = Path(temporary)
+            with client_for(root) as client:
+                project = client.post("/api/studio/projects", json={
+                    "module": "article", "name": "隐藏重复历史",
+                }).json()["project"]
+                path = f"/api/studio/articles/{project['id']}"
+                article = client.get(path).json()["article"]
+                saved = client.put(path, json={
+                    "expected_revision": article["revision"],
+                    "title": "固定标题",
+                    "source_markdown": "固定来源",
+                    "selected_theme_id": "moyu-green",
+                    "variants": {"moyu-green": {"body_html": GOOD_HTML}},
+                })
+                self.assertEqual(saved.status_code, 200, saved.text)
+                record_path = root / "data" / "studio_projects" / f"{project['id']}.json"
+                record = json.loads(record_path.read_text(encoding="utf-8"))
+                history = record["article"]["version_history"]
+                duplicate = json.loads(json.dumps(history["streams"]["body"][0], ensure_ascii=False))
+                duplicate.update({"id": "body_v2", "number": 2, "origin": "legacy_duplicate"})
+                history["streams"]["body"].append(duplicate)
+                record_path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+                before_get = record_path.read_bytes()
+                manifest = client.get(f"{path}/versions").json()
+                self.assertEqual(
+                    [(item["id"], item["number"]) for item in next(s["versions"] for s in manifest["streams"] if s["kind"] == "body")],
+                    [("body_v1", 1)],
+                )
+                self.assertEqual(record_path.read_bytes(), before_get, "GET不得写入可见身份pin或恢复隐藏历史")
+
+                edited_html = GOOD_HTML.replace("一段保留原文的正文。", "只编辑可见版本。")
+                edit = client.put(f"{path}/versions/body/body_v1", json={
+                    "expected_revision": saved.json()["article"]["revision"],
+                    "theme_id": "moyu-green",
+                    "expected_html_sha256": hashlib.sha256(GOOD_HTML.encode()).hexdigest(),
+                    "body_html": edited_html,
+                    "client_operation_id": "visible-version-only",
+                })
+                self.assertEqual(edit.status_code, 200, edit.text)
+                body_after_edit = next(s["versions"] for s in client.get(f"{path}/versions").json()["streams"] if s["kind"] == "body")
+                self.assertEqual([(item["id"], item["number"]) for item in body_after_edit], [("body_v1", 1)])
+                hidden_edit = client.put(f"{path}/versions/body/body_v2", json={
+                    "expected_revision": edit.json()["revision"],
+                    "theme_id": "moyu-green",
+                    "expected_html_sha256": hashlib.sha256(GOOD_HTML.encode()).hexdigest(),
+                    "body_html": GOOD_HTML.replace("一段保留原文的正文。", "不允许复活隐藏项。"),
+                    "client_operation_id": "hidden-version",
+                })
+                self.assertEqual(hidden_edit.status_code, 404, hidden_edit.text)
+
+                # A future normal save matching a pre-pin hidden hash must create a new
+                # visible tail entry instead of reusing/resurrecting hidden body_v2.
+                later = client.put(path, json={
+                    "expected_revision": edit.json()["revision"],
+                    "variants": {"moyu-green": {"body_html": GOOD_HTML}},
+                })
+                self.assertEqual(later.status_code, 200, later.text)
+                latest = next(s["versions"] for s in client.get(f"{path}/versions").json()["streams"] if s["kind"] == "body")
+                self.assertEqual([(item["id"], item["number"]) for item in latest], [("body_v1", 1), ("body_v3", 2)])
+                self.assertEqual(client.get(f"{path}/versions/body/body_v3").status_code, 200)
+
+    def test_body_edit_can_target_selected_theme_hidden_by_cross_theme_hash_dedup(self):
+        TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as temporary:
+            root = Path(temporary)
+            with client_for(root) as client:
+                project = client.post("/api/studio/projects", json={
+                    "module": "article", "name": "跨主题同哈希正文编辑",
+                }).json()["project"]
+                path = f"/api/studio/articles/{project['id']}"
+                initial = client.get(path).json()["article"]
+                theme_a, theme_b = "red-white", "graphite-minimal"
+                saved = client.put(path, json={
+                    "expected_revision": initial["revision"],
+                    "title": "共享哈希标题",
+                    "source_markdown": "仅保留原始 Markdown 来源",
+                    "selected_theme_id": theme_b,
+                    "variants": {
+                        theme_a: {"body_html": GOOD_HTML},
+                        theme_b: {"body_html": GOOD_HTML},
+                    },
+                })
+                self.assertEqual(saved.status_code, 200, saved.text)
+                record_path = root / "data" / "studio_projects" / f"{project['id']}.json"
+                before_get = record_path.read_bytes()
+                manifest = client.get(f"{path}/versions").json()
+                self.assertEqual(record_path.read_bytes(), before_get, "active theme别名读取不能写pin")
+                body_versions = next(item["versions"] for item in manifest["streams"] if item["kind"] == "body")
+                self.assertEqual(len(body_versions), 1, "相同HTML仍只显示一个正文版本")
+                active = manifest["active_body_version"]
+                self.assertEqual(active["id"], body_versions[0]["id"])
+                self.assertEqual(active["theme_id"], theme_b)
+                self.assertEqual(active["html_sha256"], hashlib.sha256(GOOD_HTML.encode()).hexdigest())
+
+                edited = GOOD_HTML.replace("一段保留原文的正文。", "对当前主题的手工修改。")
+                response = client.put(f"{path}/versions/body/{active['id']}", json={
+                    "expected_revision": manifest["revision"],
+                    "theme_id": active["theme_id"],
+                    "expected_html_sha256": active["html_sha256"],
+                    "body_html": edited,
+                    "client_operation_id": "cross-theme-active-edit",
+                })
+                self.assertEqual(response.status_code, 200, response.text)
+                result = response.json()
+                self.assertTrue(result["adopted"])
+                self.assertEqual(result["version"]["id"], active["id"])
+                self.assertEqual(result["version"]["theme_id"], theme_b)
+                self.assertEqual(result["article"]["variants"][theme_b]["body_html"], edited)
+                self.assertEqual(result["article"]["variants"][theme_a]["body_html"], GOOD_HTML)
+                self.assertEqual(result["article"]["source_markdown"], "仅保留原始 Markdown 来源")
+                preview_restore = client.post(f"{path}/versions/body/{active['id']}/restore", json={
+                    "expected_revision": result["revision"], "body_view": "preview",
+                })
+                self.assertEqual(preview_restore.status_code, 200, preview_restore.text)
+                preview_article = preview_restore.json()["article"]
+                self.assertEqual(preview_article["selected_theme_id"], theme_b,
+                                 "正文预览恢复必须按当前主题选择同一公开版本中的有效layout")
+                self.assertEqual(preview_article["variants"][theme_a]["body_html"], GOOD_HTML,
+                                 "恢复B主题布局不得改写同版本中A主题的布局引用")
+                self.assertEqual(preview_article["variants"][theme_b]["body_html"], edited)
+                self.assertEqual(preview_restore.json()["revision"], result["revision"],
+                                 "已显示的当前主题layout再次恢复应为幂等无写入")
+                after = client.get(f"{path}/versions").json()
+                self.assertEqual(after["active_body_version"]["id"], active["id"])
+                self.assertEqual(after["active_body_version"]["theme_id"], theme_b)
+                after_versions = next(item["versions"] for item in after["streams"] if item["kind"] == "body")
+                self.assertEqual([(item["id"], item["number"]) for item in after_versions],
+                                 [(active["id"], active["number"])])
+                selected_other_theme = client.put(path, json={
+                    "expected_revision": after["revision"],
+                    "selected_theme_id": theme_a,
+                })
+                self.assertEqual(selected_other_theme.status_code, 200, selected_other_theme.text)
+                switched = client.get(f"{path}/versions").json()["active_body_version"]
+                self.assertEqual(switched["id"], active["id"])
+                self.assertEqual(switched["theme_id"], theme_a)
+                self.assertEqual(switched["html_sha256"], hashlib.sha256(GOOD_HTML.encode()).hexdigest())
+
+    def test_body_edit_pins_new_normal_version_before_editing_it_to_existing_hash(self):
+        TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as temporary:
+            with client_for(Path(temporary)) as client:
+                project = client.post("/api/studio/projects", json={
+                    "module": "article", "name": "后续新增版继续原位编辑",
+                }).json()["project"]
+                path = f"/api/studio/articles/{project['id']}"
+                initial = client.get(path).json()["article"]
+                theme = "moyu-green"
+                saved = client.put(path, json={
+                    "expected_revision": initial["revision"],
+                    "title": "后续新增版",
+                    "source_markdown": "真实来源原文保持不变",
+                    "selected_theme_id": theme,
+                    "variants": {theme: {"body_html": GOOD_HTML}},
+                })
+                self.assertEqual(saved.status_code, 200, saved.text)
+                first_edit = GOOD_HTML.replace("一段保留原文的正文。", "首个版本的手工文字。")
+                first = client.put(f"{path}/versions/body/body_v1", json={
+                    "expected_revision": saved.json()["article"]["revision"],
+                    "theme_id": theme,
+                    "expected_html_sha256": hashlib.sha256(GOOD_HTML.encode()).hexdigest(),
+                    "body_html": first_edit,
+                    "client_operation_id": "first-version-edit",
+                })
+                self.assertEqual(first.status_code, 200, first.text)
+                new_html = GOOD_HTML.replace("一段保留原文的正文。", "后来重新排版的正文。")
+                normal_save = client.put(path, json={
+                    "expected_revision": first.json()["revision"],
+                    "variants": {theme: {"body_html": new_html}},
+                })
+                self.assertEqual(normal_save.status_code, 200, normal_save.text)
+                manifest = client.get(f"{path}/versions").json()
+                versions = next(item["versions"] for item in manifest["streams"] if item["kind"] == "body")
+                new_version = next(item for item in versions if item["html_sha256"] == hashlib.sha256(new_html.encode()).hexdigest())
+                self.assertNotEqual(new_version["id"], "body_v1")
+                self.assertGreaterEqual(new_version["number"], 2)
+
+                # Turn an older same-theme version into the current version's
+                # HTML. Both stable IDs remain visible, so the adopted pointer
+                # must disambiguate them across a normal article PUT.
+                first_version = client.get(f"{path}/versions/body/body_v1").json()
+                old_first_hash = first_version["snapshot"]["layouts"][0]["html_sha256"]
+                merge_hash_edit = client.put(f"{path}/versions/body/body_v1", json={
+                    "expected_revision": manifest["revision"],
+                    "theme_id": theme,
+                    "expected_html_sha256": old_first_hash,
+                    "body_html": new_html,
+                    "client_operation_id": "older-version-to-current-hash",
+                })
+                self.assertEqual(merge_hash_edit.status_code, 200, merge_hash_edit.text)
+                self.assertFalse(merge_hash_edit.json()["adopted"])
+                duplicate_manifest = client.get(f"{path}/versions").json()
+                duplicate_versions = next(item["versions"] for item in duplicate_manifest["streams"]
+                                          if item["kind"] == "body")
+                self.assertEqual([item["id"] for item in duplicate_versions], ["body_v1", new_version["id"]])
+                self.assertEqual(duplicate_manifest["active_body_version"]["id"], new_version["id"])
+
+                title_update = client.put(path, json={
+                    "expected_revision": duplicate_manifest["revision"],
+                    "title": "标题来源更新，但当前排版身份保留",
+                })
+                self.assertEqual(title_update.status_code, 200, title_update.text)
+                after_title = client.get(f"{path}/versions").json()
+                self.assertEqual(after_title["active_body_version"]["id"], new_version["id"])
+                self.assertEqual(after_title["active_body_version"]["html_sha256"], hashlib.sha256(new_html.encode()).hexdigest())
+
+                edited_new_html = new_html.replace("后来重新排版的正文。", "新版本内直接修改成旧版文字。")
+                second_edit = client.put(f"{path}/versions/body/{new_version['id']}", json={
+                    "expected_revision": after_title["revision"],
+                    "theme_id": theme,
+                    "expected_html_sha256": new_version["html_sha256"],
+                    "body_html": edited_new_html,
+                    "client_operation_id": "new-version-edit-to-existing-hash",
+                })
+                self.assertEqual(second_edit.status_code, 200, second_edit.text)
+                self.assertTrue(second_edit.json()["adopted"])
+                self.assertEqual(second_edit.json()["version"]["id"], new_version["id"])
+                self.assertEqual(second_edit.json()["version"]["number"], new_version["number"])
+                self.assertEqual(second_edit.json()["version"]["html_sha256"], hashlib.sha256(edited_new_html.encode()).hexdigest())
+                self.assertEqual(second_edit.json()["article"]["variants"][theme]["body_html"], edited_new_html)
+                first_after = client.get(f"{path}/versions/body/body_v1").json()
+                first_layout_after = first_after["snapshot"]["layouts"][0]
+                self.assertEqual(first_layout_after["body_html"], new_html)
+                self.assertEqual(first_layout_after["html_sha256"], hashlib.sha256(new_html.encode()).hexdigest())
+                final = client.get(f"{path}/versions").json()
+                final_versions = next(item["versions"] for item in final["streams"] if item["kind"] == "body")
+                self.assertEqual([(item["id"], item["number"]) for item in final_versions],
+                                 [("body_v1", 1), (new_version["id"], new_version["number"])])
 
     def test_body_restore_can_select_an_existing_same_source_version_without_duplicate_history(self):
         TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)

@@ -30,7 +30,7 @@ class AiMoneyUiTests(unittest.TestCase):
 
         self.assertIn("const AI_MONEY_DEFAULT_BASE_URL = 'https://api.lao-hu.com';", script)
         self.assertIn("const order = ['modelscope', 'runninghub', 'volcengine', 'ai-money', 'agnes'];", script)
-        self.assertIn("/static/images/ai-money.png", script)
+        self.assertIn('<span class="provider-logo-name">老胡的模型小屋</span>', script)
         self.assertIn("https://api.lao-hu.com/sign-up?aff=460d", script)
         self.assertIn("const AI_MONEY_HOME_URL = 'https://api.lao-hu.com/';", script)
         for path in ('keys', 'wallet', 'usage-logs', 'sign-in'):
@@ -121,13 +121,12 @@ class AiMoneyUiTests(unittest.TestCase):
         self.assertTrue(logo.is_file())
         self.assertGreater(logo.stat().st_size, 0)
 
-    def test_ai_money_logo_and_name_are_centered_as_one_group(self):
+    def test_ai_money_connection_uses_plain_brand_name(self):
         script = (ROOT / "static/js/api-settings.js").read_text(encoding="utf-8")
-        styles = (ROOT / "static/css/api-settings.css").read_text(encoding="utf-8")
-
-        self.assertIn('src="/static/images/laohu-wordmark.png" alt="laohu" class="laohu-wordmark"', script)
-        self.assertTrue((ROOT / 'static/images/laohu-wordmark.png').is_file())
-        self.assertIn(".provider-card-ai-money .provider-logo-ai-money { width:auto;", styles)
+        button = script.split("provider-card-banner provider-card-ai-money", 1)[1].split("</button>", 1)[0]
+        self.assertIn(">老胡的模型小屋</span>", button)
+        self.assertNotIn("<img", button)
+        self.assertNotIn("provider-protocol-pill", button)
 
     def test_api_settings_and_smart_canvas_expose_audio_model_flow(self):
         html = (ROOT / "static/api-settings.html").read_text(encoding="utf-8")

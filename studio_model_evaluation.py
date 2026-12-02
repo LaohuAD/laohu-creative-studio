@@ -690,6 +690,18 @@ def validate_parameter_value(spec: Dict[str, Any], value: Any) -> Optional[str]:
     if kind == "boolean":
         # 只接受真实布尔值；已知字面量在迁移阶段转换，运行路径不做隐式强转（C18）
         return None if isinstance(value, bool) else "PARAM_INVALID"
+    if kind in ("string", "text", "textarea"):
+        if not isinstance(value, str):
+            return "PARAM_INVALID"
+        if (spec.get("required") or spec.get("level") == "required") and not value.strip():
+            return "PARAM_REQUIRED"
+        minimum = spec.get("min_chars")
+        maximum = spec.get("max_chars", spec.get("max_length"))
+        if minimum is not None and len(value) < int(minimum):
+            return "PARAM_INVALID"
+        if maximum is not None and len(value) > int(maximum):
+            return "PARAM_INVALID"
+        return None
     if kind == "enum":
         if not has_options:
             # 枚举来源不可靠时阻断，而不是放行任意字符串（§6.2）

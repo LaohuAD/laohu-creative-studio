@@ -35,6 +35,28 @@ class OptionIdentityTests(unittest.TestCase):
         with patch.object(sms, "load_identity_document", side_effect=AssertionError("unexpected file reread")):
             self.assertEqual(sms.compile_catalog_options({"providers": []}, identity_document=snapshot), [])
 
+    def test_catalog_indexes_bindings_once_and_prefers_exact_operation(self):
+        class CountedBindings(list):
+            scans = 0
+
+            def __iter__(self):
+                self.scans += 1
+                return super().__iter__()
+
+        match = {"capability_provider_id": "fixture", "model_id": "fixture-photo",
+                 "node_type": "image_generation"}
+        bindings = CountedBindings([
+            {"match": match, "canonical_family_id": "general"},
+            {"match": {**match, "operation": "edit"}, "canonical_family_id": "editing"},
+        ])
+        models = [{"model_id": match["model_id"], "node_type": match["node_type"],
+                   "operation": op} for op in ("generate", "edit")]
+        options = sms.compile_catalog_options({"providers": [{"id": "fixture", "models": models}]},
+                                              identity_document={"bindings": bindings})
+        self.assertEqual({o["operation"]: o["canonical_family_id"] for o in options},
+                         {"generate": "general", "edit": "editing"})
+        self.assertEqual(bindings.scans, 1)
+
     def test_option_id_is_stable_for_same_tuple(self):
         first = sms.compute_option_id(
             connection_id="c1", region_id="global", deployment_id="", node_type="video_generation",

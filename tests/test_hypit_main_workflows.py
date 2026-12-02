@@ -580,7 +580,7 @@ class HypitMainCallbackTests(unittest.IsolatedAsyncioTestCase):
                 "region": "cn", "use_wallet": True, "strict_result": True,
             })
         self.assertEqual(result["status"], "SUCCESS")
-        query.assert_awaited_once_with("fixture-task", True, "cn", strict=True)
+        query.assert_awaited_once_with("fixture-task", True, "cn", strict=True, apiVersion="legacy")
 
 
 class HypitDynamicInputChainTests(unittest.IsolatedAsyncioTestCase):

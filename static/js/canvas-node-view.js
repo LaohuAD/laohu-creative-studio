@@ -5,19 +5,17 @@
         const drafts=new Map();
         function markup(node,fallback=''){
             if(drafts.has(node.id))return `<input class="node-title-editor" data-node-title-input="${escape(node.id)}" type="text" maxlength="160" value="${escape(drafts.get(node.id))}" aria-label="${escape(text('节点名称','Node name'))}">`;
-            return `<div class="node-title" data-creation-title="${escape(node.id)}" title="${escape(text('双击修改名称','Double-click to rename'))}">${escape(node.title||fallback)}</div>`;
+            return `<div class="node-title" data-creation-title="${escape(node.id)}">${escape(node.title||fallback)}</div>`;
+        }
+        function start(node){
+            const label=document.querySelector(`[data-creation-title="${CSS.escape(node.id)}"]`);
+            drafts.set(node.id,node.title||label?.textContent||'');
+            render();
+            const input=document.querySelector(`[data-node-title-input="${CSS.escape(node.id)}"]`);
+            input?.focus();
+            input?.select();
         }
         function bind(root){
-            root.querySelectorAll('[data-creation-title]').forEach(label=>{
-                label.addEventListener('click',e=>e.stopPropagation());
-                label.addEventListener('dblclick',e=>{
-                    if(e.shiftKey)return;
-                    e.preventDefault();e.stopPropagation();
-                    const node=getNode(label.dataset.creationTitle);if(!node)return;
-                    drafts.set(node.id,node.title||label.textContent||'');render();
-                    const input=document.querySelector(`[data-node-title-input="${CSS.escape(node.id)}"]`);input?.focus();input?.select();
-                });
-            });
             root.querySelectorAll('[data-node-title-input]').forEach(input=>{
                 const id=input.dataset.nodeTitleInput;
                 let composing=false,finished=false;
@@ -36,12 +34,12 @@
                 input.addEventListener('blur',()=>setTimeout(()=>{if(document.hasFocus()&&input.isConnected&&document.activeElement!==input)finish(true);},0));
             });
         }
-        return {markup,bind};
+        return {markup,bind,start};
     }
     function layoutOverlays(root,scale,screenWidth){
         const inverse=1/Math.max(.01,scale);
         root.querySelectorAll('.image-node.creation-node').forEach(el=>{
-            const head=el.querySelector(':scope > .node-head'),rail=el.querySelector(':scope > .result-version-switcher');
+            const head=el.querySelector(':scope > .node-head');
             if(head){
                 const width=Math.min(Math.max(60,el.offsetWidth*scale),Math.max(280,screenWidth-28),760);
                 Object.assign(head.style,{width:width+'px',left:(el.offsetWidth-width*inverse)/2+'px',top:-30*inverse+'px',height:'24px',minHeight:'24px',transform:`scale(${inverse})`,transformOrigin:'0 0'});
@@ -53,7 +51,6 @@
                     actions.style.left=(Math.max(14,Math.min(ideal,screenWidth-w-14))-headRect.left)+'px';
                 }
             }
-            if(rail)Object.assign(rail.style,{left:(el.offsetWidth+18*inverse)+'px',top:'0px',height:Math.max(42,el.offsetHeight*scale)+'px',transform:`scale(${inverse})`,transformOrigin:'0 0'});
         });
     }
     // 世界坐标宫格：保留原布局，只把中心就近吸附到一个或多个格子的中心。

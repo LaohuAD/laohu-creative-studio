@@ -13,11 +13,12 @@ class AssetManagerUiTests(unittest.TestCase):
         self.promote_script = (ROOT / "static" / "js" / "material-promote.js").read_text(encoding="utf-8")
         self.styles = (ROOT / "static" / "css" / "asset-manager.css").read_text(encoding="utf-8")
 
-    def test_top_navigation_has_four_clear_sections(self):
+    def test_top_navigation_includes_shared_project_view(self):
         tabs = re.findall(r'data-tab="([^"]+)"[^>]*>.*?<span[^>]*>([^<]+)</span>', self.html)
 
         self.assertEqual(tabs, [
             ("assets", "输入素材"),
+            ("projects", "项目素材"),
             ("workflows", "画布工作流"),
             ("prompts", "提示词库"),
             ("results", "生成结果"),

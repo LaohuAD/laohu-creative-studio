@@ -3,17 +3,20 @@ const canvasTitleEditor=CanvasNodeView.createTitleEditor({
     commit:(node,name)=>{pushUndo();node.title=name;node.creationRevision=Number(node.creationRevision||0)+1;scheduleSave();}
 });
 let canvasProductionView = null;
+let productionHoverId='';
 const canvasModelClient = CanvasModelClient.create({request:(...args)=>fetch(...args),errorMessage:response=>smartResponseErrorMessage(response, tr('smart.errRunFailed'))});
 const params = new URLSearchParams(location.search);
 const canvasId = params.get('id') || '';
 const isHypitSettingsMode = canvasId === 'hypit-settings' && params.get('mode') === 'hypit-settings';
+const isMotionSettingsMode = canvasId === 'motion-settings' && params.get('mode') === 'motion-settings';
 const isArticleSettingsMode = canvasId === 'article-settings' && params.get('mode') === 'article-settings';
 const isMusicSettingsMode = canvasId === 'music-settings' && params.get('mode') === 'music-settings';
 const isScriptSettingsMode = canvasId === 'script-settings' && params.get('mode') === 'script-settings';
 const isNovelSettingsMode = canvasId === 'novel-settings' && params.get('mode') === 'novel-settings';
 const isCanvasSettingsMode = canvasId === 'canvas-settings' && params.get('mode') === 'canvas-settings';
 const isTextOptimizationSettingsMode = isScriptSettingsMode || isNovelSettingsMode;
-const isSettingsCanvasMode = isHypitSettingsMode || isArticleSettingsMode || isMusicSettingsMode || isTextOptimizationSettingsMode;
+const isSettingsCanvasMode = isHypitSettingsMode || isMotionSettingsMode || isArticleSettingsMode || isMusicSettingsMode || isTextOptimizationSettingsMode;
+const supportsOutputPorts = isSettingsCanvasMode || isCanvasSettingsMode;
 const isSettingsCanvasEmbedded = isSettingsCanvasMode && params.get('embedded') === '1';
 const isCanvasSettingsEmbedded = isCanvasSettingsMode && params.get('embedded') === '1';
 const HYPIT_OUTPUT_SLOTS = ['text','image','video','audio','music','voice'];
@@ -124,7 +127,6 @@ let minimapViewport = document.getElementById('minimapViewport');
 let canvas = null;
 let canvasUsesConnections = true;
 let smartNodeMigrationPending = false;
-let smartMigrationRestartNotified = false;
 let nodes = [];
 let selectedId = '';
 let selectedIds = [];
@@ -145,6 +147,7 @@ let thumbDragState = null;
 let uploadTargetId = '';
 let pendingGroupUploadPoint = null;
 let mentionRange = null;
+let mentionEditor = null;
 let mentionAnchorEl = null;
 let mentionInsertMode = 'token';
 let panState = null;
@@ -612,7 +615,9 @@ function restoreCanvasTextFieldSelection(editor, kind, saved){
 }
 function updateCanvasTextFieldDialogLabels(kind){
     if(!canvasTextFieldHeading||!canvasTextFieldHint||!canvasTextFieldDone)return;
-    canvasTextFieldHeading.textContent=tr(kind==='system'?'smart.expandDialogSystemTitle':'smart.expandDialogPromptTitle');
+    const promptLabel=document.getElementById('composerPromptLabel');
+    canvasTextFieldHeading.textContent=kind==='prompt'&&promptLabel&&!promptLabel.hidden
+        ? promptLabel.textContent : tr(kind==='system'?'smart.expandDialogSystemTitle':'smart.expandDialogPromptTitle');
     canvasTextFieldHint.textContent=tr('smart.expandDialogHint');
     canvasTextFieldDone.textContent=tr('smart.expandDone');
     canvasTextFieldDone.setAttribute('aria-label',tr('smart.expandDone'));
@@ -1199,7 +1204,7 @@ function selectedSmartWorkflowPayload(){
         nodes:selectedNodes,
         connections:selectedConnections,
         script_imports:workflowScriptImportProjection(selectedSet),
-        settings:ids.length ? {} : {agentDefaults:canvasDefaultSmartSettings.agentDefaults || {}}
+        settings:{}
     };
 }
 function workflowScriptImportProjection(selectedNodeIds=new Set()){
@@ -1303,7 +1308,12 @@ async function exportSelectedSmartWorkflow(includeResources=false){
 function remapImportedWorkflowNodeRefs(value, idMap){
     if(typeof value === 'string'){
         if(idMap.has(value)) return idMap.get(value);
-        return value.replace(/(data-(?:source-)?node-id=["'])([^"']+)(["'])/g, (match,prefix,id,suffix)=>prefix+(idMap.get(id)||id)+suffix);
+        return value.replace(modelTextMentionPattern(),(token,slot,id,encoded)=>{
+            if(idMap.has(id))return modelTextMarker(idMap.get(id),slot);
+            const ref=encoded && readModelReference(encoded);
+            return ref?.nodeId && idMap.has(ref.nodeId)?modelReferenceMarker({...ref,nodeId:idMap.get(ref.nodeId)}):token;
+        })
+            .replace(/(data-(?:source-)?node-id=["'])([^"']+)(["'])/g, (match,prefix,id,suffix)=>prefix+(idMap.get(id)||id)+suffix);
     }
     if(Array.isArray(value)) return value.map(item=>remapImportedWorkflowNodeRefs(item,idMap));
     if(value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,
@@ -1368,7 +1378,6 @@ function insertSmartWorkflowIntoCanvas(imported){
             snapshots:existing.snapshots&&typeof existing.snapshots==='object'?existing.snapshots:{},
             advisorySnapshots:{...(existing.advisorySnapshots&&typeof existing.advisorySnapshots==='object'?existing.advisorySnapshots:{}),...transferredScriptImports.snapshots}};
     }
-    if(!nodes.length && imported.settings?.agentDefaults) canvasDefaultSmartSettings.agentDefaults=JSON.parse(JSON.stringify(imported.settings.agentDefaults));
     appendSmartNodes(newNodes);
     canvas.connections = [...(canvas.connections || []), ...newConnections];
     selectedIds = newNodes.length > 1 ? newNodes.map(node => node.id) : [];
@@ -1664,7 +1673,8 @@ function manualExecutionSettingsSnapshot(node, source){
         const profile = capabilityProfileFor(source[descriptor.providerKey], source[descriptor.modelKey], descriptor.nodeType, capabilityRegionForProvider(source[descriptor.providerKey], source));
         const parameters = profile ? capabilityParameterValues(profile, source) : source.capabilityParameters?.[source[descriptor.modelKey]] || {};
         // 素材、正文及上一任务引用不属于可复用的模型设置。
-        const reusable = Object.fromEntries(Object.entries(parameters).filter(([key]) => !/^(prompt|text|lyrics|instructions|input|(?:(?:source|upstream)_?)?task_?id|reference_?urls?)$/i.test(key)));
+        const reusable = Object.fromEntries(Object.entries(parameters).filter(([key]) => !profile?.parameters?.[key]?.ui_model_text_input
+            && !/^(prompt|text|lyrics|instructions|input|(?:(?:source|upstream)_?)?task_?id|reference_?urls?)$/i.test(key)));
         snapshot.capabilityParameters = {[source[descriptor.modelKey]]:cloneSmartSettings(reusable)};
     }
     return snapshot;
@@ -1717,6 +1727,11 @@ function rememberRecentSmartSettings(source=settings, node=null){
         clean.customSize = '';
     }
     delete clean.outpaintResolutionLocked;
+    const descriptor=executionSelectionDescriptor(node);
+    if(descriptor){
+        const reusable=manualExecutionSettingsSnapshot(node,source)?.capabilityParameters||{};
+        clean.capabilityParameters=reusable;
+    }
     const key = smartSettingsModeKey(clean);
     recentSmartSettingsByMode[key] = settingsForStorage(clean);
     recentSmartSettingsByMode.__lastKey = key;
@@ -2013,6 +2028,21 @@ function persistActiveSmartSettings(){
     const subject = activeComposerNode();
     if(!subject) return;
     settings = SMART_NODE_CONTRACT.normalizeExecutionSettings(subject, settings);
+    const descriptor=executionSelectionDescriptor(subject);
+    if(descriptor){
+        const provider=settings[descriptor.providerKey], model=settings[descriptor.modelKey];
+        const profile=capabilityProfileFor(provider,model,descriptor.nodeType,capabilityRegionForProvider(provider,settings));
+        if(profile){
+            const chosen=capabilityParameterValues(profile,settings);
+            const fixed=Object.fromEntries(Object.entries(profile.parameters||{}).filter(([key,spec])=>
+                spec.ui_hidden!==true&&capabilityFixedChoices(profile,key,spec).length&&chosen[key]!==undefined
+            ).map(([key])=>[key,chosen[key]]));
+            if(Object.keys(fixed).length){
+                settings.capabilityParameters ||= {};
+                settings.capabilityParameters[model]={...settings.capabilityParameters[model],...fixed};
+            }
+        }
+    }
     subject.runSettings = settingsForStorage(settings);
     rememberRecentSmartSettings(settings, subject);
     rememberManualExecutionSettings(subject, settings);
@@ -2073,8 +2103,8 @@ function toast(text, options={}){
 }
 function errorToast(text, options={}){
     const message = String(text || '').trim();
-    if(options.log !== false) addSmartCanvasNoticeLog(message, options.node || null);
-    toast(message, {tone:'error', action:'logs'});
+    if(options.log !== false) addSmartCanvasNoticeLog(message, options.node || null, options.runRef);
+    toast(message.split('\n诊断编号：')[0].slice(0, 180), {tone:'error', action:'logs'});
 }
 let generationCompleteSoundAt = 0;
 function playGenerationCompleteSound(){
@@ -2824,7 +2854,7 @@ function smartGroupContainingNode(nodeId){
     return nodes.find(n => isSmartGroupNode(n) && Array.isArray(n.items) && n.items.includes(nodeId)) || null;
 }
 // 节点所属的“分组作用域”ID：成员返回其分组，分组本体返回自身，否则空。
-// 用于连线合并/隐藏：同一作用域内部的连线属于分组内部关系，无需画出。
+// 用于按分组汇总创作关系虚线。
 function smartGroupScopeId(nodeId){
     const group = smartGroupContainingNode(nodeId);
     if(group) return group.id;
@@ -3317,7 +3347,7 @@ function nodeRect(node){
     return {x:node.x || 0, y:node.y || 0, width:layout.width, height:layout.height};
 }
 function isHypitOutputNode(node){
-    return Boolean(isSettingsCanvasMode && node?.type === 'smart-hypit-output' && HYPIT_OUTPUT_SLOTS.includes(node?.hypitSlot));
+    return Boolean(supportsOutputPorts && node?.type === 'smart-hypit-output' && HYPIT_OUTPUT_SLOTS.includes(node?.hypitSlot));
 }
 function hypitSlotName(slot){
     const labels={text:['文本处理','Text Processing'],image:['图片创作','Image Creation'],video:['视频创作','Video Creation'],audio:['音效','Sound Effects'],music:['音乐','Music'],voice:['配音','Voice-over']};
@@ -3325,6 +3355,7 @@ function hypitSlotName(slot){
     return capabilityUiText(pair[0],pair[1]);
 }
 function settingsCanvasModuleId(){
+    if(isMotionSettingsMode)return 'motion';
     if(isArticleSettingsMode)return 'article';
     if(isMusicSettingsMode)return 'music';
     if(isScriptSettingsMode)return 'script';
@@ -3403,6 +3434,7 @@ function hypitRecipeGraphChanged(previousSnapshot,nextSnapshot){
 function hypitOutputPresentation(node){
     const incoming=hypitIncomingConnections(node.id);
     if(!incoming.length)return {status:'disconnected',label:capabilityUiText('未连接','Not connected')};
+    if(isCanvasSettingsMode)return {status:'ready',label:capabilityUiText('已连接 · 画布 Agent 默认来源','Connected · Canvas agent default')};
     const saved=hypitOutputStatusEntry(node);
     const currentSignature=hypitRecipeSignature(node.id);
     const serverPassed=hypitServerPassedSignatures.get(node.id)===currentSignature;
@@ -3431,7 +3463,7 @@ function hypitObserveRecipeChanges(){
     });
 }
 function toggleHypitOutputDrawer(open){
-    if(!isSettingsCanvasMode||!hypitOutputDrawer||!hypitOutputDrawerToggle)return;
+    if(!supportsOutputPorts||!hypitOutputDrawer||!hypitOutputDrawerToggle)return;
     const next=typeof open==='boolean'?open:hypitOutputDrawer.hasAttribute('hidden');
     hypitOutputDrawer.toggleAttribute('hidden',!next);
     hypitOutputDrawerToggle.setAttribute('aria-expanded',String(next));
@@ -3446,19 +3478,7 @@ function toggleHypitInputLock(nodeId){
     render();scheduleSave();
     return true;
 }
-function positionHypitCanvasTools(){
-    if(!isSettingsCanvasMode||!hypitCanvasTools||hypitCanvasTools.hidden)return;
-    const progress=document.getElementById('canvasProductionToggle');
-    const button=hypitOutputDrawerToggle;
-    if(!progress||!button||!shell)return;
-    const shellRect=shell.getBoundingClientRect();
-    const progressRect=progress.getBoundingClientRect();
-    const buttonWidth=button.getBoundingClientRect().width;
-    const left=progressRect.left-shellRect.left-buttonWidth-8;
-    hypitCanvasTools.style.left=`${Math.max(8,left)}px`;
-    hypitCanvasTools.style.right='auto';
-}
-if(isSettingsCanvasMode){
+if(supportsOutputPorts){
     hypitOutputDrawerToggle?.addEventListener('click',()=>toggleHypitOutputDrawer());
     hypitOutputDrawer?.addEventListener('click',event=>{
         const close=event.target.closest('[data-hypit-drawer-close]');
@@ -3476,22 +3496,26 @@ function updateHypitModeUi(){
     if(isSettingsCanvasEmbedded)document.documentElement.dataset.canvasEmbedded='1';
     hypitCanvasTools?.removeAttribute('hidden');
     const title=document.getElementById('smartTitle');
-    if(title)title.textContent=isArticleSettingsMode?capabilityUiText('文章生成配置','Article generation setup'):
+    if(title)title.textContent=isMotionSettingsMode?capabilityUiText('动画生成配置','Animation generation setup'):
+        isArticleSettingsMode?capabilityUiText('文章生成配置','Article generation setup'):
         isMusicSettingsMode?capabilityUiText('音乐生成配置','Music generation setup'):
         isScriptSettingsMode?capabilityUiText('剧本文本优化配置','Script text optimization setup'):
         isNovelSettingsMode?capabilityUiText('小说文本优化配置','Novel text optimization setup'):
         capabilityUiText('视频克隆流程设置','Video Cloning flow settings');
     document.title=title?.textContent||document.title;
+    updateOutputDrawerLabels();
+}
+function updateOutputDrawerLabels(){
     const drawerTitle=hypitOutputDrawer?.querySelector('.hypit-output-drawer-head strong');
     const drawerHelp=hypitOutputDrawer?.querySelector('.hypit-output-drawer-head span');
     if(drawerTitle)drawerTitle.textContent=capabilityUiText('输出端口',drawerTitle.dataset.hypitLabelEn||'Output ports');
     if(drawerHelp)drawerHelp.textContent=capabilityUiText('只添加对应输出端口；重复选择会定位已有端口',drawerHelp.dataset.hypitLabelEn||'Adds only this output port; selecting it again focuses the existing one.');
-    if(hypitOutputDrawer)hypitOutputDrawer.setAttribute('aria-label',capabilityUiText(isArticleSettingsMode?'文章输出端口':isMusicSettingsMode?'音乐输出端口':isTextOptimizationSettingsMode?'文本优化输出端口':'视频克隆输出端口',isArticleSettingsMode?'Article output ports':isMusicSettingsMode?'Music output ports':isTextOptimizationSettingsMode?'Text optimization output ports':(hypitOutputDrawer.dataset.hypitAriaLabelEn||'Video Cloning output ports')));
+    if(hypitOutputDrawer)hypitOutputDrawer.setAttribute('aria-label',capabilityUiText(isCanvasSettingsMode?'画布输出端口':isMotionSettingsMode?'动画输出端口':isArticleSettingsMode?'文章输出端口':isMusicSettingsMode?'音乐输出端口':isTextOptimizationSettingsMode?'文本优化输出端口':'视频克隆输出端口',isCanvasSettingsMode?'Canvas output ports':isMotionSettingsMode?'Animation output ports':isArticleSettingsMode?'Article output ports':isMusicSettingsMode?'Music output ports':isTextOptimizationSettingsMode?'Text optimization output ports':(hypitOutputDrawer.dataset.hypitAriaLabelEn||'Video Cloning output ports')));
     const close=hypitOutputDrawer?.querySelector('[data-hypit-drawer-close]');if(close)close.setAttribute('aria-label',capabilityUiText('关闭',close.dataset.hypitLabelEn||'Close'));
     if(hypitOutputDrawerToggle){
-        const label=isTextOptimizationSettingsMode
-            ?capabilityUiText('添加文本输出', 'Add text output')
-            :capabilityUiText('添加输出端口',hypitOutputDrawerToggle.dataset.hypitLabelEn||'Add output port');
+        let label=capabilityUiText('添加输出端口',hypitOutputDrawerToggle.dataset.hypitLabelEn||'Add output port');
+        if(isCanvasSettingsMode)label=capabilityUiText('添加默认输出端口','Add default output port');
+        else if(isTextOptimizationSettingsMode)label=capabilityUiText('添加文本输出','Add text output');
         const text=hypitOutputDrawerToggle.querySelector('span');
         if(text)text.textContent=label;
         hypitOutputDrawerToggle.setAttribute('aria-label',label);
@@ -3502,8 +3526,6 @@ function updateHypitModeUi(){
         button.hidden=isTextOptimizationSettingsMode?slot!=='text':isMusicSettingsMode&&!['music','image'].includes(slot);
         if(span)span.textContent=hypitSlotName(slot);
     });
-    if(typeof requestAnimationFrame==='function')requestAnimationFrame(positionHypitCanvasTools);
-    else setTimeout(positionHypitCanvasTools,0);
 }
 function updateCanvasSettingsModeUi(){
     if(!isCanvasSettingsMode)return;
@@ -3513,16 +3535,12 @@ function updateCanvasSettingsModeUi(){
     root.dataset.canvasManager='true';
     if(isCanvasSettingsEmbedded)root.dataset.canvasEmbedded='1';
     else delete root.dataset.canvasEmbedded;
-    // 共享模型管理图使用普通画布节点，不显示 Hypit/article 专用输出端口工具。
-    hypitCanvasTools?.setAttribute('hidden','hidden');
-    hypitOutputDrawer?.setAttribute('hidden','hidden');
-    hypitOutputDrawer?.classList.remove('open');
-    hypitOutputDrawerToggle?.setAttribute('aria-expanded','false');
+    hypitCanvasTools?.removeAttribute('hidden');
+    updateOutputDrawerLabels();
     const title=document.getElementById('smartTitle');
     if(title)title.textContent=capabilityUiText('画布模型管理','Canvas model management');
     document.title=capabilityUiText('画布模型管理','Canvas model management');
 }
-window.addEventListener('resize',positionHypitCanvasTools);
 function hypitExplicitOutputKind(node){
     if(!node)return '';
     if(node.type==='smart-prompt')return 'text';
@@ -3757,7 +3775,7 @@ async function runHypitExecutionNode(node,requestId=''){
 }
 function addHypitOutput(slot){
     const allowedSlots=isTextOptimizationSettingsMode?new Set(['text']):isMusicSettingsMode?new Set(['music','image']):new Set(HYPIT_OUTPUT_SLOTS);
-    if(!isSettingsCanvasMode||!allowedSlots.has(slot)||!canvas)return null;
+    if(!supportsOutputPorts||!allowedSlots.has(slot)||!canvas)return null;
     const existing=nodes.find(node=>isHypitOutputNode(node)&&node.hypitSlot===slot);
     if(existing){selectedId=existing.id;selectedIds=[];render();focusSmartNodeInViewport(existing.id);return existing;}
     pushUndo();
@@ -3818,7 +3836,7 @@ function removeHypitOutput(nodeId){
     render();scheduleSave();return true;
 }
 async function prepareHypitReset(){
-    if(!isSettingsCanvasMode||!['hypit-settings','article-settings','music-settings','script-settings','novel-settings'].includes(canvasId)||!canvas)return false;
+    if(!isSettingsCanvasMode||!['hypit-settings','motion-settings','article-settings','music-settings','script-settings','novel-settings'].includes(canvasId)||!canvas)return false;
     hypitResetPending=true;clearTimeout(saveTimer);saveTimer=null;canvasSyncSaveQueued=false;
     const started=Date.now();
     while(canvasSyncInFlight&&Date.now()-started<15000)await hypitSleep(40);
@@ -3967,6 +3985,7 @@ function arrangeSelectedSmartNodes(){
 }
 function applyViewport(){
     world.style.transform = `translate3d(${viewport.x}px, ${viewport.y}px, 0) scale(${viewport.scale})`;
+    world.style.setProperty('--group-title-zoom', String(1 / Math.max(.01, viewport.scale)));
     CanvasNodeView.layoutOverlays(world,viewport.scale,shell.clientWidth);
     // world 被 transform:scale 缩放后，其内部带 backdrop-filter 的卡片（参数设置/合成卡等）
     // 会被部分浏览器（Chrome/Edge 等 Blink 内核）当作独立合成层先按 1x 栅格化、再整体缩放，
@@ -4228,6 +4247,7 @@ function selectExecutionPlatform(providerId){
     sanitizeSmartApiSelection(settings);
     if(descriptor && providerId !== 'modelscope' && providerId !== 'volcengine'){
         const refs = visibleReferenceImagesFor(subject);
+        const promptPresent = ['image','video'].includes(kind) ? capabilityPromptPresentForNode(subject) : true;
         const textRequest = kind === 'text' ? textGenerationRequestForNode(subject) : null;
         const inputCounts = kind === 'text'
             ? textGenerationCandidateInputCounts(textRequest)
@@ -4235,10 +4255,11 @@ function selectExecutionPlatform(providerId){
         const inputRoles = kind === 'text'
             ? (textRequest?.inputRoles || {})
             : kind === 'video'
-                ? videoCapabilityInputRoles(refs, settings, true)
-                : capabilityInputRoles(refs, true);
-        const parameterIntent = {};
-        if(kind === 'video') parameterIntent.__execution_mode = videoExecutionModeFor(previousProfile, refs, settings, Boolean(manualSmartVideoLink(settings)));
+                ? videoCapabilityInputRoles(refs, settings, promptPresent)
+                : capabilityInputRoles(refs, promptPresent);
+        const parameterIntent = kind === 'video'
+            ? capabilityVideoPickerParameterIntent(previousProvider, previousModel, settings, refs, Boolean(manualSmartVideoLink(settings)))
+            : {};
         const picker = resolveCapabilityFamilyPickerSelection(
             descriptor.nodeType,
             inputCounts,
@@ -4324,14 +4345,27 @@ function videoCapabilityInputRoles(refs=[], source=settings, promptPresent=true,
         return {...ref, role};
     }), promptPresent);
 }
+function capabilityPromptPresentForNode(node=activeSettingsSubject()){
+    const activeComposer=activeComposerNode();
+    const localPrompt=node && activeComposer?.id===node.id
+        ? promptPlainText()
+        : String(node?.promptDraftText || '');
+    const connectedPrompt=node ? inputPromptTextFor(node).trim() : '';
+    return Boolean(String(localPrompt || '').trim() || connectedPrompt);
+}
 function capabilityInputCounts(apiKind, node=activeSettingsSubject()){
     const refs = node ? visibleReferenceImagesFor(node) : [];
-    return {
-        text:1,
+    const promptAware = ['image','video'].includes(apiKind);
+    const promptPresent = promptAware ? capabilityPromptPresentForNode(node) : true;
+    const counts = {
+        text:promptAware ? (promptPresent ? 1 : 0) : 1,
         image:imageRefsOnly(refs).length,
         video:videoRefsOnly(refs).length,
         audio:audioRefsOnly(refs).length
     };
+    if(promptAware) counts.__prompt_present = promptPresent;
+    if(apiKind === 'video') counts.__draft_prompt_present = promptPresent;
+    return counts;
 }
 function capabilityRegionForProvider(providerId, sourceSettings=settings){
     return providerId === 'runninghub' ? runningHubRegion(sourceSettings) : '';
@@ -4496,7 +4530,7 @@ function requestHypitModelOptions(slot){
     return promise;
 }
 function warmTextSettingsModelOptions(){
-    const supportsTextSlot=isTextOptimizationSettingsMode||isArticleSettingsMode||isHypitSettingsMode;
+    const supportsTextSlot=isTextOptimizationSettingsMode||isMotionSettingsMode||isArticleSettingsMode||isHypitSettingsMode;
     if(!isSettingsCanvasMode||!supportsTextSlot||!nodes.some(node=>node?.type===SMART_NODE_TYPES.textGenerator))return false;
     void requestHypitModelOptions('text');
     return true;
@@ -5035,8 +5069,8 @@ function capabilitySelectionIdentity(profile, nodeType=''){
     // 把 Luma Max、Nano Banana Pro 或即梦 CLI 重新拆成独立模型。
     const profileConnectionId = String(profile?.connection_id || '').trim();
     const capabilityProviderId = String(profile?.capability_provider_id || (providerId === 'jimeng' ? 'jimeng-cli' : providerId)).trim();
-    const catalog=capabilityPickerCatalog();
-    const matches = (catalog.options || []).filter(option => (
+    const options=isCanvasSettingsMode?canvasModelManagementCatalog.options:capabilityPickerCatalog().options;
+    const matches = (options || []).filter(option => (
         (option.capability_provider_id === capabilityProviderId || option.connection_id === providerId
             || (profileConnectionId && option.connection_id === profileConnectionId))
         && option.catalog_model_id === modelId
@@ -5046,7 +5080,11 @@ function capabilitySelectionIdentity(profile, nodeType=''){
     ));
     const region=String(profile.region_id||profile.region||'').trim().toLowerCase();
     const regionalMatches=region?matches.filter(item=>!item.region_id||String(item.region_id).toLowerCase()===region):matches;
-    const option = regionalMatches.length===1?regionalMatches[0]:null;
+    const connectionMatches=regionalMatches.filter(item=>item.connection_id===(profileConnectionId||providerId));
+    const candidates=connectionMatches.length?connectionMatches:regionalMatches;
+    const option=candidates.length===1?candidates[0]:null;
+    const familyOption=candidates.length&&candidates.every(item=>item.canonical_family_id===candidates[0].canonical_family_id)
+        ? candidates[0] : null;
     if(nodeType === 'image_generation' && reviewedLaohuGptImageIds.has(normalizedModelId)) return {
         canonical_family_id:'series-image-gpt-image',
         canonical_family_label:{zh:'GPT Image',en:'GPT Image'},
@@ -5057,10 +5095,10 @@ function capabilitySelectionIdentity(profile, nodeType=''){
         canonical_family_label:{zh:'Grok Image',en:'Grok Image'},
         display_mode:option?.display_mode || option?.display_label?.zh || ''
     };
-    if(option?.canonical_family_id && !option.canonical_family_id.startsWith('provider-local:')) return {
-        canonical_family_id:option.canonical_family_id,
-        canonical_family_label:option.canonical_family_label || null,
-        display_mode:option.display_mode || option.display_label?.zh || ''
+    if(familyOption?.canonical_family_id && !familyOption.canonical_family_id.startsWith('provider-local:')) return {
+        canonical_family_id:familyOption.canonical_family_id,
+        canonical_family_label:familyOption.canonical_family_label || null,
+        display_mode:option?.display_mode || option?.display_label?.zh || ''
     };
     // 只修补当前身份档案未覆盖或映射错误的家族；已正确归类的档案仍沿用原结果。
     // 真实 ID 优先于 provider family/display name，避免错误标签把模型归到别家。
@@ -5122,15 +5160,18 @@ function capabilitySelectionIdentity(profile, nodeType=''){
         profile?.family_id, profile?.family_name, profile?.family_name_en,
         profile?.display_name, profile?.display_name_en, modelId
     ].filter(Boolean).join(' ').toLowerCase();
-    if(String(normalizedModelId).toLowerCase() === 'auto' && /antigravity/.test(String(providerId || '').toLowerCase())){
-        return {canonical_family_id:'antigravity', canonical_family_label:{zh:'antigravity',en:'antigravity'}, display_mode:''};
+    if(nodeType === 'text_generation' && normalizedModelId === 'auto' && (capabilityProviderId === 'gemini-cli' || /antigravity/i.test(providerId))){
+        return {canonical_family_id:'series-text-gemini', canonical_family_label:{zh:'Gemini',en:'Gemini'}, display_mode:'跟随本机 CLI 配置'};
+    }
+    if(nodeType === 'image_generation' && normalizedModelId === 'auto' && (capabilityProviderId === 'gemini-cli' || /antigravity/i.test(providerId))){
+        return {canonical_family_id:'series-image-nano-banana', canonical_family_label:{zh:'Nano Banana',en:'Nano Banana'}, display_mode:'跟随 Antigravity 配置 · 图片生成'};
     }
     // These video brands arrive under multiple provider-local family labels
     // (for example Kling O1/O3 and PixVerse C1). Keep their identity stable
     // even when a catalog refresh temporarily omits an explicit mapping.
     const reviewedVideoFamilies = [
-        [/\bvidu\b|维度/i, 'series-video-vidu', 'Vidu'],
-        [/\bkling\b|可灵/i, 'series-video-kling', 'Kling'],
+        [/\bvidu\b|维度/i, 'vidu', 'Vidu'],
+        [/\bkling\b|可灵/i, 'kling', 'Kling'],
         [/\bpix\s?verse\b|\bpixverse\b|\bpixverse\s+c1\b/i, 'series-video-pixverse', 'PixVerse']
     ];
     if(nodeType === 'video_generation'){
@@ -5138,7 +5179,7 @@ function capabilitySelectionIdentity(profile, nodeType=''){
         if(match) return {canonical_family_id:match[1], canonical_family_label:{zh:match[2],en:match[2]}, display_mode:''};
     }
     const inferredFamilies = [
-        [nodeType === 'video_generation' && /seedance/.test(familyText), 'series-video-seedance', 'Seedance'],
+        [nodeType === 'video_generation' && /seedance/.test(familyText), 'seedance', 'Seedance'],
         [nodeType === 'video_generation' && /\bsora\b|全能视频s|omni-video-s/.test(familyText), 'series-video-sora', 'Sora'],
         [nodeType === 'video_generation' && /\bwan\b|万相/.test(familyText), 'wan-video', 'Wan'],
         [nodeType === 'image_generation' && /seedream|dola[-_ ]?seedream/.test(familyText), 'series-image-seedream', 'Seedream'],
@@ -5149,8 +5190,7 @@ function capabilitySelectionIdentity(profile, nodeType=''){
     ];
     const inferred = inferredFamilies.find(item => item[0]);
     if(inferred) return {canonical_family_id:inferred[1], canonical_family_label:{zh:inferred[2],en:inferred[2]}, display_mode:''};
-    // 文本节点只保留可对话/多模态文本模型的九类正式家族。
-    // 这里按真实模型 ID 归类，不能让平台内部 family 名把 g5/g6、gk、gm 拆成独立项。
+    // 缺少目录身份时按已知 ID 归类，不能让平台内部 family 名把 g5/g6、gk、gm 拆成独立项。
     if(nodeType === 'text_generation'){
         const textIdentity = [
             [/deepseek/i, 'series-text-deepseek', 'DeepSeek'],
@@ -5185,9 +5225,6 @@ function capabilitySelectionIdentity(profile, nodeType=''){
         if(slug) return {canonical_family_id:`series-${nodeType.replace(/_generation$/, '')}-${slug}`, canonical_family_label:{zh:normalizedFamily,en:normalizedFamily}, display_mode:''};
     }
     if(nodeType === 'text_generation'){
-        if(normalizedModelId === 'auto' && providerId === 'gemini-cli'){
-            return {canonical_family_id:'series-text-gemini', canonical_family_label:{zh:'Gemini',en:'Gemini'}, display_mode:'跟随当前 CLI 配置'};
-        }
         if(/^gpt[-_/]|^openai\/gpt|^laohu\/g(?:\d|pt)/.test(normalizedModelId) || (normalizedModelId === 'auto' && providerId === 'codex-cli')){
             return {canonical_family_id:'series-text-gpt', canonical_family_label:{zh:'GPT',en:'GPT'}, display_mode:''};
         }
@@ -5203,8 +5240,6 @@ function capabilitySelectionIdentity(profile, nodeType=''){
             canonicalFamilyId = 'series-text-gpt'; label = 'GPT';
         } else if(/doubao[-_/].*seed|bytedance\/doubao/.test(normalized)){
             canonicalFamilyId = 'series-text-doubao-seed'; label = '豆包';
-        } else if(normalized === 'auto' && providerId === 'gemini-cli'){
-            canonicalFamilyId = 'series-text-gemini'; label = 'Gemini';
         }
         if(canonicalFamilyId) return {canonical_family_id:canonicalFamilyId, canonical_family_label:{zh:label,en:label}, display_mode:''};
     }
@@ -5409,8 +5444,11 @@ function resolveCapabilityFamilyPickerSelection(nodeType, inputCounts, familyId=
     const platformProfiles = selectedVariantKey
         ? allCompatibleVariants.filter(variant => capabilityPickerVariantKey(variant) === selectedVariantKey)
         : allCompatibleVariants;
+    const savedProfile=profile || (requestedModelId && preferredProviderId
+        ? capabilityProfileFor(preferredProviderId,requestedModelId,nodeType,preferredRegion):null);
+    const issue=pickerInputIssue({profile,savedProfile,requestedModelId,nodeType,inputCounts,families});
     return {
-        families,
+        families, savedProfile, issue,
         family,
         profile,
         compatibleVariants,
@@ -5429,13 +5467,12 @@ function resolveCapabilityFamilyPickerSelection(nodeType, inputCounts, familyId=
 }
 function applyCapabilityPickerSelection(target, descriptor, selection){
     if(!target || !descriptor || !selection) return;
+    if(selection.requestedModelId && !selection.profile)return;
     if(selection.family?.family_id) target[descriptor.familyKey] = selection.family.family_id;
     else if(selection.requestedId) target[descriptor.familyKey] = selection.requestedId;
     if(selection.profile){
         target[descriptor.providerKey] = selection.profile.provider_id || target[descriptor.providerKey] || '';
         target[descriptor.modelKey] = selection.profile.model_id || '';
-    } else if(selection.requestedModelId){
-        target[descriptor.modelKey] = selection.requestedModelId;
     }
 }
 function executionSelectionDescriptor(node){
@@ -5452,9 +5489,13 @@ function executionSelectionInputState(node, descriptor){
         return {inputCounts:textGenerationCandidateInputCounts(request), inputRoles:request.inputRoles};
     }
     const refs = visibleReferenceImagesFor(node);
+    const promptAware=['image','video'].includes(descriptor.kind);
+    const promptPresent=promptAware ? capabilityPromptPresentForNode(node) : true;
     return {
-        inputCounts:{text:1, image:imageRefsOnly(refs).length, video:videoRefsOnly(refs).length, audio:audioRefsOnly(refs).length},
-        inputRoles:capabilityInputRoles(refs, true)
+        inputCounts:{text:promptAware?(promptPresent?1:0):1, image:imageRefsOnly(refs).length, video:videoRefsOnly(refs).length, audio:audioRefsOnly(refs).length,...(promptAware?{__prompt_present:promptPresent}:{}),...(descriptor.kind==='video'?{__draft_prompt_present:promptPresent}:{})},
+        inputRoles:descriptor.kind==='video'
+            ? videoCapabilityInputRoles(refs, smartSettingsForNode(node)||settings, promptPresent)
+            : capabilityInputRoles(refs, promptPresent)
     };
 }
 function executionCompatibleProviderIds(descriptor, inputCounts, inputRoles, parameters={}, region=''){
@@ -5492,11 +5533,15 @@ function ensureExecutionSelectionDefaults(target, node, {resetSelection=false}={
     if(descriptor.kind !== 'text' && !['api',''].includes(String(target.engine || 'api'))) return false;
     const {inputCounts, inputRoles} = executionSelectionInputState(node, descriptor);
     // 候选模型按输入筛选；当前模型的参数不能排除其他模型。运行前仍校验全部提交值。
-    const parameterIntent = {};
-    if(descriptor.kind === 'video'){
-        const currentProfile = capabilityProfileFor(target[descriptor.providerKey], target[descriptor.modelKey], descriptor.nodeType, capabilityRegionForProvider(target[descriptor.providerKey], target));
-        parameterIntent.__execution_mode = videoExecutionModeFor(currentProfile, visibleReferenceImagesFor(node), target);
-    }
+    const parameterIntent = descriptor.kind === 'video'
+        ? capabilityVideoPickerParameterIntent(
+            target[descriptor.providerKey],
+            target[descriptor.modelKey],
+            target,
+            visibleReferenceImagesFor(node),
+            Boolean(manualSmartVideoLink(target))
+        )
+        : {};
     const providerIds = executionCompatibleProviderIds(descriptor, inputCounts, inputRoles, parameterIntent, capabilityRegionForProvider(target[descriptor.providerKey], target));
     if(!providerIds.length) return false;
     const previous = {
@@ -5521,7 +5566,7 @@ function ensureExecutionSelectionDefaults(target, node, {resetSelection=false}={
         parameterIntent,
         selectionRegion
     );
-    if((selection.invalidSelection || selection.invalidVariant) && previous.model && !resetSelection) return false;
+    if(previous.model && !resetSelection && !selection.profile) return false;
     target[descriptor.providerKey] = providerId;
     target[descriptor.familyKey] = selection.family?.family_id || '';
     target[descriptor.modelKey] = selection.profile?.model_id || '';
@@ -5532,9 +5577,6 @@ function ensureExecutionSelectionDefaults(target, node, {resetSelection=false}={
 function capabilityFamilyLabel(family){
     const isEnglish = window.StudioI18n?.lang?.() === 'en';
     const canonical = family?.canonical_family_label || family?.identity_label || {};
-    const providerText = (family?.providers || []).map(item => `${item?.id || ''} ${item?.name || ''}`).join(' ');
-    if(/^(auto|自动选择)$/i.test(String(family?.family_name || family?.display_name || family?.family_id || '').trim())
-        && /antigravity/i.test(providerText)) return 'Antigravity';
     const canonicalLabel = isEnglish ? (canonical.en || canonical.zh) : (canonical.zh || canonical.en);
     if(canonicalLabel && !/^provider-local[:/]/i.test(canonicalLabel)) return laohuDisplayText(canonicalLabel);
     const preferred = isEnglish
@@ -5618,12 +5660,40 @@ function capabilityUiText(zh, en){
 function capabilityVariantLabel(variant){
     const modelId = String(variant?.model_id || '').trim().toLowerCase();
     const isEnglish = window.StudioI18n?.lang?.() === 'en';
+    const operation = String(variant?.operation || '').trim().toLowerCase().replace(/-/g, '_');
+    const operationLabel = operation === 'image_upscale'
+        ? capabilityUiText('图片放大', 'Image upscaling')
+        : operation === 'video_upscale'
+            ? capabilityUiText('视频放大', 'Video upscaling')
+            : operation === 'image_enhancement'
+                ? capabilityUiText('图片增强', 'Image enhancement')
+                : operation === 'video_enhancement'
+                    ? capabilityUiText('视频增强', 'Video enhancement')
+                    : '';
+    const withOperationLabel = label => {
+        const raw = String(label || '').trim();
+        const current = window.ModelConfigCore?.localizedVariantName?.(raw,isEnglish?'en':'zh') ?? raw;
+        if(!operationLabel || !current) return current;
+        const alreadySpecific = operation === 'image_upscale'
+            ? (isEnglish ? /image upscal/i.test(current) : /图片放大|图像放大/.test(current))
+            : operation === 'video_upscale'
+                ? (isEnglish ? /video upscal/i.test(current) : /视频放大/.test(current))
+                : operation === 'image_enhancement'
+                    ? (isEnglish ? /image enhancement/i.test(current) : /图片增强|图像增强/.test(current))
+                    : operation === 'video_enhancement'
+                        ? (isEnglish ? /video enhancement/i.test(current) : /视频增强/.test(current))
+                        : false;
+        if(alreadySpecific) return current;
+        const genericUpscale = isEnglish ? /^upscal(?:e|ing)$/i.test(current) : /^放大$/;
+        return genericUpscale ? operationLabel : `${current} · ${operationLabel}`;
+    };
     if(variant?.node_type === 'text_generation'){
-        if(modelId === 'auto') return /antigravity/i.test(String(variant?.provider_id || variant?.platform_id || ''))
-            ? 'antigravity'
+        if(modelId === 'auto') return /gemini-cli|antigravity/i.test(String(variant?.capability_provider_id || variant?.provider_id || variant?.platform_id || ''))
+            ? capabilityUiText('跟随本机 CLI 配置','Use local CLI configuration')
             : capabilityUiText('跟随当前 CLI 配置','Use current CLI configuration');
         let parts = modelId
-            .replace(/^openai\//, '').replace(/^bytedance\/doubao-/, '').replace(/^doubao-/, '')
+            .replace(/^openai\//, '').replace(/^anthropic\/claude-/, '').replace(/^laohu-op-5\.5$/, 'opus-5.5')
+            .replace(/^bytedance\/doubao-/, '').replace(/^doubao-/, '')
             // 平台缩写不应泄露到运行模式：g5/g6 是 GPT 版本，gk 是 Grok，gm 是 Gemini。
             .replace(/^laohu\/g([56])(?=\.)/, '$1')
             .replace(/^laohu\/g(?:k|m)[-_\/]?/, '')
@@ -5634,11 +5704,20 @@ function capabilityVariantLabel(variant){
             .toLowerCase().split(/[^a-z0-9.]+/).filter(Boolean);
         while(parts.length && (familyTokens.includes(parts[0]) || ['qwen','gpt','gemini','grok','deepseek','glm','kimi','minimax','minmax','doubao','seed'].includes(parts[0]))) parts.shift();
         const cleaned = parts.map(part => /^(cli|api|ai)$/.test(part) ? part.toUpperCase() : part.charAt(0).toUpperCase() + part.slice(1)).join(' · ');
-        return cleaned || capabilityUiText('标准模式','Standard');
+        return withOperationLabel(cleaned) || capabilityUiText('标准模式','Standard');
+    }
+    if(operation==='video_upscale'&&/^fl?ashvsr[-_]video[-_]upscale$/.test(modelId)){
+        const name=modelId.startsWith('flashvsr')?'FlashVSR':'FashVSR';
+        return withOperationLabel(name);
+    }
+    if(/^gemini-omni-(?:1\.1-)?flash\//.test(modelId)){
+        const version=modelId.startsWith('gemini-omni-1.1-')?'1.1 Flash':'Flash';
+        const mode=isEnglish?(variant.variant_name_en||variant.display_mode_en):variant.variant_name;
+        return [version,mode].filter(Boolean).join(' · ');
     }
     if(variant?.display_mode && !/^(chat|chat_or_agent_text|对话|文本对话)$/i.test(String(variant.display_mode).trim())){
         // 身份目录的审核名称目前为中文；英文界面使用同一精确档案生成的英文模式名。
-        if(isEnglish && variant?.variant_name_en) return String(variant.variant_name_en).trim();
+        if(isEnglish && variant?.variant_name_en) return withOperationLabel(variant.variant_name_en);
         const familyLabels = [variant?.canonical_family_label?.zh, variant?.canonical_family_label?.en, variant?.family_name, variant?.family_name_en]
             .map(value => String(value || '').trim()).filter(Boolean);
         let label = String(variant.display_mode).trim();
@@ -5646,7 +5725,7 @@ function capabilityVariantLabel(variant){
         const versionMatch = modelId.match(/(?:^|[/_-])(?:v|ver(?:sion)?[-_]?)?(\d+(?:\.\d+)?)(?=[/_-]|$)/i);
         const hasVersion = /(?:^|[ ·_-])v?\d+(?:\.\d+)?(?:$|[ ·_-])/i.test(label);
         if(versionMatch && !hasVersion) label = `${versionMatch[1]} · ${label}`;
-        return label;
+        return withOperationLabel(label);
     }
     const suno = SUNO_ACTION_INFO[modelId];
     if(suno) return capabilityUiText(suno.zhTitle, suno.enTitle);
@@ -5659,7 +5738,7 @@ function capabilityVariantLabel(variant){
         channel:'渠道', low:'低价', price:'版', edit:'编辑', reference:'参考', fast:'快速', pro:'专业版', lite:'轻量版'
     };
     const concise = parts.map(part => translations[part.toLowerCase()] || part).join(' · ').replace(/文生 · 转 · 图像/g,'文生图').replace(/图像 · 转 · 图像/g,'图生图');
-    return concise;
+    return withOperationLabel(concise);
 }
 function renderCapabilityVariantControl(selection, settingKey){
     selection = selection || {};
@@ -5775,15 +5854,17 @@ function renderCapabilityModelPicker(selection, descriptor=null){
     const selectedVariantKey = selection.selectedVariantKey || '';
     const selectedVariant = (selection.variantGroups || []).find(item => item.key === selectedVariantKey)
         || (selection.profile ? {key:selectedVariantKey, ...selection.profile, profiles:[selection.profile]} : null);
-    const selectedProfile = selection.profile || null;
+    const selectedProfile = selection.savedProfile || selection.profile || null;
     const selectedProviderId = String(selectedProfile?.provider_id || settings?.[descriptor?.providerKey] || '').trim();
     const selectedRegion = selectedProviderId === 'runninghub'
         ? String(selectedProfile?.region || selection.region || runningHubRegion(settings)).trim()
         : '';
-    const selectedFamilyLabel = capabilityFamilyLabel(selectedFamily) || capabilityUiText('选择模型家族','Choose a model family');
+    const displayFamily=(!selection.profile && selectedProfile && capabilitySelectionIdentity(selectedProfile,nodeType)) || selectedFamily;
+    const selectedFamilyLabel = capabilityFamilyLabel(displayFamily) || selectedProfile?.family_name || selectedProfile?.model_id || selection.requestedModelId
+        || capabilityUiText('选择模型家族','Choose a model family');
     const selectedVariantLabel = selectedVariant
         ? capabilityVariantLabel(selectedVariant)
-        : capabilityUiText('选择运行模式','Choose a mode');
+        : selectedProfile ? capabilityVariantLabel(selectedProfile) : capabilityUiText('选择运行模式','Choose a mode');
     const selectedProviderLabel = selectedProviderId
         ? (selectedProviderId === 'runninghub'
             ? `RunningHub · ${selectedRegion === 'cn' ? 'CN' : 'AI'}`
@@ -5893,7 +5974,7 @@ function renderCapabilityModelPicker(selection, descriptor=null){
     }
     return `<div class="smart-control capability-model-picker capability-model-picker-control" data-capability-model-picker data-capability-subject-id="${escapeAttr(pickerSubject?.id||'')}" data-control-key="capability-model-picker-control">
         <button class="smart-pill capability-model-picker-pill" type="button" title="${escapeAttr(summaryTitle)}" aria-label="${escapeAttr(title)}"><i data-lucide="boxes"></i><span class="capability-model-picker-value">${summaryParts.map((part, index) => `${index ? '<span class="capability-model-picker-separator" aria-hidden="true">·</span>' : ''}<span>${escapeHtml(part)}</span>`).join('')}</span><i data-lucide="chevron-down" class="pill-caret"></i></button>
-        <div class="smart-popover capability-model-picker-popover">
+        <div class="smart-popover capability-model-picker-popover" data-picker-columns="${managementMarkup?4:3}">
             <div class="capability-model-picker-head"><strong>${escapeHtml(title)}</strong><code class="capability-picker-selected-id" data-capability-picker-selected-id title="${escapeAttr(selectedProfile?.model_id || '')}">${escapeHtml(selectedProfile?.model_id || '')}</code><span>${escapeHtml(tr('smart.modelPickerFiltered') || capabilityUiText('按能力筛选','Filtered by capability'))}</span></div>
             <label class="capability-model-picker-search"><i data-lucide="search"></i><input type="search" data-capability-picker-search aria-label="${escapeAttr(searchLabel)}" placeholder="${escapeAttr(searchLabel)}" autocomplete="off"></label>
             <div class="capability-model-picker-stages">
@@ -5912,8 +5993,28 @@ function renderExecutionModeFallbackControl(){
     const note = capabilityUiText('当前平台没有可切换的运行模式。', 'This provider has no alternate run modes.');
     return renderExecutionChoiceControl(label, 'list-filter', 'model-variant-control', `<div class="muted-note">${escapeHtml(note)}</div>`, true, false, value);
 }
+function pickerInputIssue({profile,savedProfile,requestedModelId,nodeType,inputCounts,families}){
+    const limits=savedProfile && window.SmartModelCapabilities.mediaLimits(savedProfile.inputs);
+    const kinds=[['image','图片','image'],['video','视频','video'],['audio','音频','audio']];
+    const details=[];
+    for(const [kind,zh,en] of kinds){
+        const count=inputCounts[kind]||0, max=limits?.[kind]?.max||0;
+        if(limits && count>max)details.push(max
+            ? capabilityUiText(`${zh}最多 ${max} 个，当前 ${count} 个`,`${count} ${en} inputs (maximum ${max})`)
+            : capabilityUiText(`不支持${zh}输入`,`does not accept ${en} inputs`));
+    }
+    if(details.length)return capabilityUiText(`${savedProfile.model_id}：${details.join('；')}。请移除对应输入，或选择支持这些素材的模式。`,
+        `${savedProfile.model_id}: ${details.join(', ')}. Remove the input or choose a compatible mode.`);
+    if(profile || (families.length && !requestedModelId))return '';
+    if(!families.length && !capabilityEnabledProviderIds(nodeType).length)return capabilityUiText(
+        '此用途还没有可用模型。请前往 API 设置启用对应模型。','No models are available for this use. Enable one in API settings.');
+    const inputs=kinds.filter(([kind])=>inputCounts[kind]>0).map(([kind,zh,en])=>capabilityUiText(zh,en)+' × '+inputCounts[kind]);
+    const suffix=inputs.length?`（${inputs.join('、')}）`:'';
+    return capabilityUiText(`${families.length?'已选模式不可用':'没有匹配的可用模型'}${suffix}。请检查输入素材、运行模式和已启用的模型。`,
+        `No matching ${families.length?'mode':'model'}${inputs.length?' ('+inputs.join(', ')+')':''}. Check inputs, mode, and enabled models.`);
+}
 function capabilityFamilySelectionNote(selection){
-    return '';
+    return selection.issue?`<div class="smart-capability-note warning picker-input-issue" role="status" data-picker-input-issue><i data-lucide="triangle-alert"></i><span>${escapeHtml(selection.issue)}</span></div>`:'';
 }
 function capabilityVariantSelectionNote(selection){
     return '';
@@ -5952,8 +6053,9 @@ function capabilityProfileFor(providerId, modelId, nodeType, region=''){
         return null;
     }
     const provider=(modelCapabilityCatalog.providers||[]).find(item=>String(item.id||'')===String(providerId||''));
-    const profiles=(provider?.models||[]).map(model=>window.SmartModelCapabilities?.profileForRegion?.(model,scopedRegion)||model)
-        .filter(model=>String(model?.provider_id||providerId||'')===String(providerId||'')
+    const scopeProfile=window.SmartModelCapabilities?.profileForRegion;
+    const profiles=(provider?.models||[]).map(model=>scopeProfile?scopeProfile(model,scopedRegion):model)
+        .filter(model=>model&&String(model.provider_id||providerId||'')===String(providerId||'')
             &&String(model?.model_id||'')===String(modelId||'')
             &&String(model?.node_type||'')===String(nodeType||'')
             &&(!scopedRegion||!model.region||String(model.region)===String(scopedRegion))
@@ -5982,9 +6084,9 @@ function capabilityProfileForPickerChoice(nodeType,providerId,modelId,region,opt
         return matches.length===1?canvasManagementProfileForOption(matches[0]):null;
     }
     const providerEntry=(modelCapabilityCatalog.providers||[]).find(item=>String(item.id||'')===provider);
-    const profiles=(providerEntry?.models||[]).map(candidate=>
-        window.SmartModelCapabilities?.profileForRegion?.(candidate,exactRegion)||candidate)
-        .filter(candidate=>String(candidate?.provider_id||provider)===provider
+    const scopeProfile=window.SmartModelCapabilities?.profileForRegion;
+    const profiles=(providerEntry?.models||[]).map(candidate=>scopeProfile?scopeProfile(candidate,exactRegion):candidate)
+        .filter(candidate=>candidate&&String(candidate.provider_id||provider)===provider
             &&String(candidate?.model_id||'')===model
             &&String(candidate?.node_type||'')===nodeType
             &&(!exactRegion||!candidate.region||String(candidate.region)===exactRegion)
@@ -6107,11 +6209,25 @@ function capabilityParameterOptionId(profile){
     return String(match?.option_id || '');
 }
 function capabilityParameterDefaultValue(profile, key, spec={}){
-    if(capabilityParameterMustStayVisible(spec)) return undefined;
     if(spec.ui_hidden === true && capabilityParameterIsOptional(spec)) return CAPABILITY_PARAMETER_UNSET;
+    const choices=capabilityFixedChoices(profile,key,spec);
+    if(choices.length)return choices[0];
+    if(capabilityParameterMustStayVisible(spec)) return undefined;
     if(capabilitySchemaDefaultIsValid(spec)) return spec.default;
-    // 契约没有声明默认值时保持未设置；不能擅自选第一项、最小值或 false。
     return capabilityParameterIsOptional(spec) ? CAPABILITY_PARAMETER_UNSET : undefined;
+}
+function capabilityFixedChoices(profile,key,spec){
+    const choices=spec?.type==='boolean'?[false,true]:(Array.isArray(spec?.options)?spec.options:[])
+        .filter(value=>value!==''&&value!=null);
+    if(!choices.length)return choices;
+    const order=smartCanvasPersonalizationStore().parameterOptionOrder[capabilityOptionOrderScope(profile,key)]||[];
+    if(!order.length)return choices;
+    const rank=new Map(order.map((value,index)=>[String(value),index]));
+    return [...choices].sort((a,b)=>(rank.get(String(a))??order.length)-(rank.get(String(b))??order.length));
+}
+function capabilityParameterMemoryKey(profile,source){
+    return JSON.stringify([profile.node_type,profile.provider_id,profile.region||source?.rhRegion||'',
+        profile.model_id,profile.operation||'',profile.endpoint_id||'']);
 }
 function capabilityProfileHasParameterDefaults(profile){
     return Object.entries(profile?.parameters || {}).every(([key, spec]) => (
@@ -6143,8 +6259,15 @@ function capabilityParameterValues(profile, source=settings){
         ? source.capabilityParameters
         : {};
     const values = store[modelId] && typeof store[modelId] === 'object' ? {...store[modelId]} : {};
+    const remembered=recentSmartSettingsByMode.__modelParameters?.[capabilityParameterMemoryKey(profile,source)]||{};
     Object.entries(profile?.parameters || {}).forEach(([key, spec]) => {
-        if(values[key] !== undefined && values[key] !== CAPABILITY_PARAMETER_UNSET) return;
+        const choices=capabilityFixedChoices(profile,key,spec);
+        const validChoice=value=>choices.some(choice=>String(choice)===String(value));
+        if(values[key] !== undefined && values[key] !== CAPABILITY_PARAMETER_UNSET
+            && (!choices.length||validChoice(values[key]))) return;
+        if(remembered[key]!==undefined&&(!choices.length||validChoice(remembered[key]))){
+            values[key]=remembered[key];return;
+        }
         const defaultValue = capabilityParameterDefaultValue(profile, key, spec);
         if(defaultValue !== undefined) values[key] = defaultValue;
     });
@@ -6160,6 +6283,11 @@ function capabilityParameterSubmissionValues(profile, source=settings){
         && value !== null
         && value !== ''
     )));
+}
+function capabilityVideoParameterSubmissionValues(profile, source=settings, executionMode=''){
+    const values=capabilityParameterSubmissionValues(profile, source);
+    if(seedance25AspectRatioFollowsFirstFrame(profile, executionMode)) delete values.aspect_ratio;
+    return values;
 }
 function setCapabilityParameter(profile, key, value){
     const spec=profile?.parameters?.[key];
@@ -6187,8 +6315,16 @@ function setCapabilityParameter(profile, key, value){
         ? settings.capabilityParameters[modelId]
         : {};
     settings.capabilityParameters[modelId][key] = value;
+    if(spec?.ui_hidden!==true&&['enum','boolean','integer','number'].includes(spec?.type)){
+        const memory=recentSmartSettingsByMode.__modelParameters ||= {};
+        const identity=capabilityParameterMemoryKey(profile,settings);
+        const values=memory[identity] ||= {};
+        if(value===CAPABILITY_PARAMETER_UNSET||value==='')delete values[key];
+        else values[key]=value;
+    }
     persistActiveSmartSettings();
     scheduleSave();
+    scheduleRunCostEstimate();
 }
 function generatedCapabilityParameterLabel(key, spec={}){
     const raw = String(key || spec?.source_field || '').trim();
@@ -6210,7 +6346,7 @@ function generatedCapabilityParameterLabel(key, spec={}){
         make:'生成', map:'映射', max:'最大', min:'最小', mode:'模式', model:'模型', motion:'运动', movement:'运动', multi:'多项', name:'名称', need:'需要',
         negative:'负向', noise:'噪声', normalization:'规范化', num:'数量', opacity:'不透明度', optimize:'优化', optimizer:'优化', options:'选项', orientation:'方向',
         original:'原始', output:'输出', ow:'全局权重', pano:'全景', penalty:'惩罚', permission:'权限', person:'真人', pitch:'音高', presence:'话题',
-        preview:'预览', project:'项目', prompt:'提示词', pronunciation:'发音', public:'公开', quality:'质量', rate:'速率', ratio:'比例', raw:'原始参数',
+        positive:'正向', preview:'预览', project:'项目', prompt:'提示词', pronunciation:'发音', public:'公开', quality:'质量', rate:'速率', ratio:'比例', raw:'原始参数',
         readers:'读取者', real:'真人', reasoning:'推理', recaption:'重描述', reconstruct:'重建', recovery:'恢复', reduction:'处理', reference:'参考', remove:'移除',
         resolution:'分辨率', result:'结果', return:'返回', safety:'安全', sample:'采样', scale:'强度', script:'脚本', search:'搜索', seed:'种子', sequential:'连续',
         session:'会话', setting:'设置', sharpen:'锐化', short:'短边', shot:'镜头', single:'单个', size:'尺寸', slots:'范围', sound:'声音', source:'来源',
@@ -6223,9 +6359,13 @@ function generatedCapabilityParameterLabel(key, spec={}){
     return words.map(word => tokens[word.toLowerCase()] || '参数').join('') || '模型参数';
 }
 function capabilityParameterLabel(key, spec, profile=null){
-    if(key === 'style' && profile?.node_type === 'music_generation') return capabilityUiText('风格提示词','Style prompt');
+    if(['style','style_prompt','tags'].includes(key) && profile?.node_type === 'music_generation') return capabilityUiText('曲风与编配','Style and arrangement');
+    if(key === 'title' && profile?.node_type === 'music_generation') return capabilityUiText('歌名','Song title');
     const known = {
-        vocal_gender:'演唱人声性别',
+        vocal_gender:'演唱人声', aigc_watermark:'AI 生成标识', style_weight:'风格权重',
+        custom:'创作方式', instrumental:'纯音乐', name:'名称', tags:'音乐风格', ssml:'语音标记文本',
+        negative_tags:'避免的曲风', auto_lyrics:'改写歌词',
+        context_texts:'上下文文本', instruction:'改编要求',
         resolution:'分辨率', size:'尺寸', aspect_ratio:'画幅', ratio:'画幅', duration:'时长', generate_audio:'生成音频',
         count:'数量', quality:'质量', format:'格式', sample_rate:'采样率', speech_rate:'语速',
         loudness_rate:'音量', pitch_rate:'音调', speaker:'音色',
@@ -6238,10 +6378,13 @@ function capabilityParameterLabel(key, spec, profile=null){
         top_p:'采样范围', presence_penalty:'话题惩罚', frequency_penalty:'重复惩罚',
         version:'模型版本', upstream_task_id:'来源任务 ID', upstream_result_index:'来源结果序号',
         continue_at:'续写位置', start_time:'开始时间', end_time:'结束时间', fade_duration:'渐变时长',
-        target_speed:'播放速度', persona_name:'歌手角色名称', stem_type:'音轨类型'
+        target_speed:'播放速度', persona_name:'歌手角色名称', stem_type:'音轨类型',
+        draft_task_id:'样片任务 ID', prompt:'提示词', source_video:'参考视频', width:'宽度', height:'高度',
+        draft:'生成480p样片', omni_reference_task_type:'视频任务类型', max_images:'最多输出图片数（含底图）',
+        text_recognition:'文字识别', safety_identifier:'安全标识'
     };
     const knownEn = {
-        vocal_gender:'Vocal gender',
+        vocal_gender:'Vocal gender', aigc_watermark:'AI-generated content label',
         resolution:'Resolution', size:'Size', aspect_ratio:'Aspect Ratio', ratio:'Aspect Ratio', duration:'Duration', generate_audio:'Generate Audio',
         count:'Count', quality:'Quality', format:'Format', sample_rate:'Sample Rate', speech_rate:'Speech Rate',
         loudness_rate:'Volume', pitch_rate:'Pitch', speaker:'Voice', negativePrompt:'Negative Prompt',
@@ -6253,7 +6396,11 @@ function capabilityParameterLabel(key, spec, profile=null){
         temperature:'Randomness', top_p:'Sampling Range', presence_penalty:'Topic Penalty', frequency_penalty:'Repetition Penalty',
         version:'Model Version', upstream_task_id:'Source Task ID', upstream_result_index:'Source Result Index',
         continue_at:'Continue At', start_time:'Start Time', end_time:'End Time', fade_duration:'Fade Duration',
-        target_speed:'Playback Speed', persona_name:'Persona Name', stem_type:'Stem Type'
+        target_speed:'Playback Speed', persona_name:'Persona Name', stem_type:'Stem Type',
+        draft_task_id:'Draft task ID', prompt:'Prompt', source_video:'Reference video', width:'Width', height:'Height',
+        draft:'Generate 480p draft', omni_reference_task_type:'Video task type',
+        max_images:'Maximum output images (including base)', text_recognition:'Text recognition',
+        safety_identifier:'Safety identifier'
     };
     const translated = {
         is_instrumental:'smart.paramInstrumental', lyrics:'smart.paramLyrics', lyrics_optimizer:'smart.paramLyricsOptimizer',
@@ -6270,7 +6417,9 @@ function capabilityParameterLabel(key, spec, profile=null){
         : '';
     const knownLabel = known[key] ? capabilityUiText(known[key], knownEn[key] || generatedCapabilityParameterLabel(key, spec)) : '';
     const rawLabel = String(spec?.label || '').trim();
-    const localizedRawLabel = window.StudioI18n?.lang?.() === 'en' ? (spec?.label_en || spec?.labelEn || (!/[\u3400-\u9fff]/.test(rawLabel) ? rawLabel : '')) : rawLabel;
+    const localizedRawLabel = window.StudioI18n?.lang?.() === 'en'
+        ? (spec?.label_en || spec?.labelEn || (!/[\u3400-\u9fff]/.test(rawLabel) ? rawLabel : ''))
+        : (spec?.label_zh || spec?.label_cn || (/[\u3400-\u9fff]/.test(rawLabel) ? rawLabel : ''));
     return String((translated[key] ? tr(translated[key]) : '') || contextualLabel || knownLabel || localizedRawLabel || generatedCapabilityParameterLabel(key, spec)).trim();
 }
 function capabilityRunValue(profile, key, fallback, source=settings){
@@ -6287,8 +6436,17 @@ function capabilityRunValue(profile, key, fallback, source=settings){
     }
     return fallback;
 }
-function capabilityVideoParameterValues(profile, source=settings){
-    const values = capabilityParameterSubmissionValues(profile, source);
+function isJimengSeedanceCliProfile(profile){
+    return profile?.platform?.transport === 'local_cli'
+        && ['jimeng-seedance-2.0','jimeng-seedance-2.5'].includes(String(profile?.family_id || '').trim());
+}
+function seedance25AspectRatioFollowsFirstFrame(profile, executionMode){
+    return isJimengSeedanceCliProfile(profile)
+        && String(profile?.family_id || '').trim() === 'jimeng-seedance-2.5'
+        && ['image2video','frames2video'].includes(String(executionMode || '').trim());
+}
+function capabilityVideoParameterValues(profile, source=settings, executionMode=''){
+    const values = capabilityVideoParameterSubmissionValues(profile, source, executionMode);
     return window.SmartModelCapabilities?.effectiveParameters(profile, values) || values;
 }
 function capabilityImageParameterValues(profile, source=settings){
@@ -6308,16 +6466,21 @@ function capabilityAudioParameterValues(profile, source=settings, referenceAudio
     return window.SmartModelCapabilities?.effectiveParameters(profile, values) || values;
 }
 // 运行前参数阻断：非法值不再被静默修正，也不允许悄悄丢字段后继续提交（§6.6、C07/C09）。
-function capabilityParameterIssuesForRun(profile, rawValues){
-    return window.SmartModelCapabilities?.parameterIssues?.(profile, rawValues) || {};
+function capabilityParameterIssuesForRun(profile, rawValues, inputCounts=null, inputRoles=null){
+    return window.SmartModelCapabilities?.parameterIssues?.(profile, rawValues, inputCounts, inputRoles) || {};
 }
-function assertCapabilityRunParameters(profile, rawValues){
-    const issues = capabilityParameterIssuesForRun(profile, rawValues);
+function assertCapabilityRunParameters(profile, rawValues, inputCounts=null, inputRoles=null, inputValues=null){
+    const issues = capabilityParameterIssuesForRun(profile, rawValues, inputCounts, inputRoles);
+    if(inputValues && window.SmartModelCapabilities?.inputIssues){
+        Object.assign(issues, window.SmartModelCapabilities.inputIssues(profile, inputValues));
+    }
     const keys = Object.keys(issues);
     if(!keys.length) return;
     const details = keys.map(key => {
         const label = capabilityOptionLabel(key) || key;
-        const reason = issues[key] === 'PARAM_REQUIRED' ? tr('smart.paramRequired') : tr('smart.paramInvalid');
+        const reason = ['PARAM_REQUIRED','PARAM_INPUT_REQUIRED','INPUT_REQUIRED'].includes(issues[key])
+            ? tr('smart.paramRequired')
+            : tr('smart.paramInvalid');
         return `${label}（${reason}）`;
     }).join('；');
     const error = new Error(`${tr('smart.errParameterBlocked')}：${details}`);
@@ -6325,31 +6488,76 @@ function assertCapabilityRunParameters(profile, rawValues){
     error.parameterIssues = issues;
     throw error;
 }
-function capabilityParameterIntent(providerId, modelId, nodeType, source=settings){
+function assertSelectedCapabilityRunParameters(providerId, modelId, nodeType, source, inputCounts, inputRoles, inputValues, executionMode=''){
+    if(!providerId || !modelId) return;
+    const profile=capabilityProfileFor(providerId, modelId, nodeType, capabilityRegionForProvider(providerId, source));
+    if(!profile || String(profile.model_id||'')!==String(modelId)) return;
+    const rawValues=nodeType==='video_generation'
+        ? capabilityVideoParameterSubmissionValues(profile, source, executionMode)
+        : capabilityParameterSubmissionValues(profile, source);
+    assertCapabilityRunParameters(profile, rawValues, inputCounts, inputRoles, inputValues);
+}
+function capabilityParameterIntent(providerId, modelId, nodeType, source=settings, executionMode=''){
     const profile = capabilityProfileFor(providerId, modelId, nodeType, capabilityRegionForProvider(providerId, source));
-    return profile ? capabilityParameterSubmissionValues(profile, source) : {};
+    if(!profile) return {};
+    return nodeType==='video_generation'
+        ? capabilityVideoParameterSubmissionValues(profile, source, executionMode)
+        : capabilityParameterSubmissionValues(profile, source);
+}
+function capabilityVideoPickerParameterIntent(providerId, modelId, source=settings, refs=[], manualVideoReference=false){
+    const profile=capabilityProfileFor(providerId, modelId, 'video_generation', capabilityRegionForProvider(providerId, source));
+    const executionMode=videoExecutionModeFor(profile, refs, source, manualVideoReference);
+    // Picker filtering may use the selected operation, but never carries this
+    // model's saved parameter values across to other models.
+    return {__execution_mode:executionMode};
 }
 function videoExecutionModeFor(profile, refs=[], source=settings, manualVideoReference=false){
     const imageRefs = imageRefsOnly(refs);
     const videoCount = videoRefsOnly(refs).length + (manualVideoReference ? 1 : 0);
     const audioCount = audioRefsOnly(refs).length;
     const parameters = capabilityVideoParameterValues(profile, source);
+    const modeParameters = isJimengSeedanceCliProfile(profile)
+        ? {...parameters, aspect_ratio:''}
+        : parameters;
     return window.SmartModelCapabilities?.resolveVideoExecutionMode({
         imageRefs,
         videoCount,
         audioCount,
-        parameters,
+        parameters:modeParameters,
         useFrameRoles:Boolean(source?.videoUseFrameRoles),
         forceMultimodal:source?._videoMultimodalUserSet === true && Boolean(source?.videoMultimodal)
     }) || (videoCount || audioCount || imageRefs.length > 1 ? 'multimodal2video' : imageRefs.length ? 'image2video' : 'text2video');
 }
 function capabilityOptionLabel(key, option){
+    const parameterNames = {
+        draft_task_id:['样片任务 ID','Draft task ID'],
+        prompt:['提示词','Prompt'],
+        source_video:['参考视频','Reference video'],
+        width:['宽度','Width'],
+        height:['高度','Height']
+    };
+    if(option === undefined && parameterNames[key]) return capabilityUiText(parameterNames[key][0],parameterNames[key][1]);
     const value = String(option ?? '');
     const normalized = value.toLowerCase();
+    if(key==='custom'&&['true','false'].includes(normalized)){
+        return normalized==='true'?capabilityUiText('自定义歌词','Custom lyrics'):capabilityUiText('灵感生成','From a description');
+    }
+    const taskTypeLabels = {
+        reference:['参考生成','Reference generation'],
+        edit:['编辑','Edit'],
+        extend:['延长','Extend'],
+        auto:['自动','Auto']
+    };
+    if(key === 'omni_reference_task_type' && taskTypeLabels[normalized]){
+        return capabilityUiText(taskTypeLabels[normalized][0],taskTypeLabels[normalized][1]);
+    }
     const common = {
         male:['男声','Male'], female:['女声','Female'],
         auto:['自动','Auto'], low:['低','Low'], medium:['中','Medium'], high:['高','High'],
-        standard:['标准','Standard'], true:['是','Yes'], false:['否','No'],
+        xhigh:['超高','Very high'], max:['最高','Maximum'],
+        standard:['标准','Standard'], normal:['常规','Normal'], fast:['快速','Fast'], slow:['慢速','Slow'],
+        off:['关闭','Off'], on:['开启','On'], extra:['更强','Extra'],
+        true:['是','Yes'], false:['否','No'],
         landscape:['横向','Landscape'], portrait:['竖向','Portrait'], square:['方形','Square'],
         empty:['自动','Auto'], adaptive:['自适应','Adaptive'], source:['原图比例','Source ratio'], original:['原图比例','Original ratio'],
         '-1':['自动','Auto'],
@@ -6357,6 +6565,7 @@ function capabilityOptionLabel(key, option){
         native:['原生','Native']
     };
     if(common[normalized]) return capabilityUiText(common[normalized][0], common[normalized][1]);
+    if(/^\d+(?:\.\d+)?k$/.test(normalized))return value.toUpperCase();
     const numberedMedia = normalized.match(/^(image|video|audio|text)(\d+)$/);
     if(numberedMedia){
         const names = {image:['图片','Image'], video:['视频','Video'], audio:['音频','Audio'], text:['文本','Text']};
@@ -6437,7 +6646,7 @@ function capabilityModelDescription(profile){
         text_to_audio:['根据文字生成语音、音乐或音频。','Generate speech, music, or audio from text.']
     };
     const copy = descriptions[operation];
-    return copy ? capabilityUiText(copy[0], copy[1]) : capabilityUiText('按当前输入和参数执行该模型。','Run this model with the current inputs and parameters.');
+    return copy ? capabilityUiText(copy[0], copy[1]) : '';
 }
 function capabilityModelTitle(profile){
     return capabilityModelIdLabel(profile);
@@ -6454,11 +6663,12 @@ function renderCapabilityModelHelp(profile){
     if(!profile) return '';
     const summary = capabilityInputOutputSummary(profile);
     const title = capabilityModelTitle(profile);
+    const description=capabilityModelDescription(profile);
     return `<div class="capability-model-help">
         <button type="button" class="capability-help-btn" aria-label="${escapeAttr(capabilityUiText('模型说明','Model details'))}"><i data-lucide="circle-help"></i></button>
         <div class="capability-help-popover">
             <div class="capability-help-title">${escapeHtml(title)}</div>
-            <p>${escapeHtml(capabilityModelDescription(profile))}</p>
+            ${description?`<p>${escapeHtml(description)}</p>`:''}
             <dl><div><dt>${escapeHtml(capabilityUiText('输入','Input'))}</dt><dd>${escapeHtml(summary.input)}</dd></div><div><dt>${escapeHtml(capabilityUiText('输出','Output'))}</dt><dd>${escapeHtml(summary.output)}</dd></div><div><dt>${escapeHtml(capabilityUiText('当前设置','Current'))}</dt><dd class="capability-help-current">${escapeHtml(capabilityActiveParameterSummary(profile))}</dd></div></dl>
         </div>
     </div>`;
@@ -6470,17 +6680,23 @@ function refreshCapabilityModelHelp(profile){
 function renderCapabilityCostEstimate(profile){
     if(!profile) return '';
     const nodeType = profile.node_type || 'image_generation';
-    const record = priceRecordFor(profile.provider_id || '', profile.model_id || '', profile, nodeType);
-    const estimate = record.status === 'confirmed'
-        ? formatPriceRecord(record, nodeType)
-        : priceUiText(`价格待同步 · 计费单位：${priceUnitLabel(record.unit)}`, `Price pending · billing unit: ${priceUnitLabel(record.unit)}`);
-    return `<div class="capability-cost-estimate"><i data-lucide="wallet-cards"></i><span><b>${escapeHtml(capabilityUiText('预计费用','Estimated cost'))}</b>${escapeHtml(estimate)}</span><button type="button" class="capability-cost-link" data-smart-price-jump data-provider-id="${escapeAttr(profile.provider_id || '')}" data-model-id="${escapeAttr(profile.model_id || '')}" data-node-type="${escapeAttr(nodeType)}">${escapeHtml(priceUiText('查看价格对比','View comparison'))}</button></div>`;
+    return `<div class="smart-control composer-cost-control">
+        <button type="button" class="smart-pill composer-cost-toggle" title="${escapeAttr(priceUiText('费用详情','Cost details'))}" aria-label="${escapeAttr(priceUiText('费用详情','Cost details'))}"><i data-lucide="wallet-cards"></i></button>
+        <div class="smart-popover composer-cost-popover"><div class="capability-cost-estimate">
+        <div class="capability-cost-status" aria-live="polite"><span data-canvas-cost-icon hidden><i data-lucide="wallet-cards" aria-hidden="true"></i></span><span data-canvas-cost-detail hidden></span></div>
+        <div class="capability-cost-actions">
+            <button type="button" class="capability-cost-link" data-canvas-cost-refresh hidden>${escapeHtml(priceUiText('重查费用','Refresh cost'))}</button>
+            <button type="button" class="capability-cost-link" data-smart-price-jump data-provider-id="${escapeAttr(profile.provider_id || '')}" data-model-id="${escapeAttr(profile.model_id || '')}" data-node-type="${escapeAttr(nodeType)}">${escapeHtml(priceUiText('价格对比','Compare prices'))}</button>
+        </div>
+    </div></div></div>`;
 }
 function renderExecutionConfigPanel(content, profile, className='', settingsControl=''){
     queueMicrotask(() => syncExecutionCountControl(profile));
     return `<section class="execution-config-panel ${escapeAttr(className)}">
         <div class="execution-config-panel-head"><div class="execution-config-panel-title"><span>${escapeHtml(capabilityUiText('参数配置','Parameters'))}</span>${renderCapabilityModelHelp(profile)}${settingsControl}</div><div class="execution-config-head-actions">${renderCapabilityModelName(profile)}</div></div>
         <div class="execution-config-grid">${content}</div>
+        ${profile?.model_id==='suno-generation' && profile.parameters?.custom
+            ? `<div class="model-text-mode">${renderCapabilityParameterEditor('custom',profile.parameters.custom,profile,capabilityParameterValues(profile,settings)).body}</div>` : ''}
         ${renderCapabilityCostEstimate(profile)}
     </section>`;
 }
@@ -6575,9 +6791,6 @@ function capabilityParameterChoiceOptions(key, spec){
         ? Array.from({length:optionCount}, (_, index) => Number((minimum + index * step).toFixed(8)))
         : [];
 }
-function renderCapabilityUnsetChoice(key, active, compact=false){
-    return `<button type="button" class="capability-option capability-unset-option ${active ? 'active' : ''}" data-capability-unset data-capability-param="${escapeAttr(key)}" title="${escapeAttr(capabilityUiText('不向平台提交该参数','Do not submit this parameter'))}">${escapeHtml(capabilityUiText('默认','Default'))}</button>`;
-}
 function capabilityParameterIcon(key, type=''){
     const icons = {
         resolution:'monitor', size:'monitor', aspect_ratio:'scan', ratio:'scan', duration:'timer',
@@ -6621,14 +6834,17 @@ function renderCapabilityParameterControl(key, label, spec, profile, value, unse
 }
 function capabilityParameterDescription(key, spec={}, profile=null){
     const semantic = capabilityParameterSemantic(key, spec);
-    const type = String(spec?.type || 'text').toLowerCase();
     const english = window.StudioI18n?.lang?.() === 'en';
-    const rawDescription = String(spec?.description || '').trim();
-    const description = english
-        ? (spec?.description_en || spec?.descriptionEn || (/[^\u3400-\u9fff]/.test(rawDescription) && !/[\u3400-\u9fff]/.test(rawDescription) ? rawDescription : ''))
-        : (spec?.description || spec?.description_cn || spec?.descriptionZh || '');
-    if(description) return String(description);
+    const raw = String(spec?.description || '').trim();
+    const translated = english
+        ? (spec?.description_en || spec?.descriptionEn || (!/[\u3400-\u9fff]/.test(raw) ? raw : ''))
+        : (spec?.description_cn || spec?.description_zh || spec?.descriptionZh || (/[\u3400-\u9fff]/.test(raw) ? raw : ''));
+    if(translated && String(translated).trim()!==capabilityParameterLabel(key,spec,profile)) return String(translated);
     const descriptions = {
+        aigc_watermark:['在生成结果中加上 AI 生成标识，便于发布时标明内容来源。','Adds an AI-generated content label to the result.'],
+        style:['可填写曲风、乐器和节奏，例如“慢速爵士，钢琴和低音提琴”。','Describe genre, instruments and tempo, such as slow jazz with piano and double bass.'],
+        lyrics:['可用 [Verse]、[Chorus] 等标记区分主歌和副歌。','Use markers such as [Verse] and [Chorus] to organize song sections.'],
+
         vocal_gender:['选择演唱人声的性别倾向；纯音乐模式下不使用人声。','Select the preferred vocal gender; instrumental mode does not use vocals.'],
         model:['指定实际调用的底层模型。通常由上方“模型”选择自动决定，不应在高级参数中重复填写。','Specifies the underlying model. This is normally determined by the Model selector and should not be entered again.'],
         resolution:['决定输出素材的像素尺寸和清晰度；更高分辨率通常会增加生成时间、文件大小或费用。','Controls output pixel dimensions and clarity; higher resolutions usually increase time, file size, or cost.'],
@@ -6663,7 +6879,6 @@ function capabilityParameterDescription(key, spec={}, profile=null){
         stream:['开启后会边生成边返回内容，能更早看到结果；关闭后等待完整结果一次返回。','Returns content as it is generated so results appear sooner; off waits for the complete response.'],
         generate_audio:['决定视频是否同时生成声音；开启后可能增加生成时间、费用，并受当前模式支持范围限制。','Controls whether video is generated with audio; enabling it may increase time or cost and depends on mode support.'],
         is_instrumental:['决定生成纯音乐还是包含人声的歌曲；开启后通常不会演唱歌词。','Chooses instrumental music or a vocal song; when enabled, lyrics are normally not sung.'],
-        lyrics:['提供需要演唱的歌词内容；仅在非纯音乐模式下生效。','Provides lyrics to sing and only applies when instrumental mode is off.'],
         instructions:['补充模型应遵循的风格、结构或处理要求，用于约束最终结果。','Adds style, structure, or processing requirements that constrain the final result.'],
         bitrate:['决定音频压缩码率；较高码率通常音质更好，但文件更大。','Controls audio compression bitrate; higher rates usually improve quality but increase file size.'],
         webSearch:['允许模型在回答时检索网络信息，适合时效性问题，但会增加等待时间。','Allows web lookup for current information, with additional latency.'],
@@ -6671,18 +6886,8 @@ function capabilityParameterDescription(key, spec={}, profile=null){
     };
     const copy = descriptions[key];
     if(copy) return capabilityUiText(copy[0], copy[1]);
-    const label = capabilityParameterLabel(key, spec, profile);
-    if(semantic === 'resolution') return capabilityUiText('决定输出素材的像素尺寸和清晰度；更高分辨率通常会增加生成时间、文件大小或费用。','Controls output pixel dimensions and clarity; higher resolutions usually increase time, file size, or cost.');
-    if(semantic === 'duration') return capabilityUiText('决定生成内容的播放时长；时长越长通常生成越慢、费用越高。','Controls playback length; longer outputs usually take more time and cost more.');
-    if(semantic === 'aspect_ratio') return capabilityUiText('决定画面的横竖构图，应根据最终发布位置选择。','Controls frame shape and should match the final publishing destination.');
-    if(type === 'boolean') return capabilityUiText(`决定是否启用“${label}”。选“是”或“否”后按所选值提交。`,`Controls whether “${label}” is enabled. Yes or No sends the selected value.`);
-    if(type === 'enum') return capabilityUiText(`决定“${label}”采用哪种预设方案；不同选项会改变结果或处理方式。`,`Chooses the preset used for “${label}”; each option changes the result or processing behavior.`);
-    if(['integer','number'].includes(type)) return capabilityUiText(`控制“${label}”的数值。请在模型允许范围内调整，并观察它对结果、耗时或费用的影响。`,`Controls the numeric value for “${label}”. Keep it within the model range and consider effects on output, time, or cost.`);
-    const required = !capabilityParameterIsOptional(spec);
-    return capabilityUiText(
-        `向平台传递“${label}”对应的附加信息。${required ? '这是当前模型的必填项，请按平台要求的格式填写。' : '可留空；填写后按原文提交。'}`,
-        `Passes additional information for “${label}”. ${required ? 'This model requires it; use the provider format.' : 'Keep the default unless the provider explicitly requires a value.'}`
-    );
+    if(semantic === 'aspect_ratio') return capabilityUiText('竖屏短视频常用 9:16，横屏视频常用 16:9。','Use 9:16 for vertical videos and 16:9 for landscape videos.');
+    return '';
 }
 function ensureCapabilityParameterTooltip(){
     if(capabilityParameterTooltip?.isConnected) return capabilityParameterTooltip;
@@ -6720,6 +6925,7 @@ function showCapabilityParameterTooltip(button){
     tooltip.style.top = `${Math.max(margin, top)}px`;
 }
 function renderCapabilityParameterHelp(label, description){
+    if(!description)return '';
     const accessibleLabel = capabilityUiText(`查看“${label}”参数说明`,`Explain “${label}”`);
     return `<button type="button" class="capability-param-help" data-capability-help data-capability-help-title="${escapeAttr(label)}" data-capability-help-text="${escapeAttr(description)}" title="${escapeAttr(accessibleLabel)}" aria-label="${escapeAttr(accessibleLabel)}" aria-describedby="capabilityParameterTooltip"><i data-lucide="circle-help"></i></button>`;
 }
@@ -6740,7 +6946,11 @@ function capabilityAspectIconHtml(option){
     return `<span class="capability-aspect-icon"><span style="--aspect-width:${width};--aspect-height:${height}"></span></span>`;
 }
 function capabilityChoiceContent(key, option, semantic='', spec={}){
-    let label = spec.option_labels?.[String(option)] ?? capabilityOptionLabel(key, option);
+    const localized=capabilityOptionLabel(key,option);
+    const supplied=spec.option_labels?.[String(option)];
+    let label = window.StudioI18n?.lang?.() === 'en' ? (supplied ?? localized)
+        : (spec.option_labels_zh?.[String(option)]
+            || (/[\u3400-\u9fff]/.test(String(supplied||'')) ? supplied : localized));
     if(semantic === 'duration' && Number.isFinite(Number(option)) && Number(option) >= 0 && !/(?:s|秒)$/i.test(String(label))) label = capabilityUiText(`${label}秒`,`${label}s`);
     if(semantic === 'resolution' && /^\d+(?:\.\d+)?k$/i.test(String(label))) label = String(label).toUpperCase();
     return semantic === 'aspect_ratio'
@@ -6773,7 +6983,8 @@ function renderCapabilityParameterEditor(key, spec, profile, values){
         : spec?.default !== undefined && spec?.default !== null && spec?.default !== '';
     const value = unset ? CAPABILITY_PARAMETER_UNSET : (storedValue ?? (defaultIsValid ? spec?.default : ''));
     const controlKind = capabilityParameterControlKind(key, spec);
-    const choices = capabilityParameterChoiceOptions(key, spec);
+    const fixedChoices = capabilityFixedChoices(profile,key,spec);
+    const choices = fixedChoices.length ? fixedChoices : capabilityParameterChoiceOptions(key, spec);
     const optionScope = capabilityOptionOrderScope(profile, key);
     if(type === 'enum' && !choices.length){
         const body = `<div class="capability-text-field" role="status">${escapeHtml(capabilityUiText('此参数的可选值尚未核实，请更新平台模型资料。','The allowed values are unverified. Refresh the platform model information.'))}</div>`;
@@ -6789,12 +7000,12 @@ function renderCapabilityParameterEditor(key, spec, profile, values){
                 : semantic === 'resolution'
                     ? 'capability-resolution-options'
                     : (controlKind === 'select' ? 'is-list' : '');
-        const body = `<div class="capability-option-grid ${gridClass}" data-capability-option-sort data-capability-option-scope="${escapeAttr(optionScope)}">${optional ? renderCapabilityUnsetChoice(key, unset, semantic !== 'resolution') : ''}${choices.map(optionButton).join('')}</div>`;
+        const body = `<div class="capability-option-grid ${gridClass}" data-capability-option-sort data-capability-option-scope="${escapeAttr(optionScope)}">${choices.map(optionButton).join('')}</div>`;
         return {key, label, description:capabilityParameterDescription(key, spec, profile), semantic, optional, requiredGuard, optionId, value, unset, body, extraClass:`capability-choice-control capability-${semantic || 'standard'}-picker`};
     }
     if(type === 'boolean'){
-        const checked = value === true || ['true','1'].includes(String(value).toLowerCase());
-        const body = `<div class="capability-option-grid ${optional ? 'three-options' : 'two-options'}" data-capability-option-sort data-capability-option-scope="${escapeAttr(optionScope)}">${optional ? renderCapabilityUnsetChoice(key, unset, true) : ''}<button type="button" class="capability-option ${isCanvasSettingsMode?'capability-option-sortable':''} ${!unset && checked ? 'active' : ''}" data-capability-option data-capability-param="${escapeAttr(key)}" data-capability-type="boolean" data-capability-value="true">${renderCapabilityOptionOrderHandle()}<span>${escapeHtml(capabilityUiText('是','Yes'))}</span></button><button type="button" class="capability-option ${isCanvasSettingsMode?'capability-option-sortable':''} ${!unset && !checked ? 'active' : ''}" data-capability-option data-capability-param="${escapeAttr(key)}" data-capability-type="boolean" data-capability-value="false">${renderCapabilityOptionOrderHandle()}<span>${escapeHtml(capabilityUiText('否','No'))}</span></button></div>`;
+        const booleanOptions = fixedChoices.map(optionButton).join('');
+        const body = `<div class="capability-option-grid two-options" data-capability-option-sort data-capability-option-scope="${escapeAttr(optionScope)}">${booleanOptions}</div>`;
         return {key, label, description:capabilityParameterDescription(key, spec, profile), semantic, optional, requiredGuard, optionId, value, unset, body, extraClass:'capability-boolean-control'};
     }
     if(type === 'integer' || type === 'number'){
@@ -6804,18 +7015,19 @@ function renderCapabilityParameterEditor(key, spec, profile, values){
         const maximum = Number(spec?.max);
         const hasRange = spec?.min != null && spec?.max != null && Number.isFinite(minimum) && Number.isFinite(maximum) && maximum > minimum;
         if(hasRange){
-            const rangeValue = unset ? (spec?.default ?? '') : value;
-            const body = `<div class="capability-range-field"><div class="capability-range-value"><span>${escapeHtml(capabilityUiText('当前值','Current'))}</span><input class="capability-number-value" type="number" aria-label="${escapeAttr(label)}" data-capability-param="${escapeAttr(key)}" data-capability-type="${escapeAttr(type)}" value="${escapeAttr(rangeValue)}" min="${escapeAttr(minimum)}" max="${escapeAttr(maximum)}" step="${escapeAttr(step)}" ${unset ? 'disabled' : ''}></div>${optional ? `<div class="capability-optional-mode">${renderCapabilityUnsetChoice(key, unset, true)}<button type="button" class="capability-option ${unset ? '' : 'active'}" data-capability-enable data-capability-param="${escapeAttr(key)}" data-capability-value="${escapeAttr(rangeValue)}"><span>${escapeHtml(capabilityUiText('自定义','Custom'))}</span></button></div>` : ''}<input type="range" data-capability-param="${escapeAttr(key)}" data-capability-type="${escapeAttr(type)}" value="${escapeAttr(rangeValue)}" min="${escapeAttr(minimum)}" max="${escapeAttr(maximum)}" step="${escapeAttr(step)}" ${unset ? 'disabled' : ''}></div>`;
+            const rangeValue = unset ? '' : value;
+            const body = `<div class="capability-range-field"><div class="capability-range-value"><span>${escapeHtml(capabilityUiText('当前值','Current'))}</span><input class="capability-number-value" type="number" aria-label="${escapeAttr(label)}" data-capability-param="${escapeAttr(key)}" data-capability-type="${escapeAttr(type)}" value="${escapeAttr(rangeValue)}" min="${escapeAttr(minimum)}" max="${escapeAttr(maximum)}" step="${escapeAttr(step)}"></div><input type="range" data-capability-param="${escapeAttr(key)}" data-capability-type="${escapeAttr(type)}" value="${escapeAttr(rangeValue)}" min="${escapeAttr(minimum)}" max="${escapeAttr(maximum)}" step="${escapeAttr(step)}"></div>`;
             return {key, label, description:capabilityParameterDescription(key, spec, profile), semantic, optional, requiredGuard, optionId, value:rangeValue, unset, body, extraClass:'capability-range-control'};
         }
-        const stepValue = unset ? (spec?.default ?? '') : value;
-        const body = `${optional ? `<div class="capability-optional-mode">${renderCapabilityUnsetChoice(key, unset, true)}<button type="button" class="capability-option ${unset ? '' : 'active'}" data-capability-enable data-capability-param="${escapeAttr(key)}" data-capability-value="${escapeAttr(stepValue)}"><span>${escapeHtml(capabilityUiText('自定义','Custom'))}</span></button></div>` : ''}<div class="capability-stepper ${unset ? 'is-disabled' : ''}"><button type="button" data-capability-step="-1" data-capability-delta="${escapeAttr(delta)}" data-capability-min="${spec?.min !== undefined ? escapeAttr(spec.min) : ''}" data-capability-param="${escapeAttr(key)}" data-capability-type="${escapeAttr(type)}" aria-label="${escapeAttr(capabilityUiText('减少','Decrease'))}" ${unset ? 'disabled' : ''}>−</button><input class="capability-number-value" type="number" aria-label="${escapeAttr(label)}" data-capability-param="${escapeAttr(key)}" data-capability-type="${escapeAttr(type)}" value="${escapeAttr(stepValue)}" ${spec?.min !== undefined ? `min="${escapeAttr(spec.min)}"` : ''} ${spec?.max !== undefined ? `max="${escapeAttr(spec.max)}"` : ''} step="${escapeAttr(step)}" ${unset ? 'disabled' : ''}><button type="button" data-capability-step="1" data-capability-delta="${escapeAttr(delta)}" data-capability-min="${spec?.min !== undefined ? escapeAttr(spec.min) : ''}" data-capability-param="${escapeAttr(key)}" data-capability-type="${escapeAttr(type)}" aria-label="${escapeAttr(capabilityUiText('增加','Increase'))}" ${unset ? 'disabled' : ''}>+</button></div>`;
+        const stepValue = unset ? '' : value;
+        const body = `<div class="capability-stepper ${unset ? 'is-disabled' : ''}"><button type="button" data-capability-step="-1" data-capability-delta="${escapeAttr(delta)}" data-capability-min="${spec?.min !== undefined ? escapeAttr(spec.min) : ''}" data-capability-param="${escapeAttr(key)}" data-capability-type="${escapeAttr(type)}" aria-label="${escapeAttr(capabilityUiText('减少','Decrease'))}">−</button><input class="capability-number-value" type="number" aria-label="${escapeAttr(label)}" data-capability-param="${escapeAttr(key)}" data-capability-type="${escapeAttr(type)}" value="${escapeAttr(stepValue)}" ${spec?.min !== undefined ? `min="${escapeAttr(spec.min)}"` : ''} ${spec?.max !== undefined ? `max="${escapeAttr(spec.max)}"` : ''} step="${escapeAttr(step)}"><button type="button" data-capability-step="1" data-capability-delta="${escapeAttr(delta)}" data-capability-min="${spec?.min !== undefined ? escapeAttr(spec.min) : ''}" data-capability-param="${escapeAttr(key)}" data-capability-type="${escapeAttr(type)}" aria-label="${escapeAttr(capabilityUiText('增加','Increase'))}">+</button></div>`;
         return {key, label, description:capabilityParameterDescription(key, spec, profile), semantic, optional, requiredGuard, optionId, value:stepValue, unset, body, extraClass:'capability-stepper-control'};
     }
-    const isLongText = spec.ui_multiline === true || ['lyrics','prompt','instructions','negative_prompt','negativePrompt'].includes(key);
+    const isLongText = type === 'textarea' || spec.ui_multiline === true || ['lyrics','prompt','instructions','negative_prompt','negativePrompt'].includes(key);
     const textValue = value === CAPABILITY_PARAMETER_UNSET ? '' : value;
     const placeholder = optional ? capabilityUiText('可选，留空不发送','Optional; leave blank to omit') : capabilityUiText('请输入内容','Enter content');
-    const body = `<div class="capability-text-field ${isLongText ? 'is-long' : ''}">${isLongText ? `<textarea data-capability-param="${escapeAttr(key)}" data-capability-type="text" placeholder="${escapeAttr(placeholder)}">${escapeHtml(textValue)}</textarea>` : `<input type="text" data-capability-param="${escapeAttr(key)}" data-capability-type="text" value="${escapeAttr(textValue)}" placeholder="${escapeAttr(placeholder)}">`}</div>`;
+    const textType = ['string','text','textarea'].includes(type) ? type : 'text';
+    const body = `<div class="capability-text-field ${isLongText ? 'is-long' : ''}">${isLongText ? `<textarea data-capability-param="${escapeAttr(key)}" data-capability-type="${escapeAttr(textType)}" placeholder="${escapeAttr(placeholder)}">${escapeHtml(textValue)}</textarea>` : `<input type="text" data-capability-param="${escapeAttr(key)}" data-capability-type="${escapeAttr(textType)}" value="${escapeAttr(textValue)}" placeholder="${escapeAttr(placeholder)}">`}</div>`;
     return {key, label, description:capabilityParameterDescription(key, spec, profile), semantic, optional, requiredGuard, optionId, value:textValue, unset, body, extraClass:`capability-text-control ${isLongText ? 'is-long' : ''}`};
 }
 function renderCapabilityParameterPresentationControls(entry){
@@ -6858,6 +7070,18 @@ function capabilityParameterIsAdvanced(spec){
 function renderCapabilityParameterBundleForSource(profile, source, excluded=[], extraSettings=''){
     if(!profile || profile.validation_mode !== 'strict') return '';
     const excludedKeys = new Set(excluded || []);
+    if(source===settings){
+        const basicSuno=profile.model_id==='suno-generation'&&capabilityParameterValues(profile,source).custom!==true;
+        const promptFields=basicSuno?modelTextInputSpecs(profile):visibleModelPromptFields(profile,source,activeSettingsSubject());
+        promptFields.forEach(([key])=>excludedKeys.add(key));
+        if(profile.model_id==='suno-generation'){
+            excludedKeys.add('custom');
+            if(capabilityParameterValues(profile,source).custom!==true){
+                excludedKeys.add('auto_lyrics');
+                excludedKeys.add('persona_id');
+            }
+        }
+    }
     const values = capabilityParameterValues(profile, source);
     const optionId = capabilityParameterOptionId(profile);
     const rawEntries = Object.entries(profile.parameters || {})
@@ -6895,7 +7119,7 @@ function renderCapabilityParameterBundleForSource(profile, source, excluded=[], 
     const markup = inlineEntries.length
         ? `<div class="smart-control capability-summary-control" data-capability-summary-control>
             <button class="smart-pill capability-summary-pill" type="button" title="${escapeAttr(summary)}" aria-label="${escapeAttr(capabilityUiText('参数配置','Parameter settings'))}"><i data-lucide="sliders-horizontal"></i><span>${escapeHtml(summary)}</span><i data-lucide="chevron-up" class="pill-caret"></i></button>
-            <div class="smart-popover capability-summary-popover"><div class="capability-summary-head"><strong>${escapeHtml(capabilityUiText('常用参数','Common parameters'))}</strong><span>${escapeHtml(capabilityUiText('按模型契约提供','From model contract'))}</span></div><div class="capability-summary-grid">${inlineMarkup}</div></div>
+            <div class="smart-popover capability-summary-popover"><div class="capability-summary-head"><strong>${escapeHtml(capabilityUiText('常用参数','Common parameters'))}</strong></div><div class="capability-summary-grid">${inlineMarkup}</div></div>
         </div>`
         : '';
     const orderedEntries = orderEntries([...inlineEntries, ...advancedEntries]);
@@ -7188,6 +7412,22 @@ function smartRunNeedsPrompt(sourceSettings=settings){
     sourceSettings = sourceSettings || settings;
     if(sourceSettings.engine === 'runninghub') return runningHubRunNeedsPrompt(sourceSettings);
     if(sourceSettings.engine === 'comfy' && sourceSettings.comfyMode === 'enhance') return false;
+    if(sourceSettings.apiKind==='music'&&sourceSettings.musicModel==='flowmusic-generation'
+        &&String(sourceSettings.capabilityParameters?.['flowmusic-generation']?.lyrics||'').trim())return false;
+    if(sourceSettings.apiKind==='music'&&sourceSettings.musicModel==='suno-generation'){
+        const values=sourceSettings.capabilityParameters?.['suno-generation'];
+        if(values?.custom===true&&values.instrumental===true)return false;
+    }
+    if(isApiLikeEngine(sourceSettings.engine) && ['image','video'].includes(sourceSettings.apiKind)){
+        const isVideo=sourceSettings.apiKind==='video';
+        const profile=capabilityProfileFor(
+            isVideo ? sourceSettings.videoProvider : sourceSettings.provider_id,
+            isVideo ? sourceSettings.videoModel : sourceSettings.model,
+            isVideo ? 'video_generation' : 'image_generation',
+            capabilityRegionForProvider(isVideo ? sourceSettings.videoProvider : sourceSettings.provider_id, sourceSettings)
+        );
+        if(window.SmartModelCapabilities?.allowsEmptyPrompt?.(profile)) return false;
+    }
     return true;
 }
 function sortRunningHubFields(fields){
@@ -7485,8 +7725,10 @@ function renderVideoProviderControl(providers){
     </div>`;
 }
 function renderVideoModelControl(models){
-    const refs = visibleReferenceImagesFor(activeSettingsSubject());
-    const profiles = capabilityModelsForProvider(settings.videoProvider, 'video_generation', capabilityInputCounts('video'), models, capabilityInputRoles(refs, true), {}, capabilityRegionForProvider(settings.videoProvider, settings));
+    const subject=activeSettingsSubject();
+    const refs = visibleReferenceImagesFor(subject);
+    const promptPresent=capabilityPromptPresentForNode(subject);
+    const profiles = capabilityModelsForProvider(settings.videoProvider, 'video_generation', capabilityInputCounts('video',subject), models, videoCapabilityInputRoles(refs, settings, promptPresent), {}, capabilityRegionForProvider(settings.videoProvider, settings));
     const byId = new Map(profiles.map(item => [item.model_id, item]));
     return `<div class="smart-control model-control">
         <button class="smart-pill" type="button"><i data-lucide="film"></i><span class="sub">${escapeHtml(settings.videoModel || tr('smart.model'))}</span></button>
@@ -7919,7 +8161,10 @@ function renderDynamicParams({preserveState=true}={}){
     }
     const editableState = preserveState ? captureCanvasEditableState(document.activeElement) : null;
     renderDynamicParamsContent({preserveState});
+    syncModelPromptFields();
+    syncRunButtonState();
     if(editableState) restoreCanvasEditableState(editableState);
+    scheduleRunCostEstimate();
 }
 const capabilityPickerScrollMemory = {};
 function capabilityPickerScrollSnapshot(){
@@ -8043,12 +8288,14 @@ function textGenerationRequestForNode(node=activeSettingsSubject()){
 function textGenerationMediaForNode(node){
     const refs=[];
     upstreamConnectionsForKinds(node,['input']).forEach(connection=>{
+        if(isModelTextBinding(connection))return;
         const source=nodes.find(item=>item.id===connection.from);if(!source)return;
         const media=imagesForNode(source).filter(hasMentionReferenceContent);
         if(media.length)refs.push(...media);
         else {const text=textForNode(source).trim();if(text)refs.push({kind:'text',text,nodeId:source.id,imageIndex:0});}
     });
     refs.push(...manualReferenceImagesFor(node));
+    refs.push(...modelFieldMedia(node,refs));
     const ordered=orderedInputReferencesForNode(node,uniqueReferenceImages(refs));
     return {
         texts:ordered.filter(item=>mediaKindForItem(item)==='text').map(item=>SMART_NODE_CONTRACT.textContentForMediaItem(item)).filter(Boolean),
@@ -8098,11 +8345,10 @@ function renderTextGenerationParams(node=activeSettingsSubject()){
     // 保留 provider 级运行校验入口：resolveCapabilityFamilySelection(settings.textProvider, 'text_generation', inputCounts, ...)。
     const selection = resolveCapabilityFamilyPickerSelection('text_generation', inputCounts, draft.familyId ?? settings.textFamilyId, draft.model ?? settings.textModel, '', request.inputRoles, parameterIntent, draft.provider ?? settings.textProvider, '', draft.region || '');
     applyCapabilityPickerSelection(settings, descriptor, selection);
-    const parameterBundle = renderCapabilityParameterBundle(selection.profile);
+    const parameterBundle = renderCapabilityParameterBundle(selection.savedProfile || selection.profile);
     dynamicParams.innerHTML = renderExecutionConfigPanel(`<div class="text-generation-params">
         ${renderCapabilityModelPicker(selection, descriptor)}
         ${renderTextProviderCompatibilityNote(models, inputCounts)}
-        ${!models.length ? `<div class="smart-capability-note warning text-generation-empty"><i data-lucide="triangle-alert"></i><span>${escapeHtml(tr('smart.noVerifiedTextModel'))}</span></div>` : ''}
         ${capabilityFamilySelectionNote(selection)}
         ${capabilityVariantSelectionNote(selection)}
         <label class="text-generation-toggle"><input type="checkbox" data-text-system-toggle ${settings.textSystemEnabled ? 'checked' : ''}><span>${escapeHtml(tr('smart.enableSystemPrompt'))}</span></label>
@@ -8112,7 +8358,7 @@ function renderTextGenerationParams(node=activeSettingsSubject()){
             <button class="text-generation-template-btn" type="button" data-text-system-template title="${escapeAttr(tr('smart.systemTemplate'))}" aria-label="${escapeAttr(tr('smart.systemTemplate'))}"><i data-lucide="library"></i></button>
         </div>` : ''}
         ${parameterBundle?.markup ? `<div class="capability-fields text-capability-fields capability-layout-${escapeAttr(parameterBundle.layout.mode)}" data-capability-layout data-layout-key="${escapeAttr(parameterBundle.layout.key)}" data-layout-mode="${escapeAttr(parameterBundle.layout.mode)}">${parameterBundle.markup}</div>` : ''}
-    </div>`, selection.profile, 'text-execution-config', parameterBundle?.settingsControl || '');
+    </div>`, selection.savedProfile || selection.profile, 'text-execution-config', parameterBundle?.settingsControl || '');
 }
 function renderTextGenerationParamsPending(node, modelState){
     const descriptor=executionSelectionDescriptor(node);
@@ -8150,7 +8396,8 @@ function renderTextGenerationParamsPending(node, modelState){
 }
 function renderApiParams(){
     const inputCounts = capabilityInputCounts('image');
-    const inputRoles = capabilityInputRoles(visibleReferenceImagesFor(activeSettingsSubject()), true);
+    const subject=activeSettingsSubject();
+    const inputRoles = capabilityInputRoles(visibleReferenceImagesFor(subject), capabilityPromptPresentForNode(subject));
     const parameterIntent = {};
     const descriptor = executionSelectionDescriptor(activeSettingsSubject());
     const draft = capabilityPickerDraft(activeSettingsSubject(), descriptor);
@@ -8160,7 +8407,7 @@ function renderApiParams(){
         if(selection.profile?.provider_id) settings.provider_id = selection.profile.provider_id;
     }
     normalizeJimengImageResolutionSettings(settings);
-    const profile = selection.profile;
+    const profile = selection.savedProfile || selection.profile;
     // 切换平台/模型时保留用户已选的分辨率（记忆），normalizeApiSizeSettings 只会修正非法的 auto。
     normalizeApiSizeSettings('');
     const profileControls = renderCapabilityParameters(profile, 'image');
@@ -8185,26 +8432,46 @@ function renderJimengUpscaleControl(){
     </div>`;
 }
 function renderApiVideoParams(){
-    const inputCounts = capabilityInputCounts('video');
-    const refs = visibleReferenceImagesFor(activeSettingsSubject());
-    const inputRoles = videoCapabilityInputRoles(refs, settings, true);
-    const parameterIntent = {};
-    const currentProfile = capabilityProfileFor(settings.videoProvider, settings.videoModel, 'video_generation', capabilityRegionForProvider(settings.videoProvider, settings));
-    parameterIntent.__execution_mode = videoExecutionModeFor(currentProfile, refs, settings, Boolean(manualSmartVideoLink(settings)));
+    const subject=activeSettingsSubject();
+    const inputCounts = capabilityInputCounts('video',subject);
+    const refs = visibleReferenceImagesFor(subject);
+    const promptPresent=capabilityPromptPresentForNode(subject);
     const descriptor = executionSelectionDescriptor(activeSettingsSubject());
     const draft = capabilityPickerDraft(activeSettingsSubject(), descriptor);
+    const pickerProvider=draft.provider ?? settings.videoProvider;
+    const pickerModel=draft.model ?? settings.videoModel;
+    const parameterIntent=capabilityVideoPickerParameterIntent(
+        pickerProvider,
+        pickerModel,
+        settings,
+        refs,
+        Boolean(manualSmartVideoLink(settings))
+    );
+    const inputRoles = videoCapabilityInputRoles(refs, settings, promptPresent);
     const selection = resolveCapabilityFamilyPickerSelection('video_generation', inputCounts, draft.familyId ?? settings.videoFamilyId, draft.model ?? settings.videoModel, '', inputRoles, parameterIntent, draft.provider ?? settings.videoProvider, '', draft.region || '');
     applyCapabilityPickerSelection(settings, descriptor, selection);
     if(!settings.videoProvider){
         if(selection.profile?.provider_id) settings.videoProvider = selection.profile.provider_id;
     }
-    const profile = selection.profile;
-    const profileControls = renderCapabilityParameters(profile, 'video');
+    const profile = selection.savedProfile || selection.profile;
+    const selectedExecutionMode=videoExecutionModeFor(profile, refs, settings, Boolean(manualSmartVideoLink(settings)));
+    const followsFirstFrame=seedance25AspectRatioFollowsFirstFrame(profile, selectedExecutionMode);
+    let parameterProfile=profile;
+    if(followsFirstFrame){
+        const parameters={...(profile?.parameters||{})};
+        delete parameters.aspect_ratio;
+        parameterProfile={...profile,parameters};
+    }
+    const profileControls = renderCapabilityParameters(parameterProfile, 'video');
+    const frameAspectNote=followsFirstFrame
+        ? `<div class="smart-capability-note" role="note">${escapeHtml(capabilityUiText('画幅跟随首帧','Frame aspect follows the first frame'))}</div>`
+        : '';
     dynamicParams.innerHTML = renderExecutionConfigPanel(`
         ${renderCapabilityModelPicker(selection, descriptor)}
         ${capabilityFamilySelectionNote(selection)}
         ${capabilityVariantSelectionNote(selection)}
         ${renderVideoInputModeControl(profile, refs)}
+        ${frameAspectNote}
         ${profileControls.markup}
         ${capabilityStatusNote(profile)}
     `, profile, 'video-execution-config', profileControls.settingsControl);
@@ -8220,7 +8487,7 @@ function renderApiAudioParams(){
     if(!settings.audioProvider){
         if(selection.profile?.provider_id) settings.audioProvider = selection.profile.provider_id;
     }
-    const profile = selection.profile;
+    const profile = selection.savedProfile || selection.profile;
     if(inputCounts.audio > 0) settings.audioSpeaker = '';
     const profileControls = renderCapabilityParameters(profile, 'audio');
     dynamicParams.innerHTML = renderExecutionConfigPanel(`
@@ -8239,7 +8506,7 @@ function renderApiMusicParams(){
     const draft = capabilityPickerDraft(activeSettingsSubject(), descriptor);
     const selection = resolveCapabilityFamilyPickerSelection('music_generation', inputCounts, draft.familyId ?? settings.musicFamilyId, draft.model ?? settings.musicModel, '', inputRoles, parameterIntent, draft.provider ?? settings.musicProvider, '', draft.region || '');
     applyCapabilityPickerSelection(settings, descriptor, selection);
-    const profile = selection.profile;
+    const profile = selection.savedProfile || selection.profile;
     const profileControls = renderCapabilityParameters(profile, 'music');
     dynamicParams.innerHTML = renderExecutionConfigPanel(`
         ${renderCapabilityModelPicker(selection, descriptor)}
@@ -8369,6 +8636,312 @@ function rhConnectedMediaRefs(){
 }
 function connectionTargetFieldKey(connection){
     return String(connection?.targetFieldKey || connection?.target_field_key || '').trim();
+}
+function modelTextInputSpecs(profile, source=null){
+    if(profile?.model_id==='suno-generation'&&source&&capabilityParameterValues(profile,source).custom!==true)return [];
+    return Object.entries(profile?.parameters||{}).filter(([,spec])=>spec.ui_model_text_input===true);
+}
+function modelTextPlaceholder(key){
+    const copy={
+        lyrics:['填写要演唱的歌词','Enter the lyrics to sing'],
+        style:['描述曲风、节奏、情绪或乐器','Describe the genre, tempo, mood or instruments'],
+        style_prompt:['描述曲风、节奏、情绪或乐器','Describe the genre, tempo, mood or instruments'],
+        tags:['填写音乐风格标签','Enter music style tags'],
+        title:['填写歌曲名称','Enter the song title'],
+        negative_tags:['填写想避开的风格或乐器','Enter styles or instruments to avoid']
+    };
+    return copy[key]?capabilityUiText(...copy[key]):'';
+}
+function modelTextInputKey(profile,key){
+    return ['model-text',profile.provider_id,profile.model_id,key].join('::');
+}
+function isModelTextBinding(edge){
+    return connectionTargetFieldKey(edge).startsWith('model-text::');
+}
+function modelTextInputConnection(node,profile,key,ctx=smartLoopContext){
+    const edge=(canvas?.connections||[]).find(item=>item.to===node?.id&&item.kind==='input'
+        &&connectionTargetFieldKey(item)===modelTextInputKey(profile,key));
+    if(!edge)return null;
+    const source=nodes.find(item=>item.id===edge.from);
+    const values=outputImagesForConnection(edge,false,ctx).map(item=>SMART_NODE_CONTRACT.textContentForMediaItem(item)).filter(Boolean);
+    const text=values.join('\n\n')||(!edge.sourceVersionId&&!connectionSourceMediaKey(edge)&&
+        !connectionSourceResultId(edge)&&source?.type==='smart-prompt'?textForNode(source,ctx):'');
+    return {source,text};
+}
+function modelTextProfileForNode(node,source){
+    const descriptor=executionSelectionDescriptor(node);
+    if(!descriptor)return null;
+    const provider=source[descriptor.providerKey];
+    return capabilityProfileFor(provider,source[descriptor.modelKey],descriptor.nodeType,capabilityRegionForProvider(provider,source));
+}
+function withConnectedModelTextInputs(node,source,ctx=smartLoopContext){
+    const profile=modelTextProfileForNode(node,source);
+    const fields=modelTextInputSpecs(profile,source);
+    if(!fields.length)return source;
+    const overrides={};
+    let mentionSources;
+    const values=capabilityParameterValues(profile,source);
+    for(const [key,spec] of fields){
+        const binding=modelTextInputConnection(node,profile,key,ctx);
+        if(!binding){
+            const raw=values[key];
+            if(typeof raw==='string'&&raw.includes('@{')){
+                overrides[key]=raw.replace(modelTextMentionPattern(),(marker,slot,id,encoded)=>{
+                    if(encoded){
+                        const ref=resolveModelReference(node,encoded);
+                        if(!ref)throw new Error(capabilityUiText(`「${capabilityParameterLabel(key,spec,profile)}」的引用不可用，请重新选择素材。`,
+                            `A reference in “${capabilityParameterLabel(key,spec,profile)}” is unavailable. Select it again.`));
+                        if(mediaKindForItem(ref)==='text')return SMART_NODE_CONTRACT.textContentForMediaItem(ref);
+                        const refs=numberedReferenceItems(visibleReferenceImagesFor(node));
+                        const actual=refs.find(item=>inputRefKey(item)===inputRefKey(ref)) || refs.find(item=>item.url===ref.url);
+                        if(!actual)throw new Error(capabilityUiText('引用素材超出输入上限，请减少素材数量。','Too many references. Remove an input.'));
+                        return '@'+actual.alias;
+                    }
+                    mentionSources??=modelMentionSources(node,ctx);
+                    const text=mentionSources.get(marker)?.text;
+                    if(!text)throw new Error(capabilityUiText(`「${capabilityParameterLabel(key,spec,profile)}」引用的文本未连接或为空。`,
+                        `A text reference in “${capabilityParameterLabel(key,spec,profile)}” is disconnected or empty.`));
+                    return text;
+                });
+            }
+            if(capabilityParameterMustStayVisible(spec)&&(!raw||raw===CAPABILITY_PARAMETER_UNSET||!String(raw).trim())){
+                const label=capabilityParameterLabel(key,spec,profile);
+                throw new Error(capabilityUiText(`请填写「${label}」`,`Enter ${label}.`));
+            }
+            continue;
+        }
+        if(!binding.text.trim())throw new Error(capabilityUiText(
+            `「${capabilityParameterLabel(key,spec,profile)}」连接的节点还没有文本。`,
+            `The source for “${capabilityParameterLabel(key,spec,profile)}” has no text yet.`));
+        overrides[key]=binding.text;
+    }
+    if(!Object.keys(overrides).length)return source;
+    const stored=source.capabilityParameters||{};
+    return {...source,capabilityParameters:{...stored,[profile.model_id]:{...stored[profile.model_id],...overrides}}};
+}
+function modelTextMentionPattern(){
+    return /@\{(?:text(?:\[([^\]{}\r\n]+)\])?:([^{}\r\n]+)|ref:([^{}\r\n]+))\}/g;
+}
+function modelReferenceMarker(ref){
+    return `@{ref:${encodeURIComponent(JSON.stringify(ref))}}`;
+}
+function readModelReference(encoded){
+    try{return JSON.parse(decodeURIComponent(encoded));}catch{return null;}
+}
+function selectedModelReference(node,img){
+    const kind=mediaKindForItem(img);
+    if(kind==='text' && mentionSource!=='asset' && !img.manualAdded){
+        const entry=[...modelMentionSources(node).values()].find(ref=>!ref.wholeSource && inputRefKey(ref)===inputRefKey(img)
+            && ref.text===SMART_NODE_CONTRACT.textContentForMediaItem(img));
+        if(entry)return {...img,modelTextMarker:entry.modelTextMarker};
+    }
+    const result=img.resultId || img.result_id;
+    const data=mentionSource==='asset'?{asset:assetNodeImageFromItem(img),alias:img.alias}:
+        img.nodeId && !img.manualAdded?{nodeId:img.nodeId,index:img.imageIndex,kind,...(result?{result}:{})}:{manual:inputRefKey(img),kind};
+    return {...img,modelTextMarker:modelReferenceMarker(data)};
+}
+function resolveModelReference(node,encoded,candidates){
+    const data=readModelReference(encoded);
+    if(!data)return null;
+    const ref=data.asset?{...data.asset,alias:data.alias}:(candidates || inputMentionCandidateImages(node)).find(item=>
+        mediaKindForItem(item)===data.kind && (data.nodeId
+            ? item.nodeId===data.nodeId && (data.result?(item.resultId || item.result_id)===data.result:item.imageIndex===data.index)
+            : item.manualAdded && inputRefKey(item)===data.manual));
+    return ref && !blockedInputRefKeys(node).has(inputRefKey(ref)) && hasMentionReferenceContent(ref)?ref:null;
+}
+function modelFieldMedia(node,existing=[]){
+    const source=node?.runSettings;
+    if(!source)return [];
+    const descriptor=executionSelectionDescriptor(node);
+    const stored=source.capabilityParameters?.[source[descriptor?.modelKey]];
+    if(!stored || !Object.values(stored).some(v=>typeof v==='string' && v.includes('@{ref:')))return [];
+    const profile=modelTextProfileForNode(node,source);
+    const candidates=inputMentionCandidateImages(node), refs=[];
+    const seen=new Set(existing.map(item=>item.url));
+    for(const [key] of modelTextInputSpecs(profile,source)){
+        if(modelTextInputConnection(node,profile,key))continue;
+        for(const match of String(stored[key]??'').matchAll(modelTextMentionPattern())){
+            if(!match[3])continue;
+            const ref=resolveModelReference(node,match[3],candidates);
+            if(ref?.url && mediaKindForItem(ref)!=='text' && !seen.has(ref.url)){
+                seen.add(ref.url);
+                refs.push(ref);
+            }
+        }
+    }
+    return refs;
+}
+function modelTextMarker(id,slot){
+    return `@{text${slot?`[${slot}]`:''}:${id}}`;
+}
+function modelMentionSources(node,ctx=smartLoopContext,display=false){
+    const sources=new Map();
+    const blocked=blockedInputRefKeys(node);
+    const wholeSources=new Map();
+    for(const edge of upstreamConnectionsForKinds(node,['input'])){
+        if(isModelTextBinding(edge))continue;
+        const source=nodes.find(item=>item.id===edge.from);
+        if(!source)continue;
+        const resultId=connectionSourceResultId(edge);
+        let refs=outputImagesForConnection(edge,false,ctx);
+        if(!refs.length && source.type==='smart-prompt' && !edge.sourceVersionId && !connectionSourceMediaKey(edge) && !resultId){
+            refs=[{kind:'text',text:textForNode(source,ctx),nodeId:source.id,inputSourceNodeId:source.id,imageIndex:0}];
+        }
+        for(const ref of refs){
+            const text=SMART_NODE_CONTRACT.textContentForMediaItem(ref);
+            if(!text || blocked.has(inputRefKey(ref)))continue;
+            const refResult=ref.resultId||ref.result_id;
+            if(resultId && refResult!==resultId)continue;
+            const slot=resultId?`r=${encodeURIComponent(resultId)}`:
+                edge.sourceVersionId?`v=${encodeURIComponent(edge.sourceVersionId)}:${ref.imageIndex??0}`:`i=${ref.imageIndex??0}`;
+            const marker=modelTextMarker(source.id,slot);
+            const entry={...ref,kind:'text',text,inputSourceNodeId:source.id,modelTextMarker:marker};
+            sources.set(marker,entry);
+            const texts=wholeSources.get(source.id)||new Set();
+            texts.add(text);
+            wholeSources.set(source.id,texts);
+        }
+    }
+    const candidates=numberedReferenceItems(orderedInputReferencesForNode(node,[...sources.values()]));
+    const labels=display?new Map(inputMentionCandidateImages(node).map(ref=>[inputRefKey(ref),ref.alias])):null;
+    for(const item of candidates){
+        item.alias=labels?.get(inputRefKey(item))||item.alias;
+        sources.set(item.modelTextMarker,item);
+    }
+    // Read existing whole-node mentions with their original meaning.
+    for(const [id,texts] of wholeSources){
+        const first=candidates.find(item=>item.inputSourceNodeId===id);
+        sources.set(modelTextMarker(id),{...first,modelTextMarker:modelTextMarker(id),text:[...texts].join('\n\n'),wholeSource:true});
+    }
+    return sources;
+}
+function modelPromptValue(editor){
+    function read(container){
+        if(container.childNodes.length===1 && container.firstChild.nodeName==='BR')return '';
+        return [...container.childNodes].map((child,index)=>{
+            if(child.nodeType===Node.TEXT_NODE)return child.data;
+            if(child.nodeType!==Node.ELEMENT_NODE)return '';
+            if(child.dataset.modelTextMarker)return child.dataset.modelTextMarker;
+            if(child.tagName==='BR')return '\n';
+            const block=index>0 && ['DIV','P'].includes(child.tagName);
+            return (block?'\n':'')+read(child);
+        }).join('');
+    }
+    return read(editor);
+}
+function restoreModelPrompt(editor,raw,node){
+    const sources=modelMentionSources(node,smartLoopContext,true);
+    const fragment=document.createDocumentFragment();
+    let start=0;
+    for(const match of raw.matchAll(modelTextMentionPattern())){
+        fragment.append(raw.slice(start,match.index));
+        const ref=(match[3]?resolveModelReference(node,match[3]):sources.get(match[0]))||{kind:'text',nodeId:match[2],modelTextMarker:match[0],
+            alias:capabilityUiText('引用不可用','Unavailable reference')};
+        const template=document.createElement('template');
+        template.innerHTML=mentionTokenHtml({...ref,modelTextMarker:match[0]});
+        fragment.append(template.content);
+        start=match.index+match[0].length;
+    }
+    fragment.append(raw.slice(start));
+    editor.replaceChildren(fragment);
+    if(editor.querySelector('[data-lucide]'))window.lucide?.createIcons({root:editor});
+}
+function visibleModelPromptFields(profile,source,node){
+    return modelTextInputSpecs(profile,source).filter(([key,spec])=>
+        !['title','name','negative_tags'].includes(key) || capabilityParameterMustStayVisible(spec)
+        || modelTextInputConnection(node,profile,key));
+}
+function syncModelPromptFields(){
+    const host=document.getElementById('modelPromptFields');
+    const node=activeSettingsSubject();
+    const profile=node&&dynamicParams.querySelector('.execution-config-panel')?modelTextProfileForNode(node,settings):null;
+    const fields=visibleModelPromptFields(profile,settings,node);
+    host.hidden=!fields.length;
+    if(!fields.length){if(mentionEditor&&host.contains(mentionEditor))closeMentionPicker();host.replaceChildren();delete host.dataset.identity;return;}
+    const identity=JSON.stringify([node.id,profile.provider_id,profile.model_id,fields.map(([key])=>key),capabilityUiText('中','en')]);
+    if(host.dataset.identity!==identity){
+        if(mentionEditor&&host.contains(mentionEditor))closeMentionPicker();
+        host.dataset.identity=identity;
+        host.innerHTML=`<div class="model-text-input"><span class="model-text-input-label"></span><div class="prompt-input model-prompt-editor" role="textbox" aria-multiline="true"></div></div>`;
+        const heading=host.querySelector('.model-text-input-label');
+        if(fields.length>1){
+            const select=document.createElement('select');
+            select.setAttribute('aria-label',capabilityUiText('选择文本字段','Choose text field'));
+            for(const [key,spec] of fields){
+                const required=capabilityParameterMustStayVisible(spec)?capabilityUiText('（必填）',' (required)'):'';
+                select.add(new Option(capabilityParameterLabel(key,spec,profile)+required,key));
+            }
+            heading.append(select);
+            select.onchange=()=>{closeMentionPicker();syncModelPromptFields();host.querySelector('.model-prompt-editor').focus();};
+        }
+    }
+    const heading=host.querySelector('.model-text-input-label');
+    const key=heading.querySelector('select')?.value||fields[0][0];
+    const spec=profile.parameters[key];
+    const label=capabilityParameterLabel(key,spec,profile);
+    const required=capabilityParameterMustStayVisible(spec);
+    if(fields.length===1)heading.textContent=label+(required?capabilityUiText('（必填）',' (required)'):'');
+    const input=host.querySelector('.model-prompt-editor');
+    const binding=modelTextInputConnection(node,profile,key);
+    const stored=capabilityParameterValues(profile,settings)[key];
+    const raw=String(binding?binding.text:stored===CAPABILITY_PARAMETER_UNSET?'':stored??'');
+    const editable=String(!binding);
+    const changed=input.dataset.capabilityParam!==key || input.contentEditable!==editable;
+    if(changed || modelPromptValue(input)!==raw){
+        if(binding)input.textContent=raw;
+        else restoreModelPrompt(input,raw,node);
+    } else if(!binding && input.querySelector('.mention-image-token')){
+        const sources=modelMentionSources(node,smartLoopContext,true);
+        input.querySelectorAll('[data-model-text-marker]').forEach(token=>{
+            const marker=token.dataset.modelTextMarker;
+            const encoded=marker.match(/^@\{ref:([^{}]+)\}$/)?.[1];
+            const ref=encoded?resolveModelReference(node,encoded):sources.get(marker);
+            if(ref && ref.url!==(token.dataset.url||'') && ref.url){
+                token.outerHTML=mentionTokenHtml({...ref,modelTextMarker:marker});
+                return;
+            }
+            const name=ref?.alias||capabilityUiText('引用不可用','Unavailable reference');
+            token.dataset.text=ref?.text||'';
+            token.dataset.name=name;
+            if(token.lastElementChild.textContent!==name)token.lastElementChild.textContent=name;
+        });
+    }
+    if(!binding && input.querySelector('.mention-image-token[data-url]:not([data-url=""])')){
+        const numbered=numberedReferenceItems(visibleReferenceImagesFor(node));
+        input.querySelectorAll('.mention-image-token[data-url]:not([data-url=""])').forEach(token=>{
+            const live=numbered.find(item=>item.url===token.dataset.url);
+            if(live && token.dataset.name!==live.alias){
+                token.dataset.name=live.alias;
+                token.lastElementChild.textContent=live.alias;
+            }
+        });
+    }
+    input.dataset.capabilityParam=key;
+    if(input.contentEditable!==editable)input.contentEditable=editable;
+    input.setAttribute('aria-readonly',String(!!binding));
+    input.setAttribute('aria-required',String(required));
+    input.classList.toggle('short-model-text',['title','name','negative_tags'].includes(key));
+    input.title=binding?capabilityUiText(`来自 ${binding.source?.title||''}`,`From ${binding.source?.title||''}`):'';
+    input.setAttribute('aria-label',label);
+    input.dataset.placeholder=binding ? capabilityUiText('等待来源文本','Waiting for source text') :
+        modelTextPlaceholder(key)||capabilityUiText('输入文本，或用 @ 引用素材','Enter text or use @ to reference a connected input');
+    input.oninput=event=>{
+        if(!input.isContentEditable)return;
+        const previous=settings.capabilityParameters?.[profile.model_id]?.[key] || '';
+        const value=modelPromptValue(input);
+        setCapabilityParameter(profile,key,value);
+        if(value.includes('@{ref:') || String(previous).includes('@{ref:')){
+            renderInputThumbsRow(node);
+            syncModelPromptFields();
+        }
+        if(!event.isComposing)maybeOpenMentionPicker(event);
+    };
+    input.onkeyup=maybeOpenMentionPicker;
+    input.onkeydown=handleMentionEditorKey;
+    input.onpaste=event=>{
+        event.preventDefault();
+        if(input.isContentEditable)document.execCommand('insertText',false,event.clipboardData.getData('text/plain'));
+    };
 }
 function runningHubSourceRefs(node, options={}){
     if(!node) return [];
@@ -8501,7 +9074,8 @@ function connectInputNodeWithTargetField(fromId, toId, options={}, event=null){
     const from = nodes.find(node => node.id === fromId);
     const to = nodes.find(node => node.id === toId);
     if(to?.type === SMART_NODE_TYPES.imageCompare) return connectImageCompareInput(fromId, toId, options);
-    if(!from || !to || to.type !== SMART_NODE_TYPES.aiApp) return connectInputNode(fromId, toId, options);
+    if(!from||!to||options.targetFieldKey)return connectInputNode(fromId,toId,options);
+    if(to.type!==SMART_NODE_TYPES.aiApp)return connectInputNode(fromId,toId,options);
     const allowHypitUnmatchedInput=isSettingsCanvasMode;
     const fields = rhActiveFields(smartSettingsForNode(to));
     const sourceRefs = runningHubSourceRefs(from, options);
@@ -8548,7 +9122,7 @@ function connectInputNodeWithTargetField(fromId, toId, options={}, event=null){
             click.preventDefault();
             click.stopPropagation();
             const targetFieldKey = button.dataset.rhTargetField || '';
-            const previous = (canvas?.connections || []).find(connection => connection.to === toId && connectionTargetFieldKey(connection) === targetFieldKey);
+            const previous = targetFieldKey&&(canvas?.connections || []).find(connection => connection.to === toId && connectionTargetFieldKey(connection) === targetFieldKey);
             if(previous && plan.mode === 'replace'){
                 canvas.connections = canvas.connections.filter(connection => connection !== previous);
                 const stillConnected = canvas.connections.some(connection => connection.from === previous.from && connection.to === toId && (connection.kind || 'flow') === 'input');
@@ -8590,6 +9164,12 @@ function rhFieldDisplayLabel(field, fields){
     const sameKind = sortRunningHubFields(fields).filter(item => rhFieldKind(item) === kind);
     const index = Math.max(0, sameKind.findIndex(item => rhParamKey(item.nodeId, item.fieldName) === rhParamKey(field.nodeId, field.fieldName)));
     const original = String(field?.label || field?.fieldName || '').trim();
+    if(window.StudioI18n?.lang?.()!=='en'&&!/[\u3400-\u9fff]/.test(original)){
+        const fieldName=field?.fieldName||'';
+        if(/^(?:prompt|positive_prompt|negative_prompt|title|lyrics|style|aigc_watermark|duration|resolution|quality)$/i.test(fieldName)){
+            return capabilityParameterLabel(fieldName.toLowerCase(),{});
+        }
+    }
     return original && !['text','image','video','audio'].includes(original.toLowerCase()) ? original : rhMediaKindLabel(kind, index);
 }
 function renderRhConfigControl(ref){
@@ -9255,13 +9835,43 @@ function smartPromptPlaceholder(){
     if(settings.apiKind === 'text') return capabilityUiText('输入要发送给模型的指令...','Enter instructions for the model...');
     if(settings.apiKind === 'video') return capabilityUiText('描述你想生成或编辑的视频...','Describe the video you want to generate or edit...');
     if(settings.apiKind === 'audio') return capabilityUiText('输入需要朗读的文本，或描述需要的语音、音色与音效...','Enter text to speak, or describe the speech, voice, or sound effect you need...');
-    if(settings.apiKind === 'music') return capabilityUiText('描述歌曲、纯音乐或配乐，也可以填写歌词方向...','Describe a song, instrumental, or soundtrack, including lyric direction if needed...');
+    if(settings.apiKind === 'music') return capabilityUiText('描述想生成的音乐…','Describe the music you want to create…');
     return tr('smart.promptPlaceholder');
+}
+function modelMainTextField(profile, source){
+    const modelId=String(profile?.model_id||'');
+    const inputPath=String(profile?.request_mapping?.prompt||'');
+    const field=(zh,en,placeholder)=>({label:capabilityUiText(zh,en),placeholder});
+    if(profile?.node_type==='audio_generation'&&profile.operation==='text_to_audio'&&inputPath==='text'){
+        return field('朗读文本','Text to narrate',capabilityUiText('填写要朗读的正文','Enter the text to be read aloud'));
+    }
+    if(profile?.node_type!=='music_generation'||!profile.inputs?.prompt)return null;
+    const customSuno=modelId==='suno-generation'&&capabilityParameterValues(profile,source).custom===true;
+    if(inputPath.split('.').at(-1)==='lyrics'||customSuno||/^suno-custom-v/.test(modelId)){
+        return field('歌词','Lyrics',modelTextPlaceholder('lyrics'));
+    }
+    if(profile.parameters?.lyrics?.ui_model_text_input===true||inputPath==='sound_prompt'){
+        return field('曲风与编配','Style and arrangement',modelTextPlaceholder('style'));
+    }
+    if(modelId==='suno-lyrics'){
+        return field('歌词创作要求','Lyric brief',capabilityUiText('描述歌词的主题、情绪或叙事','Describe the lyric theme, mood or story'));
+    }
+    if(/^mureka-.*-bgm$/.test(modelId)){
+        return field('配乐描述','Instrumental brief',modelTextPlaceholder('style'));
+    }
+    return field('歌曲描述','Song description',capabilityUiText('描述想生成的歌曲','Describe the song you want to create'));
 }
 function updatePromptPlaceholder(){
     if(!promptInput) return;
-    const suggestion = rhDefaultPromptSuggestion();
-    promptInput.dataset.placeholder = suggestion || smartPromptPlaceholder();
+    const subject=activeSettingsSubject();
+    const profile=modelTextProfileForNode(subject,settings);
+    const field=modelMainTextField(profile,settings)||(visibleModelPromptFields(profile,settings,subject).length?
+        {label:capabilityUiText('提示词','Prompt')}:null);
+    const label=document.getElementById('composerPromptLabel');
+    label.hidden=!field;
+    label.textContent=field?.label||'';
+    promptInput.dataset.placeholder=field?.placeholder||rhDefaultPromptSuggestion()||smartPromptPlaceholder();
+    promptInput.setAttribute('aria-label',field?.label||capabilityUiText('提示词','Prompt'));
 }
 function rhFieldIndexes(fields){
     const counters = {text:0, image:0, video:0, audio:0};
@@ -9407,7 +10017,9 @@ function runningHubBindingsFromConnections(node, refs, fields){
 function runningHubBindingsForNode(node, refs, fields, existing={}){
     const mediaFields = (fields || []).filter(field => ['text','image','video','audio'].includes(rhInputFieldKind(field)));
     const explicit = runningHubBindingsFromConnections(node, refs, mediaFields);
-    return SMART_NODE_CONTRACT.reconcileRunningHubInputBindings(mediaFields, refs, {...(existing || {}), ...explicit});
+    const bindings = SMART_NODE_CONTRACT.reconcileRunningHubInputBindings(mediaFields, refs, {...(existing || {}), ...explicit});
+    // An explicit wire may intentionally reuse the same source in several fields.
+    return {...bindings, ...explicit};
 }
 function rhPrepareMediaBindings(media, sourceSettings, fields, node=null){
     const refs = media?.refs || [];
@@ -9668,7 +10280,7 @@ async function rhUploadValueIfNeeded(value, sourceSettings=settings){
     const res = await fetch('/api/runninghub/upload-asset', {
         method:'POST',
         headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({url:sourceUrl, useWallet:(sourceSettings || settings).rhPayment === 'wallet', region:runningHubRegion(sourceSettings || settings)})
+        body:JSON.stringify({url:sourceUrl, useWallet:(sourceSettings || settings).rhPayment === 'wallet', region:runningHubRegion(sourceSettings || settings), apiVersion:parseRunningHubEntryKey(sourceSettings?.rhConfigKey || '')?.kind === 'workflow' ? 'legacy' : 'v2'})
     });
     const data = await res.json();
     if(!res.ok || data.success === false) throw new Error(data.detail || data.error || tr('smart.rhUploadFailed'));
@@ -9710,8 +10322,11 @@ function renderRhAiAppFieldRow(field, fields=rhActiveFields(), refs=rhConnectedM
     const state = rhAiAppFieldInputState(field, fields, refs);
     const icon = inputKind === 'text' ? 'file-text' : inputKind === 'video' ? 'film' : inputKind === 'audio' ? 'audio-lines' : inputKind === 'image' ? 'image' : 'sliders-horizontal';
     const label = rhFieldDisplayLabel(field, mediaFields) || field.label || field.fieldName;
+    const number = canvasNodeDisplayNumber(state.source?.displayNumber);
+    const sourceLabel = capabilityUiText(`来源节点 ${number}`, `Source node ${number}`);
+    const badge = number ? `<span class="rh-ai-app-source-number" title="${escapeAttr(sourceLabel)}" aria-label="${escapeAttr(sourceLabel)}">${number}</span>` : '';
     return `<div class="rh-ai-app-param-row rh-ai-app-media-row is-${state.status}" data-rh-field-row="${escapeAttr(key)}">
-        <div class="rh-ai-app-field-head"><span class="rh-ai-app-param-label rh-ai-app-media-label"><i data-lucide="${icon}"></i><span>${escapeHtml(label)}</span>${field.required === true ? `<em>${escapeHtml(tr('smart.rhInputRequired'))}</em>` : ''}</span><span class="rh-ai-app-field-actions"><small data-rh-field-status>${escapeHtml(state.label)}</small>${!state.connected ? `<button type="button" class="rh-ai-app-clear" data-rh-clear="${escapeAttr(key)}" aria-label="${escapeAttr(capabilityUiText(`清空${label}`,`Clear ${label}`))}" title="${escapeAttr(capabilityUiText('清空','Clear'))}" ${state.status === 'empty' ? 'disabled' : ''}><i data-lucide="x" aria-hidden="true"></i></button>` : ''}</span></div>
+        <div class="rh-ai-app-field-head"><span class="rh-ai-app-param-label rh-ai-app-media-label">${badge}<i data-lucide="${icon}"></i><span>${escapeHtml(label)}</span>${field.required === true ? `<em>${escapeHtml(tr('smart.rhInputRequired'))}</em>` : ''}</span><span class="rh-ai-app-field-actions"><small data-rh-field-status>${escapeHtml(state.label)}</small>${!state.connected ? `<button type="button" class="rh-ai-app-clear" data-rh-clear="${escapeAttr(key)}" aria-label="${escapeAttr(capabilityUiText(`清空${label}`,`Clear ${label}`))}" title="${escapeAttr(capabilityUiText('清空','Clear'))}" ${state.status === 'empty' ? 'disabled' : ''}><i data-lucide="x" aria-hidden="true"></i></button>` : ''}</span></div>
         <div class="rh-ai-app-media-control">
             ${state.connected ? renderRhConnectedInputControl(state.connected, inputKind) : renderRhUnconnectedInputControl(field, inputKind)}
         </div>
@@ -9720,14 +10335,30 @@ function renderRhAiAppFieldRow(field, fields=rhActiveFields(), refs=rhConnectedM
 function rhAiAppFieldInputState(field, fields, refs, sourceSettings=settings, node=activeSettingsSubject()){
     const key = rhParamKey(field.nodeId, field.fieldName);
     const bound = SMART_NODE_CONTRACT.runningHubBoundMedia(fields, refs, sourceSettings.rhInputBindings || {});
-    const connection = (canvas?.connections || []).find(edge => edge.to === node?.id && connectionTargetFieldKey(edge) === key && !['result','story','history'].includes(edge.kind || 'input'));
+    const incoming = (canvas?.connections || []).filter(edge => edge.to === node?.id && ['input','flow'].includes(edge.kind || 'flow'));
+    const connection = rhFieldConnection(incoming, key, bound[key]);
     const source = connection ? nodes.find(item => item.id === connection.from) : null;
-    const connected = bound[key] || (source ? {kind:rhInputFieldKind(field),name:source.title || source.id,pending:true} : null);
+    const inferredKey = bound[key]?.inputTargetFieldKey || bound[key]?.targetFieldKey;
+    let connected = !inferredKey || inferredKey === key || source ? bound[key] : null;
+    if(source && connectionTargetFieldKey(connection)){
+        const binding = SMART_NODE_CONTRACT.runningHubBindingsFromConnections(node.id, [field], refs, [connection])[key];
+        connected = refs.find((ref,index) => SMART_NODE_CONTRACT.mediaReferenceKey(ref,index) === binding)
+            || {kind:rhInputFieldKind(field),name:source.title || source.id,pending:true};
+    }
     const value = sourceSettings.rhParams?.[key]?.value ?? rhDefaultValue(field);
     const status = connected ? 'mapped' : value !== undefined && value !== null && String(value).trim() !== '' ? 'local' : 'empty';
     const label = status === 'mapped' ? capabilityUiText('已连接','Connected')
         : status === 'local' ? capabilityUiText('使用本节点值','Using local value') : capabilityUiText('未输入','Empty');
-    return {status,connected,value,label};
+    return {status,connected,value,label,source};
+}
+function rhFieldConnection(incoming, key, bound){
+    const explicit = incoming.find(edge => connectionTargetFieldKey(edge) === key);
+    if(explicit || !bound) return explicit;
+    const sourceId = bound.inputSourceNodeId || bound.groupNodeId || bound.resultGroupId || bound.nodeId || bound.node_id;
+    const matches = incoming.filter(edge => !connectionTargetFieldKey(edge) && edge.from === sourceId
+        && (!connectionSourceResultId(edge) || connectionSourceResultId(edge) === (bound.resultId || bound.result_id))
+        && (!connectionSourceMediaKey(edge) || connectionSourceMediaKey(edge) === SMART_NODE_CONTRACT.mediaReferenceKey(bound)));
+    return matches.length === 1 ? matches[0] : null;
 }
 function updateRhAiAppInputRowState(key){
     const row = dynamicParams?.querySelector(`[data-rh-field-row="${CSS.escape(key)}"]`);
@@ -9864,9 +10495,52 @@ function smartComfyRandomValue(field){
     }
     return Math.floor(value);
 }
+function switchRunningHubApp(key, selectedRegion){
+    const node = activeComposerNode();
+    if(node?.type !== SMART_NODE_TYPES.aiApp) return;
+    const region = normalizeRunningHubRegion(selectedRegion, runningHubRegion(settings));
+    const sameApp = settings.rhConfigKey === key && runningHubRegion(settings) === region;
+    const app = runningHubAllEntries(['app'], settings, region).find(ref => runningHubEntryKey(ref.kind, ref.id) === key);
+    if(!app) return;
+    const incoming = (canvas.connections || []).filter(edge => edge.to === node.id && ['input','flow'].includes(edge.kind || 'flow'));
+    if(sameApp && incoming.length && !Array.isArray(app.entry.fields)){
+        toast(capabilityUiText('请先在 API 设置中同步此应用的输入字段，再核对连线。','Sync the app fields in API Settings before checking its connections.'));
+        return;
+    }
+    const fields = rhEntryFields(app.entry);
+    const activeFields = rhUsableFields(fields).filter(field => field.enabled !== false);
+    const newByKey = new Map(activeFields.filter(rhInputFieldKind).map(field => [rhParamKey(field.nodeId, field.fieldName), field]));
+    const discard = new Set(incoming);
+    if(sameApp){
+        // 修复旧版保存的悬空线。重选当前应用不能重置本地参数或解除无字段键的旧连接。
+        for(const edge of incoming){
+            const key = connectionTargetFieldKey(edge);
+            if(!key || newByKey.has(key)) discard.delete(edge);
+        }
+        if(!discard.size && settings.rhAppId === app.id) return;
+        pushUndo();
+    } else {
+        pushUndo();
+        Object.assign(settings, {rhParams:{}, rhRandomActive:{}, rhInputBindings:{},
+            rhSchemaSnapshot:SMART_NODE_CONTRACT.runningHubSchemaSnapshot(activeFields)});
+    }
+    canvas.connections = canvas.connections.filter(edge => !discard.has(edge));
+    node.inputNodeIds = [...new Set(incoming.filter(edge => !discard.has(edge)).map(edge => edge.from))];
+    if(discard.size){
+        clearDetachedRunInputRefs(node);
+        pruneDisconnectedMentionTokens(node);
+    }
+    Object.assign(settings, {rhConfigKey:key, rhRegion:region, rhAppId:app.id, rhMode:'app', rhFields:fields});
+    delete settings.rhWorkflowId;
+    if(sameApp) settings.rhInputBindings = runningHubBindingsForNode(node, rhConnectedMediaRefs(), activeFields, settings.rhInputBindings);
+    persistActiveSmartSettings();
+    render();
+    renderDynamicParams({preserveState:false});
+    scheduleSave();
+}
 function setDynamicSetting(key, value){
     const numericKeys = new Set(['count','width','height','videoDuration','audioSampleRate','audioSpeechRate','audioLoudnessRate','audioPitchRate','enhanceStrength','enhanceUpscaleRes','editUpscaleRes','customRatioWidth','customRatioHeight','customWidth','customHeight','msCustomRatioWidth','msCustomRatioHeight','msCustomWidth','msCustomHeight']);
-    const layoutKeys = new Set(['provider_id','model','imageFamilyId','capabilityAspectRatio','resolution','ratio','msgenModel','msCustomModel','msResolution','msRatio','videoProvider','videoModel','videoFamilyId','videoAspect','videoResolution','audioProvider','audioModel','audioFamilyId','audioFormat','audioSampleRate','musicProvider','musicModel','musicFamilyId','comfyMode','comfyWorkflow','quality','count','enhanceUpscaleRes','editUpscaleRes','jimengUpscaleRes','rhConfigKey','rhPayment','rhInstanceType']);
+    const layoutKeys = new Set(['provider_id','model','imageFamilyId','capabilityAspectRatio','resolution','ratio','msgenModel','msCustomModel','msResolution','msRatio','videoProvider','videoModel','videoFamilyId','videoAspect','videoResolution','audioProvider','audioModel','audioFamilyId','audioFormat','audioSampleRate','musicProvider','musicModel','musicFamilyId','comfyMode','comfyWorkflow','quality','count','enhanceUpscaleRes','editUpscaleRes','jimengUpscaleRes','rhPayment','rhInstanceType']);
     settings[key] = numericKeys.has(key) && value !== '' ? Number(value) : value;
     if(key === 'provider_id'){ settings.model = ''; settings.imageFamilyId = ''; }
     if(key === 'videoProvider'){ settings.videoModel = ''; settings.videoFamilyId = ''; }
@@ -9914,12 +10588,6 @@ function setDynamicSetting(key, value){
         comfyWorkflowDetailErrors.delete(String(settings.comfyWorkflow||''));
         ensureComfyWorkflowForCurrentSelection(settings.comfyWorkflow);
     }
-    if(key === 'rhConfigKey'){
-        settings.rhParams = {};
-        settings.rhRandomActive = {};
-        settings.rhInputBindings = {};
-        settings.rhSchemaSnapshot = [];
-    }
     persistActiveSmartSettings();
     rememberRecentSmartSettings(settings, activeSettingsSubject());
     if(layoutKeys.has(key)) renderDynamicParams();
@@ -9955,8 +10623,8 @@ function positionPinnedSmartPopover(control){
     const layoutWidth=Number(control.offsetWidth)||controlRect.width||1;
     const layoutHeight=Number(control.offsetHeight)||controlRect.height||1;
     const screenUi=Boolean(control.closest('.composer.screen-ui'));
-    const scaleX=screenUi?1:safeScale(viewport?.scale)*safeScale(controlRect.width/layoutWidth);
-    const scaleY=screenUi?1:safeScale(viewport?.scale)*safeScale(controlRect.height/layoutHeight);
+    const scaleX=(screenUi?1:safeScale(viewport?.scale))*safeScale(controlRect.width/layoutWidth);
+    const scaleY=(screenUi?1:safeScale(viewport?.scale))*safeScale(controlRect.height/layoutHeight);
     const popoverRect = popover.getBoundingClientRect();
     const availableAbove = Math.max(0, controlRect.top - viewportTop - margin - gap);
     const availableBelow = Math.max(0, viewportBottom - controlRect.bottom - margin - gap);
@@ -10712,6 +11380,15 @@ function bindDynamicParams(){
             const familyId = button.dataset.executionFamilyOption || '';
             if(descriptor){
                 const state = executionSelectionInputState(node, descriptor);
+                const parameterIntent = descriptor.kind === 'video'
+                    ? capabilityVideoPickerParameterIntent(
+                        settings[descriptor.providerKey],
+                        settings[descriptor.modelKey],
+                        settings,
+                        visibleReferenceImagesFor(node),
+                        Boolean(manualSmartVideoLink(settings))
+                    )
+                    : {};
                 const selection = resolveCapabilityFamilyPickerSelection(
                     descriptor.nodeType,
                     state.inputCounts,
@@ -10719,7 +11396,7 @@ function bindDynamicParams(){
                     '',
                     '',
                     state.inputRoles,
-                    {},
+                    parameterIntent,
                     settings[descriptor.providerKey] || ''
                 );
                 settings[descriptor.familyKey] = familyId;
@@ -10822,8 +11499,9 @@ function bindDynamicParams(){
             event.stopPropagation();
             const inCapabilitySettings = Boolean(btn.closest('.capability-settings-popover'));
             if(!inCapabilitySettings) closeAllSmartPopovers();
-            if(btn.dataset.smartParam === 'rhConfigKey' && btn.dataset.rhRegion){
-                settings.rhRegion = normalizeRunningHubRegion(btn.dataset.rhRegion, runningHubRegion(settings));
+            if(btn.dataset.smartParam === 'rhConfigKey'){
+                switchRunningHubApp(btn.dataset.smartValue, btn.dataset.rhRegion);
+                return;
             }
             setDynamicSetting(btn.dataset.smartParam, btn.dataset.smartValue);
             if(btn.dataset.smartParam === 'videoDuration') renderDynamicParams();
@@ -10889,6 +11567,7 @@ function bindDynamicParams(){
     const currentCapabilityProfile = control => {
         const engine=control?.closest('[data-external-engine]')?.dataset.externalEngine;
         if(engine) return externalParameterProfile(engine);
+        if(control?.closest('.model-text-inputs')) return modelTextProfileForNode(activeSettingsSubject(),settings);
         if(settings.apiKind === 'text'){
             const request = textGenerationRequestForNode();
             return resolveCapabilityFamilySelection(settings.textProvider, 'text_generation', textGenerationCandidateInputCounts(request), settings.textFamilyId, settings.textModel, '', request.inputRoles).profile;
@@ -11138,6 +11817,7 @@ async function refreshConfigSnapshot(){
     const beforeManagement=JSON.stringify(canvasModelManagementCatalog||{});
     const beforeSettings=JSON.stringify(settings||{});
     const beforeErrors=JSON.stringify({config:window.__smartConfigLoadError||'',catalog:modelCapabilityLoadError||'',management:canvasModelManagementCatalogError||''});
+    const managementRequest=isCanvasSettingsMode ? loadCanvasModelManagementCatalog() : null;
     const [configResult,catalogResult]=await Promise.allSettled([
         fetch('/api/config',{cache:'no-store'}).then(async response=>{
             if(!response.ok)throw new Error(await smartResponseErrorMessage(response,'设置读取失败'));
@@ -11175,7 +11855,7 @@ async function refreshConfigSnapshot(){
             ?String(catalogResult.reason?.message||catalogResult.reason||capabilityUiText('能力档案加载失败','Capability catalog could not be loaded'))
             :capabilityUiText('服务没有返回有效的能力档案。','The service did not return a valid capability catalog.');
     }
-    const managementResult=isCanvasSettingsMode?await loadCanvasModelManagementCatalog():{changed:false,ok:true};
+    const managementResult=managementRequest ? await managementRequest : {changed:false,ok:true};
     const configChanged=beforeProviders!==JSON.stringify(apiProviders||[]);
     const catalogChanged=beforeCatalog!==JSON.stringify(modelCapabilityCatalog||{});
     const managementCatalogChanged=beforeManagement!==JSON.stringify(canvasModelManagementCatalog||{});
@@ -11226,7 +11906,7 @@ async function loadConfigAuxiliary(generation,{invalidateWorkflows=false}={}){
     const previousState=comfyWorkflowLoadState;
     if(invalidateWorkflows||previousState==='idle')comfyWorkflowLoadState='loading';
     if(invalidateWorkflows)invalidateComfyWorkflowDetails();
-    const [pricingResult,workflowsResult]=await Promise.allSettled([
+    const [pricingResult,workflowsResult,laohuPrices]=await Promise.allSettled([
         fetch('/api/model-pricing',{cache:'no-store'}).then(async response=>{
             if(!response.ok)throw new Error(`HTTP ${response.status}`);
             return response.json();
@@ -11234,12 +11914,17 @@ async function loadConfigAuxiliary(generation,{invalidateWorkflows=false}={}){
         fetch('/api/workflows',{cache:'no-store'}).then(async response=>{
             if(!response.ok)throw new Error(await smartResponseErrorMessage(response,'工作流目录读取失败'));
             return response.json();
+        }),
+        fetch('/api/laohu/model-prices',{cache:'no-store'}).then(async response=>{
+            if(!response.ok)throw new Error(`HTTP ${response.status}`);
+            return response.json();
         })
     ]);
     if(generation!==configRefreshGeneration)return;
     let priceChanged=false;
     if(pricingResult.status==='fulfilled'&&pricingResult.value&&typeof pricingResult.value==='object'){
-        const nextPricing=pricingResult.value;
+        const nextPricing={...pricingResult.value,
+            laohu_models:laohuPrices.status==='fulfilled'?laohuPrices.value?.models||{}:{}};
         priceChanged=JSON.stringify(modelPricingCatalog)!==JSON.stringify(nextPricing);
         modelPricingCatalog=nextPricing;
     }
@@ -12210,10 +12895,10 @@ async function loadAssetLibrary(){
                     if(!response.ok)throw new Error(`HTTP ${response.status}`);
                     return response.json();
                 }),
-                fetch('/api/results?kind=all',{cache:'no-store'}).then(async response=>{
+                assetLibraryOpen && assetTab === 'result' ? fetch('/api/results?kind=all',{cache:'no-store'}).then(async response=>{
                     if(!response.ok)throw new Error(`HTTP ${response.status}`);
                     return response.json();
-                })
+                }) : null
             ]);
             if(generation!==assetLibraryLoadGeneration)continue;
             const [libraryResult,localResult,resultResult]=settled;
@@ -12365,7 +13050,7 @@ function canvasSyncReportError(message){
         `Canvas save failed; local changes were kept: ${String(message || 'Network error').slice(0, 180)}`
     ), {tone:'error', duration:5200});
 }
-function canvasSyncApplySnapshot(snapshot){
+function canvasSyncApplySnapshot(snapshot, options={}){
     if(!snapshot || !canvas) return false;
     const localViewport = {...viewport};
     const normalized = canvasSyncIncomingSnapshot(snapshot);
@@ -12389,10 +13074,10 @@ function canvasSyncApplySnapshot(snapshot){
     hydrateTextResultMediaContent(nodes).then(changed => {
         if(!changed) return;
         render();
-        scheduleSave();
+        if(!options.suppressSave) scheduleSave();
     });
     if(typeof scheduleConnectionLayerRefresh === 'function') scheduleConnectionLayerRefresh();
-    if(cleanedState || recoveredLoopOutputs) scheduleSave();
+    if(!options.suppressSave && (cleanedState || recoveredLoopOutputs)) scheduleSave();
     resumeSmartPendingTasks();
     resumeJimengPendingNodes();
     return true;
@@ -12614,6 +13299,184 @@ function completeSmartNodeWithImages(node, images){
 // The button and progress display consume the same persisted task records.
 const selectedNodeRunOperations = new Map();
 const selectedNodeStopOperations = new Set();
+let runCostState = {status:'idle'};
+let cascadeCostState = {status:'idle'};
+const runCostController = CanvasCost.create({
+    request:(payload,options)=>canvasModelClient.post('/api/canvas-cost-estimate',payload,options),
+    onChange:state=>{runCostState=state;syncRunCostLabels();}
+});
+const cascadeCostController = CanvasCost.create({
+    request:async(payload,options)=>{
+        // 依赖尚未生成的输入不猜内容；仅汇总能确认的独立执行。
+        const quotes=await Promise.all(payload.requests.map(item=>item.unavailable
+            ? Promise.resolve({estimate_available:false,reason_code:'dependent_inputs'})
+            : canvasModelClient.post('/api/canvas-cost-estimate',item,options)));
+        const total=CanvasCost.aggregate(quotes,payload.rounds);
+        if(payload.rounds>1)total.approximate=true;
+        return total;
+    },
+    onChange:state=>{cascadeCostState=state;syncRunCostLabels();}
+});
+function canvasCostMediaInputs(prompt,refs){
+    const images=imageRefsOnly(refs);
+    const urlsForRole=role=>images.filter(item=>item.role===role).map(item=>item.url);
+    return {prompt,reference:images.filter(item=>!['first_frame','last_frame','mask'].includes(item.role)).map(item=>item.url),
+        first_frame:urlsForRole('first_frame'),last_frame:urlsForRole('last_frame'),mask:urlsForRole('mask'),
+        source_video:videoRefsOnly(refs).map(item=>item.url),reference_audio:audioRefsOnly(refs).map(item=>item.url)};
+}
+function canvasCostRequestForNode(node,ctx=null){
+    const descriptor=executionSelectionDescriptor(node);
+    if(!descriptor)return null;
+    const source=withConnectedModelTextInputs(node,
+        smartLoopRoundSettings(cloneSmartSettings(activeComposerNode()?.id===node.id?settings:smartSettingsForNode(node)),ctx),ctx);
+    const providerId=source[descriptor.providerKey]||'';
+    const modelId=source[descriptor.modelKey]||'';
+    if(!providerId||!modelId)return null;
+    const region=capabilityRegionForProvider(providerId,source);
+    const selectedOption=node.modelSelection || {};
+    const managerOption=isCanvasSettingsMode&&selectedOption.connection_id===providerId
+        ? {canvas_id:canvasId,node_id:node.id,option_id:selectedOption.option_id,operation:selectedOption.operation}
+        : {};
+    if(descriptor.kind==='text'){
+        const request=textGenerationRequestForNode(node);
+        if(!request.message.trim()&&!request.images.length&&!request.videos.length&&!request.audios.length)return null;
+        const profile=capabilityProfileFor(providerId,modelId,descriptor.nodeType,region);
+        const systemPrompt=source.textSystemEnabled?(source.textSystemPrompt||'You are a helpful prompt assistant.'):'';
+        return {provider_id:providerId,model_id:modelId,node_type:descriptor.nodeType,
+            operation:profile?.operation||'',region,count:1,
+            parameters:capabilityParameterSubmissionValues(profile,source),
+            inputs:{prompt:request.message,system_prompt:systemPrompt,reference:request.images,
+                source_video:request.videos,reference_audio:request.audios},input_roles:request.inputRoles,...managerOption};
+    }
+    let parts;
+    if(activeComposerNode()?.id===node.id)parts=collectPromptParts();
+    else{
+        const detached=document.createElement('div');
+        if(node.promptDraftHtml)detached.innerHTML=node.promptDraftHtml;
+        else detached.textContent=node.promptDraftText||node.runPrompt||'';
+        parts=collectPromptParts(detached);
+    }
+    const draft=buildPromptRequest(node,null,false,ctx,{parts,sourceSettings:source});
+    const prompt=String(draft.prompt||'').trim();
+    const draftRefs=draft.refs||[];
+    const videoRefs=descriptor.kind==='video'
+        ? [...draftRefs,...manualSmartMediaLinks(source).filter(link=>!draftRefs.some(ref=>ref.url===link.url))]
+        : draftRefs;
+    const refs=applyUploadedUrlsToSmartRefs(videoRefs,source).map(item=>({...item}));
+    const current=capabilityProfileFor(providerId,modelId,descriptor.nodeType,region);
+    if(descriptor.kind==='video'&&videoShouldUseFrameRoles(refs,source,current)){
+        const frameRefs=imageRefsOnly(refs);
+        if(frameRefs.length>=2){frameRefs[0].role='first_frame';frameRefs[1].role='last_frame';}
+    }
+    const inputCounts={text:prompt?1:0,image:imageRefsOnly(refs).length,video:videoRefsOnly(refs).length,audio:audioRefsOnly(refs).length};
+    const inputRoles=descriptor.kind==='video'?videoCapabilityInputRoles(refs,source,Boolean(prompt),current):capabilityInputRoles(refs,Boolean(prompt));
+    const executionMode=descriptor.kind==='video'?videoExecutionModeFor(current,refs,source,Boolean(manualSmartVideoLink(source))):'';
+    if(!current)return null;
+    const parameters=descriptor.kind==='video'?capabilityVideoParameterValues(current,source,executionMode)
+        :descriptor.kind==='audio'?capabilityAudioParameterValues(current,source,audioRefsOnly(refs)[0]?.url||'')
+        :capabilityImageParameterValues(current,source);
+    const inputs=canvasCostMediaInputs(prompt,refs);
+    const previewOnly=!prompt&&(descriptor.kind==='image'||descriptor.kind==='video'&&!refs.length&&!parameters.draft_task_id);
+    if(!previewOnly&&!prompt&&!refs.length&&!Object.keys(parameters).length)return null;
+    return {provider_id:providerId,model_id:modelId,node_type:descriptor.nodeType,
+        operation:current.operation||'',parameters,inputs,input_counts:inputCounts,input_roles:inputRoles,region,preview_only:previewOnly,
+        count:descriptor.kind==='image'&&!isSettingsCanvasMode?Math.max(1,Math.min(8,Number(source.count||1))):1,...managerOption};
+}
+function scheduleRunCostEstimate(){
+    // 同步清掉旧价格；仅网络请求做防抖，不能在参数已变后仍显示旧金额。
+    const node=selectedNode();
+    if(!node||!composer?.classList.contains('open')||!isSmartRunnableNode(node)){
+        runCostController.clear();cascadeCostController.clear();return;
+    }
+    try{
+        const payload=canvasCostRequestForNode(node);
+        if(payload)runCostController.update(node.id,payload);
+        else runCostController.clear();
+        if(canRunSmartCascade(node)){
+            const graph=smartCascadeGraphForTail(node);
+            const loop=resolveSmartCascadeLoop(node.id);
+            const ctx=loop?{nodeId:loop.node.id,index:Math.max(1,Number(loop.node.loopStart)||1),total:loop.count}:null;
+            let requests=[ctx?canvasCostRequestForNode(node,ctx):payload];
+            if(graph.edges.length){
+                // runSmartCascade 每个来源只为第一个非循环接收方生成，其余分支复用结果。
+                // 后续来源会消费本轮新结果，因此不能拿旧结果对它报一个确定总价。
+                requests=[...graph.children.entries()].filter(([,targets])=>targets[0]&&targets[0].type!=='smart-loop')
+                    .map(([sourceId])=>sourceId===graph.root?.id
+                        ? canvasCostRequestForNode(nodes.find(item=>item.id===sourceId),ctx)
+                        : {unavailable:true});
+                if(!requests.length)requests=[{unavailable:true}];
+            }
+            const loopInputsVary=Boolean(loop?.node?.imageInput||loop?.node?.showPrompt);
+            requests=requests.map(item=>!item||item.preview_only||loopInputsVary?{unavailable:true}:item);
+            cascadeCostController.update(node.id,{requests,rounds:loop?.count||1});
+        }else cascadeCostController.clear();
+        syncRunCostLabels();
+    }catch(error){
+        runCostController.clear();cascadeCostController.clear();
+        syncRunCostLabels();
+    }
+}
+function syncRunCostLabels(){
+    const language=window.StudioI18n?.lang?.()||'zh';
+    const setLabel=(button,state,key)=>{
+        if(!button)return;
+        const span=button.querySelector('span');
+        if(!span)return;
+        const suffix=CanvasCost.buttonLabel(state,language);
+        span.removeAttribute('data-i18n');
+        span.textContent=tr(key)+(suffix?` · ${suffix}`:'');
+        button.classList.toggle('has-cost',Boolean(suffix));
+    };
+    if(runBtn?.dataset.runState==='smart.run')setLabel(runBtn,runCostState,'smart.run');
+    else runBtn?.classList.remove('has-cost');
+    if(cascadeRunBtn&&!cascadeRunBtn.classList.contains('is-stop'))setLabel(cascadeRunBtn,cascadeCostState,'smart.loopRunAll');
+    const q=runCostState.quote;
+    const en=language==='en';
+    const reasons={local_reference:en?'Reference media must be ready before this request can be quoted. No files are uploaded for estimation.':'参考素材准备完成后才能取得本次报价，查询不会自动上传素材。',
+        authentication:en?'Check the selected account or API key.':'当前账号或 Key 无法查询报价，请检查 API 设置。',
+        network:en?'Cost lookup failed. Refresh to try again.':'费用查询暂时失败，可点击“重查费用”。',
+        upstream_error:en?'The provider could not quote this request. Try refreshing.':'平台暂未提供本次报价，可点击“重查费用”。',
+        rate_limited:en?'Too many quote requests. Refresh in a moment.':'费用查询较频繁，请稍后重查。',
+        invalid_quote:en?'The provider returned an invalid quote. Try refreshing.':'平台未返回有效金额，可点击“重查费用”。',
+        usage:en?'Billed by actual usage or account quota.':'按实际用量或账号额度结算，可在价格对比查看单价。',
+        invalid_input:en?'Complete the required inputs and parameters to estimate.':'补全模型需要的输入和参数后查询费用。',
+        missing_input:en?'Add content to estimate this run.':'补充创作内容后查询本次费用。'};
+    let detail=runCostState.status==='expired'?(en?'The estimate expired. Refresh to get the current price.':'报价已过期，可点击“重查费用”获取当前价格。')
+        :runCostState.status==='pending'?(en?'Fetching the estimate for the current request…':'正在查询当前输入与参数的费用…')
+        :runCostState.status==='error'?(en?'Cost lookup failed. Refresh to try again.':'费用查询失败，可点击“重查费用”。')
+        :q?.estimate_available?(q.basis==='catalog'?(en?'Published price reference; see Compare prices for source and date.':'公开价目参考；来源与日期见价格对比。')
+            :(en?'Estimate for this run. Final billing may differ.':'本次运行预估，最终以实际结算为准。'))
+        :reasons[q?.reason_code]||(en?'This request is settled after completion.':'本次费用在完成后结算。');
+    if(runCostState.status==='ready'&&q&&!reasons[q.reason_code]){
+        detail=CanvasCost.detail(runCostState,language)||detail;
+    }
+    if(runCostState.status==='idle'||['missing_input','invalid_input'].includes(q?.reason_code))detail='';
+    if(isSettingsCanvasMode && !q?.estimate_available && runCostState.status!=='pending'){
+        const subject=selectedNode();
+        const descriptor=executionSelectionDescriptor(subject);
+        const source=subject?.runSettings || settings;
+        const rate=descriptor&&source[descriptor.providerKey]==='ai-money'
+            ? CanvasCost.publicRate(modelPricingCatalog.laohu_models?.[source[descriptor.modelKey]],language)
+            : '';
+        if(rate)detail=[detail,rate].filter(Boolean).join(' ');
+    }
+    dynamicParams?.querySelectorAll('[data-canvas-cost-detail]').forEach(el=>{
+        el.textContent=detail;
+        el.hidden=!detail;
+    });
+    dynamicParams?.querySelectorAll('[data-canvas-cost-icon]').forEach(el=>{el.hidden=!detail;});
+    dynamicParams?.querySelectorAll('[data-canvas-cost-refresh]').forEach(el=>{
+        el.hidden=runCostState.status==='idle'||['missing_input','invalid_input'].includes(q?.reason_code);
+    });
+    if(runBtn)runBtn.title=detail;
+    queueMicrotask(()=>{
+        const actions=runBtn?.closest('.composer-actions');
+        if(!actions)return;
+        const width=actions.offsetWidth;
+        composer.style.setProperty('--execution-action-width',`${width+14}px`);
+        composer.classList.toggle('cost-actions-wide',width>Math.max(180,composer.offsetWidth-220));
+    });
+}
 function activeRunsForExecutionNode(node){
     if(!node?.id) return [];
     const terminal = new Set(['succeeded','partially_succeeded','failed','cancelled']);
@@ -12623,6 +13486,10 @@ function activeRunsForExecutionNode(node){
         return belongs && !terminal.has(String(task.runStatus || task.status || '').toLowerCase())
             && Boolean(task.isRunPlaceholder || task.creationTask || smartNodeInFlight(task));
     }).map(task => [task.id, task])).values()];
+}
+function activePickerInputIssue(node){
+    return node?.id && dynamicParams?.dataset?.smartNodeId===node.id
+        ? dynamicParams.querySelector('[data-picker-input-issue]')?.textContent : '';
 }
 function syncRunButtonState(node=selectedNode()){
     if(!runBtn) return;
@@ -12638,7 +13505,8 @@ function syncRunButtonState(node=selectedNode()){
     }
     runBtn.disabled = stopping || submitting || (!tasks.length && (
         !isSmartRunnableNode(node) || smartNodeInFlight(node) || smartCascadeIsLoopRunning(node?.id)
-        || !settingsNodeModelOptionsReady(node)));
+        || !settingsNodeModelOptionsReady(node) || Boolean(activePickerInputIssue(node))));
+    syncRunCostLabels();
 }
 async function stopSelectedNodeRuns(node){
     if(selectedNodeStopOperations.has(node.id)) return;
@@ -12663,42 +13531,173 @@ function smartGenerationVersionKey(version){
     const urls = (version.images || []).map(item => String(item?.url || '').trim()).filter(Boolean);
     return urls.length ? `media:${urls.join('|')}` : '';
 }
-async function reviewCanvasSyncConflicts(state){
-    if(!state?.conflicts?.length || canvasSyncConflictDialogPromise) return;
-    canvasSyncConflictDialogPromise = (async()=>{
-        const details = state.conflicts.slice(0, 8).map(item => `• ${item.path}`).join('\n');
-        const more = state.conflicts.length > 8 ? `\n… ${state.conflicts.length - 8} ${canvasSyncText('处冲突未展开','more conflicts')}` : '';
-        if(window.StudioDialog?.alert){
-            await window.StudioDialog.alert(
-                canvasSyncText(`同一画布有并行修改，已保留本地草稿。冲突字段：\n${details}${more}`,
-                    `This canvas has concurrent edits. The local draft was kept. Conflicting fields:\n${details}${more}`),
-                {title:canvasSyncText('需要审阅画布冲突','Review canvas conflicts'), type:'warning'}
-            );
+function canvasSyncConflictFieldLabel(conflict, state=canvasSyncConflictState){
+    const parts=Array.isArray(conflict?.pathParts)?conflict.pathParts:[];
+    const nodePart=parts.find(part=>part?.kind==='entity'&&part.entityKind==='node');
+    const fieldPart=parts.slice(nodePart?parts.findIndex(part=>part===nodePart)+1:0)
+        .filter(part=>part?.kind==='property').at(-1);
+    const fieldKey=String(fieldPart?.key||'');
+    const labels={
+        promptDraftText:['提示词','Prompt'], title:['标题','Title'], images:['素材和结果','Media and results'],
+        settings:['节点设置','Node settings'], modelSelection:['模型选择','Model selection'],
+        runSettings:['运行参数','Run parameters'], x:['横向位置','Horizontal position'], y:['纵向位置','Vertical position']
+    };
+    const isEnglish=window.StudioI18n?.lang?.()==='en';
+    if(nodePart){
+        const nodeId=String(nodePart.id);
+        const node=[...(state?.local?.nodes||[]),...(state?.remote?.nodes||[])]
+            .find(item=>String(item?.id||'')===nodeId);
+        const number=canvasNodeDisplayNumber(node?.displayNumber);
+        const nodeLabel=number?canvasSyncText(`节点 #${number}`,`Node #${number}`):canvasSyncText('画布节点','Canvas node');
+        const fieldLabel=labels[fieldKey] ? labels[fieldKey][isEnglish?1:0] : (fieldKey || canvasSyncText('整节点内容','whole node'));
+        return `${nodeLabel} · ${fieldLabel}`;
+    }
+    const first=parts.find(part=>part?.kind==='property')?.key||'';
+    if(first==='settings') return canvasSyncText(`画布设置 · ${fieldKey||'字段'}`,`Canvas settings · ${fieldKey||'field'}`);
+    if(first==='connections') return canvasSyncText('节点连线','Node connections');
+    return conflict?.path || canvasSyncText('画布内容','Canvas content');
+}
+function canvasSyncConflictValueSummary(value, fieldKey=''){
+    if(typeof value==='symbol') return canvasSyncText('不存在','deleted');
+    if(value===null) return 'null';
+    if(typeof value==='boolean') return value?canvasSyncText('开启','On'):canvasSyncText('关闭','Off');
+    if(typeof value==='number') return String(value);
+    if(typeof value==='string'){
+        if(/key|token|secret|password|credential|workflow|authorization/i.test(String(fieldKey))) return canvasSyncText('已设置（不显示内容）','Set (value hidden)');
+        const text=value.replace(/\s+/g,' ').trim();
+        if(!text) return canvasSyncText('空','Empty');
+        const excerpt=Array.from(text).slice(0,48).join('');
+        return `“${excerpt}${Array.from(text).length>48?'…':''}”${Array.from(text).length>48?canvasSyncText('（摘录）',' (excerpt)'):''}`;
+    }
+    if(Array.isArray(value)) return canvasSyncText(`包含 ${value.length} 项`,`Contains ${value.length} items`);
+    if(value&&typeof value==='object') return canvasSyncText('复杂配置对象（整体保留）','Complex settings object (kept as a whole)');
+    return String(value);
+}
+function canvasSyncConflictDescription(conflict,state=canvasSyncConflictState){
+    const parts=Array.isArray(conflict?.pathParts)?conflict.pathParts:[];
+    const nodePart=parts.find(part=>part?.kind==='entity'&&part.entityKind==='node');
+    if(nodePart&&parts.length===2){
+        const node=[...(state?.local?.nodes||[]),...(state?.remote?.nodes||[])]
+            .find(item=>String(item?.id||'')===String(nodePart.id));
+        const number=canvasNodeDisplayNumber(node?.displayNumber);
+        const nodeLabel=number?canvasSyncText(`节点 #${number}`,`Node #${number}`):canvasSyncText('该节点','This node');
+        const describeNode=value=>typeof value==='symbol'
+            ?canvasSyncText('已删除','deleted')
+            :canvasSyncText(`仍存在（标题：${String(value?.title||'未命名').slice(0,32)}）`,`still exists (title: ${String(value?.title||'untitled').slice(0,32)})`);
+        return `${canvasSyncConflictFieldLabel(conflict,state)}：${canvasSyncText('本页','This page')} ${describeNode(conflict.local)}；${canvasSyncText('已保存','Saved')} ${describeNode(conflict.remote)}`;
+    }
+    const fieldPart=parts.slice(nodePart?parts.findIndex(part=>part===nodePart)+1:0)
+        .filter(part=>part?.kind==='property').at(-1);
+    const fieldKey=String(fieldPart?.key||'');
+    const local=canvasSyncConflictValueSummary(conflict.local,fieldKey);
+    const remote=canvasSyncConflictValueSummary(conflict.remote,fieldKey);
+    return `${canvasSyncConflictFieldLabel(conflict,state)}：${canvasSyncText(`本页 ${local}；已保存 ${remote}`,`This page ${local}; saved ${remote}`)}`;
+}
+function canvasSyncUpdateConflictBanner(){
+    const banner=document.getElementById('canvasSyncConflictBanner');
+    if(!banner) return;
+    const state=canvasSyncConflictState;
+    const active=Boolean(state?.conflicts?.length);
+    banner.hidden=!active;
+    if(!active) return;
+    const summary=banner.querySelector('[data-conflict-summary]');
+    const fields=banner.querySelector('[data-conflict-fields]');
+    const button=banner.querySelector('[data-conflict-review]');
+    if(summary) summary.textContent=state.reviewStale
+        ?canvasSyncText('复核期间冲突值又有变化，旧选择未提交。双方内容已保留，请再次查看后决定。','A conflict changed during review, so the old choice was not submitted. Both sides are preserved; review again before deciding.')
+        :canvasSyncText(
+            `有 ${state.conflicts.length} 处内容同时被修改。自动保存已暂停；本页修改仍保留，其他不冲突更新已合并。`,
+            `${state.conflicts.length} items changed in both places. Auto-save is paused; this page's edits are preserved, and other non-conflicting updates have been merged.`
+        );
+    if(fields) fields.textContent=state.conflicts.slice(0,4).map(item=>canvasSyncConflictFieldLabel(item,state)).join('、')
+        +(state.conflicts.length>4?canvasSyncText(` 等 ${state.conflicts.length} 处`,` and ${state.conflicts.length-4} more`):'');
+    if(button){
+        button.disabled=Boolean(canvasSyncConflictDialogPromise);
+        button.textContent=canvasSyncText('查看并合并更新','Review and merge updates');
+    }
+}
+function canvasSyncConflictSnapshotMatches(expected=[],actual=[]){
+    if(!Array.isArray(expected)||!Array.isArray(actual)||expected.length!==actual.length) return false;
+    const current=new Map(actual.filter(item=>Array.isArray(item?.pathParts))
+        .map(item=>[JSON.stringify(item.pathParts),item]));
+    return expected.every(item=>{
+        if(!Array.isArray(item?.pathParts)) return false;
+        const next=current.get(JSON.stringify(item.pathParts));
+        return Boolean(next&&next.kind===item.kind
+            &&CANVAS_SYNC.equal(next.local,item.local)
+            &&CANVAS_SYNC.equal(next.remote,item.remote));
+    });
+}
+async function fetchCanvasSyncSnapshot(){
+    const response=await fetch(`/api/canvases/${encodeURIComponent(canvasId)}`);
+    if(!response.ok) throw new Error(canvasSyncText(`读取最新画布失败（${response.status}）`,`Could not read latest canvas (${response.status})`));
+    const data=await response.json();
+    if(!data?.canvas) throw new Error(canvasSyncText('最新画布响应缺少内容','Latest canvas response is missing its snapshot'));
+    return data.canvas;
+}
+async function reviewCanvasSyncConflicts(){
+    if(!canvasSyncConflictState?.conflicts?.length || canvasSyncConflictDialogPromise) return;
+    canvasSyncConflictDialogPromise=(async()=>{
+        // Review the newest revision before presenting the user's choices.
+        const latestReview=applyMergedServerCanvas(await fetchCanvasSyncSnapshot(),{scheduleSave:false});
+        let shown=canvasSyncConflictState;
+        if(!shown?.conflicts?.length){
+            if(latestReview?.hadLocalChanges) scheduleSave();
+            return;
         }
-        const keepLocal = window.StudioDialog?.confirm
-            ? await window.StudioDialog.confirm(
-                canvasSyncText('确定保留本地草稿并尝试保存吗？选择“取消”将采用远端版本，但本地草稿仍保存在本机。',
-                    'Keep the local draft and try saving it? Choose “Cancel” to use the remote version; the local draft remains on this device.'),
-                {title:canvasSyncText('选择保留版本','Choose a version'), type:'warning'}
-            )
-            : true;
-        if(canvasSyncConflictState !== state) return;
-        canvasSyncRetryBase = state.remote;
-        canvasSyncSaveBlocked = true;
-        if(keepLocal){
-            canvasSyncApplySnapshot(state.merged.canvas);
-            canvasSyncConflictState = null;
-            canvasSyncSaveBlocked = false;
-            scheduleSave();
-        } else {
-            canvasSyncApplySnapshot(state.remote);
-            canvasSyncConflictState = null;
-            canvasSyncSaveQueued = false;
-            canvasSyncSaveBlocked = false;
+        if(typeof window.StudioDialog?.choose!=='function') throw new Error(canvasSyncText('冲突选择界面尚未就绪，请稍后重试','Conflict review is not ready; please retry shortly'));
+        const details=shown.conflicts.map(item=>`• ${canvasSyncConflictDescription(item,shown)}`).join('\n');
+        const conflictCount=shown.conflicts.length;
+        const choice=await window.StudioDialog.choose(
+            canvasSyncText(
+                `以下 ${conflictCount} 处冲突会全部按所选一方处理。其他新增和修改、素材与生成结果都会合并保留。长文本只显示摘录；复杂设置不展开。\n\n${details}\n\n选择“稍后处理”不写入，继续保留本页内容与冲突状态。`,
+                `All ${conflictCount} conflicts below will use the selected side. Other additions and edits, media, and generated results stay in the merge. Long text is shown as excerpts; complex settings are not expanded.\n\n${details}\n\n“Later” writes nothing and keeps this page and the conflict state.`
+            ),
+            {
+                title:canvasSyncText('合并画布更新','Merge canvas updates'),
+                type:'warning',
+                choices:[
+                    {value:'local',text:canvasSyncText(`全部 ${conflictCount} 处保留本页内容；合并并保存`,`Keep this page for all ${conflictCount} · Merge and save`)},
+                    {value:'remote',text:canvasSyncText(`全部 ${conflictCount} 处采用已保存内容；合并并保存`,`Use saved content for all ${conflictCount} · Merge and save`)}
+                ],
+                cancelText:canvasSyncText('稍后处理','Later')
+            }
+        );
+        if(choice!=='local'&&choice!=='remote') return;
+        // The dialog can remain open while the page changes. Re-read the current
+        // local draft and remote revision; if the set of conflict fields changed,
+        // keep everything blocked and let the user review the refreshed banner.
+        const prior=canvasSyncConflictState?.conflicts || shown.conflicts;
+        const latest=await fetchCanvasSyncSnapshot();
+        const refreshed=applyMergedServerCanvas(latest,{scheduleSave:false,priorConflicts:prior});
+        const current=canvasSyncConflictState;
+        if(!current?.conflicts?.length){
+            if(refreshed?.hadLocalChanges) scheduleSave();
+            return;
         }
-    })().catch(error => {
-        canvasSyncReportError(error?.message || canvasSyncText('冲突审阅失败','Conflict review failed'));
-    }).finally(()=>{ canvasSyncConflictDialogPromise = null; });
+        if(!canvasSyncConflictSnapshotMatches(shown.conflicts,current.conflicts)){
+            current.reviewStale=true;
+            canvasSyncUpdateConflictBanner();
+            return;
+        }
+        const resolved=CANVAS_SYNC.resolveConflicts(current.merged.canvas,current.conflicts,choice,{
+            local:current.local,remote:current.remote
+        });
+        canvasSyncRetryBase=current.remote;
+        canvasSyncConflictState=null;
+        canvasSyncSaveBlocked=false;
+        canvasSyncUpdateConflictBanner();
+        canvasSyncApplySnapshot(resolved);
+        canvasSyncSaveQueued=false;
+        scheduleSave();
+        return refreshed;
+    })().catch(error=>{
+        canvasSyncReportError(error?.message||canvasSyncText('冲突复核失败','Conflict review failed'));
+    }).finally(()=>{
+        canvasSyncConflictDialogPromise=null;
+        canvasSyncUpdateConflictBanner();
+    });
+    canvasSyncUpdateConflictBanner();
     await canvasSyncConflictDialogPromise;
 }
 function applyMergedServerCanvas(serverCanvas, options={}){
@@ -12717,7 +13716,12 @@ function applyMergedServerCanvas(serverCanvas, options={}){
     const remote = canvasSyncIncomingSnapshot(serverCanvas);
     const local = options.localSnapshot || canvasSyncCurrentSnapshot() || remote;
     const base = options.base || canvasSyncRetryBase || canvasSyncBase || local;
-    const merged = CANVAS_SYNC.merge(base, local, remote);
+    const priorConflicts=Array.isArray(options.priorConflicts)
+        ? options.priorConflicts
+        : (canvasSyncConflictState?.conflicts || []);
+    const merged = priorConflicts.length
+        ? CANVAS_SYNC.mergeKeepingConflicts(base, local, remote, priorConflicts)
+        : CANVAS_SYNC.merge(base, local, remote);
     const hadLocalChanges = canvasSyncHasLocalChanges(local, base);
     canvasSyncRetryBase = remote;
     canvasSyncSaveBlocked = Boolean(merged.conflicts.length);
@@ -12727,8 +13731,8 @@ function applyMergedServerCanvas(serverCanvas, options={}){
     } else {
         canvasSyncConflictState = null;
     }
-    canvasSyncApplySnapshot(merged.canvas);
-    if(merged.conflicts.length && options.prompt !== false) void reviewCanvasSyncConflicts(canvasSyncConflictState);
+    canvasSyncUpdateConflictBanner();
+    canvasSyncApplySnapshot(merged.canvas,{suppressSave:Boolean(merged.conflicts.length)});
     if(!merged.conflicts.length && options.scheduleSave && hadLocalChanges) scheduleSave();
     return {...merged, base, local, remote, hadLocalChanges};
 }
@@ -12743,7 +13747,7 @@ async function mergeReloadCanvasNow(){
         const res = await fetch(`/api/canvases/${encodeURIComponent(canvasId)}`);
         if(!res.ok) return;
         const data = await res.json();
-        if(data && data.canvas) applyMergedServerCanvas(data.canvas, {prompt:true, scheduleSave:true});
+        if(data && data.canvas) applyMergedServerCanvas(data.canvas, {scheduleSave:true});
     } catch(e) {
         canvasSyncReportError(e?.message || canvasSyncText('读取远端画布失败','Failed to read the remote canvas'));
     }
@@ -13536,7 +14540,10 @@ async function loadCanvas({snapshotPromise=null}={}){
         if(canvas.settings) settings = {...settings, ...canvas.settings};
         normalizeSmartVideoModeSettings(settings, true);
         nodes.forEach(node => {
-            if(node.runSettings) normalizeSmartVideoModeSettings(node.runSettings, true);
+            if(node.type===SMART_NODE_TYPES.videoGenerator && node.runSettings &&
+                ('videoUseFrameRoles' in node.runSettings || 'videoMultimodal' in node.runSettings)){
+                normalizeSmartVideoModeSettings(node.runSettings, true);
+            }
         });
         const initializedRunningHubRegions = nodes.reduce((changed, node) => {
             if(node?.type !== SMART_NODE_TYPES.aiApp || !node.runSettings) return changed;
@@ -13592,6 +14599,7 @@ function migrateLegacyMusicGeneratorNodes(){
     return changed;
 }
 function scheduleSave(){
+    scheduleRunCostEstimate();
     if(canvasSyncSaveBlocked||hypitResetPending) return;
     if(isSettingsCanvasMode)updateHypitOutputStatuses();
     CanvasCreation.reconcile(nodes, undefined, canvas?.connections || []);
@@ -13677,6 +14685,7 @@ async function saveCanvas(options={}){
             canvasSyncRememberBase(savedCanvas);
             canvasSyncSaveBlocked = false;
             canvasSyncConflictState = null;
+            canvasSyncUpdateConflictBanner();
             canvasSyncClearDraft();
             if(isSettingsCanvasMode){
                 hypitObserveRecipeChanges();
@@ -13688,13 +14697,10 @@ async function saveCanvas(options={}){
             }
             if(smartNodeMigrationPending){
                 const migrationConfirmed = Number(data.canvas?.node_schema_version || 0) >= SMART_NODE_SCHEMA_VERSION;
+                document.getElementById('canvasMigrationNotice').hidden = migrationConfirmed;
                 if(migrationConfirmed){
                     canvas.node_schema_version = Number(data.canvas.node_schema_version);
                     smartNodeMigrationPending = false;
-                    smartMigrationRestartNotified = false;
-                } else if(!smartMigrationRestartNotified){
-                    smartMigrationRestartNotified = true;
-                    toast(tr('smart.toastMigrationRestart'));
                 }
             }
             return true;
@@ -13703,7 +14709,7 @@ async function saveCanvas(options={}){
         if(res.status === 409){
             const serverCanvas = data.detail?.canvas;
             if(serverCanvas){
-                const merged = applyMergedServerCanvas(serverCanvas, {base, localSnapshot:canvasSyncCurrentSnapshot(), prompt:true});
+                const merged = applyMergedServerCanvas(serverCanvas, {base, localSnapshot:canvasSyncCurrentSnapshot()});
                 if(merged?.stale){
                     const current = canvasSyncCurrentSnapshot();
                     const latestBase = canvasSyncRetryBase || canvasSyncBase;
@@ -13711,11 +14717,14 @@ async function saveCanvas(options={}){
                     return false;
                 }
                 if(merged?.conflicts?.length) return false;
-                if(retryCount < 1){
+                const advanced = Number(serverCanvas.revision) > Number(base.revision) ||
+                    Number(serverCanvas.updated_at) > Number(base.updated_at);
+                if(advanced || retryCount === 0){
                     clearTimeout(saveTimer);
-                    saveTimer = setTimeout(() => saveCanvas({retryCount:retryCount + 1}), 300);
+                    const delay = 300 * 2 ** Math.min(retryCount, 4);
+                    saveTimer = setTimeout(() => saveCanvas({retryCount:retryCount + 1}), delay);
                 } else {
-                    canvasSyncReportError(canvasSyncText('远端版本再次变化，请稍后重试','The remote version changed again; please retry shortly'));
+                    canvasSyncReportError(canvasSyncText('服务端拒绝了保存，未返回更新的画布版本','The server rejected the save without returning a newer canvas revision'));
                 }
             } else {
                 canvasSyncReportError(apiErrorMessage(data, canvasSyncText('画布冲突响应缺少远端内容','Canvas conflict response has no remote content')));
@@ -13792,7 +14801,7 @@ async function restoreCreationFromMaterial(node){
 function createNode(x, y, images=[], options={}){
     if(!options.skipUndo) pushUndo();
     const nodeImages = (images || []).map(img => ({...img}));
-    const node = {id:uid('material'), type:SMART_NODE_TYPES.material, sourceKind:options.sourceKind || 'input', x, y, title:nodeImages.length > 1 ? '素材组' : nodeImages[0]?.name || tr('smart.createMaterial') || '素材', images:nodeImages, created_at:Date.now()};
+    const node = {id:uid('material'), type:SMART_NODE_TYPES.material, sourceKind:options.sourceKind || 'input', x, y, title:options.title || (nodeImages.length > 1 ? '素材组' : nodeImages[0]?.name || tr('smart.createMaterial') || '素材'), images:nodeImages, created_at:Date.now()};
     node.scale = nodeImages.length > 1 ? MEDIA_GROUP_DEFAULT_SCALE : mediaNodeDefaultScale(node);
     if(nodeImages.length === 1){
         const defaultSize = defaultSingleMaterialSize(nodeImages[0]);
@@ -13802,11 +14811,18 @@ function createNode(x, y, images=[], options={}){
     }
     inheritNodeMetaFromImage(node);
     CanvasCreation.ensure(node);
+    if(options.detachedResult){
+        const [placement] = CanvasNodeView.alignToGrid([{id:node.id,...nodeRect(node)}], nodes.map(nodeRect));
+        node.x = placement.x;
+        node.y = placement.y;
+        selectedIds = [];
+        selectedImage = {nodeId:'', index:-1};
+    }
     appendSmartNodes(node);
     if(options.select !== false) selectedId = node.id;
     render();
     scheduleSave();
-    void restoreCreationFromMaterial(node);
+    if(!options.detachedResult) void restoreCreationFromMaterial(node);
     return node;
 }
 function createExecutionNode(x, y, type, options={}){
@@ -14091,6 +15107,9 @@ function pasteNodes(){
         return copy;
     });
     copies.forEach(copy => {
+        if(copy.runSettings?.capabilityParameters){
+            copy.runSettings.capabilityParameters=remapImportedWorkflowNodeRefs(copy.runSettings.capabilityParameters,idMap);
+        }
         if(Array.isArray(copy.inputNodeIds)){
             copy.inputNodeIds = copy.inputNodeIds.map(id => idMap.get(id) || id).filter(id=>nodes.some(n=>n.id===id) || [...idMap.values()].includes(id));
         }
@@ -14191,6 +15210,9 @@ function duplicateForAltDrag(node, preserveConnections=true){
         return copy;
     });
     copies.forEach(copy => {
+        if(copy.runSettings?.capabilityParameters){
+            copy.runSettings.capabilityParameters=remapImportedWorkflowNodeRefs(copy.runSettings.capabilityParameters,idMap);
+        }
         if(Array.isArray(copy.inputNodeIds)){
             copy.inputNodeIds = preserveConnections
                 ? copy.inputNodeIds.map(id => idMap.get(id) || id).filter(Boolean)
@@ -14234,16 +15256,13 @@ function renderConnections(){
     const activeCascadeCount = (smartCascadeRunPath?.states && Object.values(smartCascadeRunPath.states).filter(state => state && state !== 'done').length) || 0;
     const reduceMotion = activeCascadeCount > 24;
     const selectedConnIds = new Set(selectedNodeIds());
-    // 合并连线：同一来源连到同一分组的多个成员，合成一条到分组的连线（A→A1/A2/A3 显示为 A→分组），
-    // 减少“每张图都拖一条线”的杂乱。history 连线不合并。
+    // 只有创作关系虚线按组汇总。每条实际输入线保留自己的端点和断开操作。
     const buckets = new Map();
     const items = [];
     conns.forEach(conn => {
         const kind = conn.kind || 'flow';
-        const fromScope = kind === 'history' ? '' : smartGroupScopeId(conn.from);
-        const toScope = kind === 'history' ? '' : smartGroupScopeId(conn.to);
-        // 同一分组内部的连线（成员↔成员、成员↔分组本体）属于内部关系，入组后隐藏，保持整洁。
-        if(fromScope && fromScope === toScope) return;
+        const toScope = kind === 'story' ? smartGroupScopeId(conn.to) : '';
+        if(toScope && toScope === smartGroupScopeId(conn.from) && conn.to !== toScope) return;
         // 终点是某分组的成员：把同一来源连到该分组各成员的线合并成一条到分组的线。
         const isMemberTarget = toScope && toScope !== conn.to;
         if(isMemberTarget){
@@ -14303,7 +15322,7 @@ function renderConnections(){
         const color = isCascade ? '#16a34a' : isHistory ? 'rgba(100,116,139,0.46)' : isResult ? 'rgba(14,116,144,0.62)' : kind === 'input' ? 'rgba(100,116,139,0.62)' : 'rgba(148,163,184,0.62)';
         const opacity = isPendingLine ? '.82' : '1';
         const width = kind === 'input' ? '1.9' : isResult ? '1.7' : '1.6';
-        return `<path class="${cls} conn-line" data-conn-index="${dataIndex}" d="${curve}" stroke="${color}" stroke-width="${width}" fill="none" opacity="${opacity}"></path><path class="conn-hit" data-conn-index="${dataIndex}" d="${curve}" stroke="transparent" stroke-width="14" fill="none"></path><circle class="conn-end" data-conn-index="${dataIndex}" cx="${tx}" cy="${ty}" r="3.5" fill="${color}" opacity=".66"></circle><g class="conn-cut" data-conn-index="${dataIndex}" transform="translate(${mx} ${my})"><circle r="8" fill="var(--card)" stroke="${color}" stroke-width="1.4"></circle><path d="M-3 -3 L3 3 M3 -3 L-3 3" stroke="${color}" stroke-width="1.5" stroke-linecap="round"></path></g>`;
+        return `<path class="${cls} conn-line" data-story-from="${isStory?escapeAttr(item.from):''}" data-conn-index="${dataIndex}" d="${curve}" stroke="${color}" stroke-width="${width}" fill="none" opacity="${opacity}"></path><path class="conn-hit" data-conn-index="${dataIndex}" d="${curve}" stroke="transparent" stroke-width="14" fill="none"></path><circle class="conn-end" data-conn-index="${dataIndex}" cx="${tx}" cy="${ty}" r="3.5" fill="${color}" opacity=".66"></circle><g class="conn-cut" data-conn-index="${dataIndex}" transform="translate(${mx} ${my})"><circle r="8" fill="var(--card)" stroke="${color}" stroke-width="1.4"></circle><path d="M-3 -3 L3 3 M3 -3 L-3 3" stroke="${color}" stroke-width="1.5" stroke-linecap="round"></path></g>`;
     }).join('');
     return `<svg class="connection-layer ${reduceMotion ? 'conn-reduce-motion' : ''}" width="6000" height="4000" viewBox="0 0 6000 4000" xmlns="http://www.w3.org/2000/svg">${paths}</svg>`;
 }
@@ -14816,6 +15835,10 @@ function restoreMediaPlaybackStates(states){
 function smartRunTaskLabel(run){
     const s = run?.settings || {};
     if(s.engine === 'runninghub') return s.rhTaskLabel || s.rhWorkflowTitle || s.rhAppTitle || s.rhWorkflowId || s.rhAppId || 'RunningHub';
+    if(run?.kind === 'audio' || run?.kind === 'music'){
+        const kind = run.kind;
+        return capabilityFamilyDisplayName(s[kind+'Provider'], s[kind+'FamilyId'], s[kind+'Model'], kind+'_generation') || s[kind+'Model'] || kind;
+    }
     if(run?.kind === 'video') return capabilityFamilyDisplayName(s.videoProvider, s.videoFamilyId, s.videoModel, 'video_generation') || 'Video';
     if(s.engine === 'comfy'){
         if(s.comfyMode === 'custom') return s.comfyWorkflow || 'ComfyUI';
@@ -15079,7 +16102,7 @@ function smartRunSnapshot(node, prompt, refs=[], kind='image'){
         size: kind === 'image' && isApiLikeEngine(settingsSnapshot.engine) ? sizeForRun(settingsSnapshot) : ''
     };
 }
-function addSmartGenerationLog({run, outputs=[], runMs=0, error=''}) {
+function addSmartGenerationLog({run, outputs=[], runMs=0, error='', runRef=null, localTaskId=''}) {
     if(!canvas) return;
     canvas.logs = canvas.logs || [];
     const outputItems = resultMediaUrls(outputs).map(item => {
@@ -15100,6 +16123,10 @@ function addSmartGenerationLog({run, outputs=[], runMs=0, error=''}) {
         status:error ? 'failed' : 'success',
         platform:smartRunPlatformLabel(run),
         nodeId:run?.nodeId || '',
+        runId:runRef?.runId || '',
+        attemptId:runRef?.attemptId || '',
+        providerTaskId:runRef?.providerTaskId || '',
+        localTaskId,
         nodeType:run?.nodeType || 'smart-image',
         model:smartRunTaskLabel(run),
         request:smartRunRequestMeta(run),
@@ -15113,7 +16140,7 @@ function addSmartGenerationLog({run, outputs=[], runMs=0, error=''}) {
     if(!error && recoverStuckLoopOutputsFromLogs()) render();
     scheduleSave();
 }
-function addSmartCanvasNoticeLog(message, explicitNode=null){
+function addSmartCanvasNoticeLog(message, explicitNode=null, runRef=null){
     if(!canvas || !message) return;
     canvas.logs = canvas.logs || [];
     const node = explicitNode || activeComposerNode?.() || selectedNode?.() || null;
@@ -15132,6 +16159,8 @@ function addSmartCanvasNoticeLog(message, explicitNode=null){
         status:'failed',
         platform:meta?.provider || capabilityUiText('画布','Canvas'),
         nodeId,
+        runId:runRef?.runId || '',
+        attemptId:runRef?.attemptId || '',
         nodeType:node?.type || 'canvas-notice',
         model:meta?.model || '',
         request:{source:'ui', kind:'validation'},
@@ -15223,6 +16252,50 @@ function openSmartLogLightbox(url, kind='image'){
 function smartLogPreviewNode(url, kind='image'){
     openSmartLogLightbox(url, kind);
 }
+function smartLogDiagnostic(log, canvasId){
+    const error = String(log.error || '').trim();
+    const marker = error.match(/\n诊断编号：(diag_[a-f0-9]{32})(?:\n|$)/);
+    const legacyEmpty = /(?:失败|错误)[：:]\s*$/.test(error);
+    const summary = legacyEmpty
+        ? error.replace(/[：:]\s*$/, '') + '。' + capabilityUiText('这条记录没有保存具体原因。', 'This record has no underlying error detail.')
+        : marker ? error.slice(0, marker.index) : error;
+    // Share only identifiers and known technical fields. Legacy errors may contain entire provider responses.
+    const fields = new Map();
+    const putId = (key, value) => {
+        if(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/.test(String(value || ''))) fields.set(key, String(value));
+    };
+    const stamp = log.createdAt && new Date(log.createdAt);
+    if(stamp && Number.isFinite(stamp.getTime())) fields.set('记录时间', stamp.toISOString());
+    putId('画布编号', canvasId);
+    putId('节点编号', log.nodeId);
+    putId('日志编号', log.id);
+    putId('本地任务编号', log.localTaskId);
+    putId('运行编号', log.runId);
+    putId('尝试编号', log.attemptId);
+    putId('上游任务编号', log.providerTaskId);
+    putId('平台', log.request?.provider_id || log.platform);
+    putId('模型', log.request?.model || log.model);
+    if(marker){
+        const stage = summary.match(/^(?:图片|音频|音乐|文本|视频|生成|素材|连接测试|协议检查|模型列表) · (上传参考素材|查询任务状态|提交生成请求|收集生成结果|请求平台接口|平台执行任务|检查平台配置)：([^\n]+)(?:\n|$)/);
+        if(stage){
+            fields.set('阶段', stage[1]);
+            if(/^(?:[\u4e00-\u9fff]{2,36}|平台返回终态 [A-Za-z0-9_]{1,20}|平台回执缺少音色 ID|已取得平台回执，本地未能保存结果)$/.test(stage[2])) fields.set('原因', stage[2]);
+        }
+        for(const line of error.slice(marker.index + 1).split('\n')){
+            const parts = line.match(/^([^：]+)：(.+)$/);
+            if(!parts) continue;
+            const [, key, value] = parts;
+            if(['诊断编号','平台','模型','出错字段','底层异常','平台错误码','上游任务编号','平台请求编号','本地任务编号','尝试编号','运行编号'].includes(key)) putId(key, value);
+            else if(key === '受理状态' && ['本次仅检查配置','本步尚未提交生成','受理未知','本次查询未确认终态','平台已返回终态','正在处理已有结果','本次提交收到拒绝响应'].includes(value)) fields.set(key, value);
+            else if(key === '错误码' && /^(?:HTTP [1-5]\d{2}|[A-Za-z0-9_]{1,70})$/.test(value)) fields.set(key, value);
+            else if(key === '请求接口' && /^(?:GET|POST) \/[a-z0-9_/{}/.-]{1,100}$/i.test(value)) fields.set(key, value);
+            else if(key === '平台要求等待' && /^(?:\d{1,8} 秒|\d{4}-\d\d-\d\dT[0-9:+.-]+)$/.test(value)) fields.set(key, value);
+            else if(key === '时间' && /^\d{4}-\d\d-\d\dT[0-9:+.-]+$/.test(value)) fields.set(key, value);
+        }
+    }
+    if(legacyEmpty) fields.set('原因', '原记录未保存');
+    return {summary, report:Array.from(fields, ([key, value]) => key + '：' + value).join('\n')};
+}
 function renderSmartCanvasLog(){
     const logs = canvas?.logs || [];
     smartLogList.innerHTML = logs.length ? logs.map(log => {
@@ -15234,7 +16307,7 @@ function renderSmartCanvasLog(){
             const attrs = `data-url="${safe}" data-kind="${escapeAttr(kind)}" title="${escapeAttr(label || 'output')}" alt="output"`;
             return kind === 'video' ? smartVideoPreviewHtml(item, 256, attrs) : smartPreviewImgHtml(item, 256, attrs);
         }).join('');
-        const date = new Date(log.createdAt || Date.now()).toLocaleString(window.StudioI18n?.lang() === 'en' ? 'en-US' : 'zh-CN');
+        const date = log.createdAt ? new Date(log.createdAt).toLocaleString(window.StudioI18n?.lang() === 'en' ? 'en-US' : 'zh-CN') : '';
         const req = log.request || {};
         const taskId = req.task_id || req.taskId || req.prompt_id || req.promptId || '';
         const backend = req.workflow_json || req.workflow || req.provider_id || req.providerId || req.backend || '';
@@ -15246,6 +16319,7 @@ function renderSmartCanvasLog(){
             taskId ? `ID ${taskId}` : '',
             backend
         ].filter(Boolean);
+        const diagnosis = log.error ? smartLogDiagnostic(log, canvas.id) : null;
         return `<div class="log-item ${log.status === 'failed' ? 'failed' : ''}">
             <div class="log-main">
                 <div class="log-meta">
@@ -15255,7 +16329,7 @@ function renderSmartCanvasLog(){
                     <span class="log-chip">${escapeHtml(formatRunDuration(log.runMs || 0))}</span>
                 </div>
                 <div class="log-subline">${subParts.map(part => `<span title="${escapeAttr(part)}">${escapeHtml(part)}</span>`).join('')}</div>
-                ${log.error ? `<div class="log-error" title="点击复制错误信息" data-error="${escapeAttr(log.error)}" data-copy-error="1"><span class="log-error-copy-hint">点击复制错误信息，可提交 GitHub Issue 或发送给管理员排查</span>${escapeHtml(log.error)}</div>` : ''}
+                ${diagnosis ? `<div class="log-error"><div>${escapeHtml(diagnosis.summary)}</div><details><summary>${escapeHtml(capabilityUiText('排查详情', 'Diagnostic details'))}</summary><pre>${escapeHtml(diagnosis.report)}</pre></details><button type="button" class="log-error-copy-hint" data-copy-error="1" data-error="${escapeAttr(diagnosis.report)}">${escapeHtml(capabilityUiText('复制排查信息', 'Copy diagnostic details'))}</button></div>` : ''}
                 <div class="log-prompt" title="${escapeAttr(log.prompt || tr('canvas.noPromptMeta'))}" data-prompt="${escapeAttr(log.prompt || '')}">${escapeHtml(log.prompt || tr('canvas.noPromptMeta'))}</div>
             </div>
             <div class="log-thumbs">${thumbs}</div>
@@ -15270,14 +16344,19 @@ function renderSmartCanvasLog(){
     });
     const bindLogCopy = (selector, key) => {
         smartLogList.querySelectorAll(selector).forEach(el => {
+            const oldText = el.textContent;
+            let timer;
+            let attempt = 0;
             el.onclick = async e => {
                 e.stopPropagation();
                 const text = el.dataset[key] || '';
+                const current = ++attempt;
                 const copied = await copyTextToClipboard(text);
-                const oldText = el.textContent;
+                if(current !== attempt) return;
+                clearTimeout(timer);
                 el.textContent = copied ? tr('canvas.copied') : tr('canvas.copyFailed');
-                if(copied) el.classList.add('copied');
-                setTimeout(() => {
+                el.classList.toggle('copied', copied);
+                timer = setTimeout(() => {
                     el.textContent = oldText;
                     el.classList.remove('copied');
                 }, 900);
@@ -15393,6 +16472,12 @@ function priceUnitLabel(unit){
     return item ? priceUiText(item.zh, item.en) : unit;
 }
 function priceRecordFor(providerId, modelId, profile, nodeType){
+    if(providerId==='ai-money'){
+        const card=modelPricingCatalog.laohu_models?.[modelId];
+        const display_zh=CanvasCost.publicRate(card,'zh');
+        if(display_zh)return {status:'estimate',display_zh,display_en:CanvasCost.publicRate(card,'en'),
+            source_url:'https://api.lao-hu.com/pricing',source_label_zh:'模型小屋公开价目',source_label_en:'Laohu published pricing'};
+    }
     const entries = modelPricingCatalog.entries || {};
     const keys = [
         `${providerId}:${modelId}`,
@@ -16545,7 +17630,7 @@ function smartGroupBodyHtml(node){
         counts.execution ? `${counts.execution} 执行` : ''
     ].filter(Boolean).join(' · ') || '拖入节点归组';
     return `<div class="smart-group-card">
-        <div class="smart-group-summary"><span><i data-lucide="group"></i>${escapeHtml(summary)}</span></div>
+        <div class="smart-group-summary smart-group-drag-bar" title="${escapeAttr(capabilityUiText('拖动整个分组','Drag the whole group'))}"><i data-lucide="grip-vertical" aria-hidden="true"></i><strong class="smart-group-title">${escapeHtml(node.title || capabilityUiText('分组','Group'))}</strong><span><i data-lucide="group"></i>${escapeHtml(summary)}</span></div>
         ${members.length ? '' : `<div class="smart-group-empty"><i data-lucide="plus"></i><span>拖入节点归组</span></div>`}
     </div>`;
 }
@@ -17346,6 +18431,8 @@ function smartGenerationSnapshotFromNode(node){
         runPromptRefs:cloneSmartSettings(refs),
         runSettings:settingsSnapshot,
         runSnapshot:cloneSmartSettings(node.runSnapshot || null),
+        runCostEstimate:cloneSmartSettings(node.runCostEstimate || null),
+        runSettledCost:cloneSmartSettings(node.runSettledCost || null),
         runRef:cloneSmartSettings(node.runRef || null),
         sourceExecutionNodeId:node.sourceExecutionNodeId || '',
         createdAt:Number(node.runAt || node.runFinishedAt || node.created_at || Date.now())
@@ -17385,7 +18472,7 @@ function applySmartGenerationVersion(node, index){
     });
     node.outputKind = version.outputKind || mediaKindForUrls(node.images, 'image');
     node.title = node.title || version.title || cascadeOutputTitle(node.outputKind, node.images.length);
-    const fields = ['runPrompt','runModelPrompt','promptDraftHtml','promptDraftText','runInputRefs','runPromptRefs','runSettings','runSnapshot','runRef'];
+    const fields = ['runPrompt','runModelPrompt','promptDraftHtml','promptDraftText','runInputRefs','runPromptRefs','runSettings','runSnapshot','runRef','runCostEstimate','runSettledCost'];
     fields.forEach(key => {
         if(version[key] === undefined || version[key] === null) delete node[key];
         else node[key] = cloneSmartSettings(version[key]);
@@ -17396,11 +18483,107 @@ function applySmartGenerationVersion(node, index){
     scheduleSave();
     return true;
 }
-function smartResultVersionSwitcherHtml(node){
-    const versions = smartGenerationVersions(node);
-    if(versions.length < 2) return '';
-    const activeIndex = Math.max(0, Math.min(versions.length - 1, Number(node.activeResultVersion) || 0));
-    return `<div class="result-version-switcher" role="tablist" aria-label="${escapeAttr(capabilityUiText('生成版本','Generated versions'))}">${versions.map((version, index) => `<button type="button" role="tab" data-result-version="${index}" data-node-id="${escapeAttr(node.id)}" class="${index === activeIndex ? 'active' : ''}" aria-selected="${index === activeIndex ? 'true' : 'false'}" title="${escapeAttr(capabilityUiText(`版本 ${index + 1}`,`Version ${index + 1}`))}">${index + 1}</button>`).join('')}</div>`;
+function nodeHistoryEntries(node){
+    const tasks = new Map((node.creationTasks || []).map(task => [task.id, task]));
+    const entries = [];
+    const add = (record, task, label, current=false) => {
+        const images = Array.isArray(record.images) ? record.images.filter(Boolean) : [];
+        const rawTime = task?.runFinishedAt || task?.runStartedAt || record.createdAt || record.created_at;
+        let time = Number(rawTime);
+        if(!Number.isFinite(time)) time = Date.parse(rawTime);
+        else if(time > 0 && time < 1e11) time *= 1000;
+        entries.push({id:record.id, record, label, images, current, status:task?.runStatus,
+            time:time > 0 && Number.isFinite(new Date(time).getTime()) ? time : 0});
+    };
+    (node.resultVersions || []).forEach((version, i) => {
+        if(!version?.images?.length) return;
+        add(version, tasks.get(version.id), capabilityUiText(`结果 ${i+1}`, `Result ${i+1}`), i === Number(node.activeResultVersion ?? 0));
+        tasks.delete(version.id);
+    });
+    for(const task of tasks.values()) add(task, task, capabilityUiText('运行任务','Run'));
+    return entries.reverse().sort((a,b) => b.time - a.time);
+}
+function historyMediaPreview(item){
+    const kind = mediaKindForItem(item);
+    const url = escapeAttr(localDisplayUrlForMediaItem(item));
+    const name = escapeHtml(item.name || smartImageNameFromUrl(item.url || '') || kind);
+    let preview = '';
+    if(kind === 'text') preview = `<pre tabindex="0" aria-label="${name}">${escapeHtml(SMART_NODE_CONTRACT.textContentForMediaItem(item))}</pre>`;
+    else if(kind === 'audio') preview = `<audio controls preload="none" src="${url}"></audio>`;
+    else if(kind === 'video') preview = `<video controls playsinline preload="metadata" src="${url}"></video>`;
+    else if(kind === 'image') preview = `<img loading="lazy" alt="${name}" src="${url}">`;
+    return `<figure><figcaption>${name}</figcaption>${preview}</figure>`;
+}
+function openNodeHistory(node){
+    const dialog = document.getElementById('nodeHistoryDialog');
+    const list = dialog.querySelector('.node-history-list');
+    const close = dialog.querySelector('[data-history-close]');
+    const title = capabilityUiText('运行历史','Run history');
+    dialog.querySelector('h2').textContent = title;
+    dialog.querySelector('.node-history-owner').textContent = [canvasNodeDisplayNumber(node.displayNumber) || '', node.title || SMART_NODE_CONTRACT.titleForType(node.type)].filter(Boolean).join(' · ');
+    close.setAttribute('aria-label', capabilityUiText('关闭','Close'));
+    const entries = nodeHistoryEntries(node);
+    const statusNames = {failed:['失败','Failed'],cancelled:['已取消','Cancelled'],running:['运行中','Running'],
+        queued:['排队中','Queued'],validating:['校验中','Validating'],submitting:['提交中','Submitting'],
+        recoverable:['待恢复','Needs recovery'],partially_succeeded:['部分成功','Partially succeeded'],succeeded:['已完成','Completed']};
+    const format = new Intl.DateTimeFormat(document.documentElement.lang || undefined, {dateStyle:'short',timeStyle:'medium'});
+    const columns = [
+        ['编号','No.'], ['结果内容','Output'], ['状态','Status'], ['运行时间','Run time'], ['操作','Action']
+    ];
+    const rows = entries.map((entry, i) => {
+        const date = entry.time ? format.format(entry.time) : capabilityUiText('时间未知','Time unknown');
+        const status = Object.hasOwn(statusNames,entry.status) ? capabilityUiText(...statusNames[entry.status]) : '';
+        const names = entry.images.map(item => item.name || mediaKindForItem(item)).join(' · ');
+        const text = entry.images.find(isTextMediaItem);
+        const excerpt = text ? SMART_NODE_CONTRACT.textContentForMediaItem(text).slice(0,96) : '';
+        const output = entry.images.length
+            ? `<details name="node-history-results"><summary><span>${escapeHtml(names)}
+                ${excerpt ? `<small class="node-history-excerpt">${escapeHtml(excerpt)}</small>` : ''}</span></summary>
+                <div class="node-history-detail"></div></details>`
+            : escapeHtml(capabilityUiText('无已保存结果','No saved output'));
+        const add = entry.images.length
+            ? `<button type="button" data-history-add aria-label="${escapeAttr(capabilityUiText(`将${entry.label}加入画布`, `Add ${entry.label} to canvas`))}">${escapeHtml(capabilityUiText('加入画布','Add to canvas'))}</button>` : '—';
+        return `<tr data-history-row="${i}"><th scope="row">${escapeHtml(entry.label)}</th><td>${output}</td>
+            <td>${escapeHtml(status || (entry.current ? '' : '—'))}${entry.current ? `<span class="node-history-current">${escapeHtml(capabilityUiText('当前结果','Current result'))}</span>` : ''}</td>
+            <td class="node-history-date">${escapeHtml(date)}</td><td class="node-history-action">${add}</td></tr>`;
+    });
+    list.innerHTML = rows.length ? `<table class="node-history-table" aria-labelledby="nodeHistoryHeading">
+        <colgroup><col class="history-no"><col><col class="history-status"><col class="history-date"><col class="history-action"></colgroup>
+        <thead><tr>${columns.map(([zh,en]) => `<th scope="col">${escapeHtml(capabilityUiText(zh,en))}</th>`).join('')}</tr></thead>
+        <tbody>${rows.join('')}</tbody></table>`
+        : `<p class="node-history-empty">${escapeHtml(capabilityUiText('这个节点还没有运行记录。','No runs recorded for this node yet.'))}</p>`;
+    for(const row of list.querySelectorAll('[data-history-row]')){
+        const entry = entries[Number(row.dataset.historyRow)];
+        const details = row.querySelector('details');
+        if(!details) continue;
+        const body = details.querySelector('.node-history-detail');
+        let shownImages = entry.images;
+        details.ontoggle = () => {
+            if(!details.open){ body.replaceChildren(); return; }
+            shownImages = cloneSmartSettings(entry.images);
+            body.innerHTML = shownImages.map(historyMediaPreview).join('');
+        };
+        row.querySelector('[data-history-add]').onclick = () => {
+            const owner = nodes.find(item => item.id === node.id);
+            const current = owner && nodeHistoryEntries(owner).find(item => entry.id ? item.id === entry.id : item.record === entry.record);
+            if(!current || JSON.stringify(current.images) !== JSON.stringify(shownImages)){
+                if(owner) openNodeHistory(owner); else dialog.close();
+                toast(capabilityUiText('记录已更新，请重新选择结果。','History changed. Select the result again.'));
+                return;
+            }
+            dialog.close();
+            const rect = nodeRect(owner);
+            const material = createNode(rect.x + rect.width + 60, rect.y, cloneSmartSettings(shownImages), {
+                detachedResult:true, sourceKind:'result', title:[owner.title, current.label].filter(Boolean).join(' · ')
+            });
+            focusSmartNodeInViewport(material.id);
+        };
+    }
+    close.onclick = () => dialog.close();
+    dialog.onkeydown = event => event.stopPropagation();
+    dialog.onclick = event => { if(event.target === dialog) dialog.close(); };
+    dialog.onclose = () => { list.replaceChildren(); };
+    if(!dialog.open) dialog.showModal();
 }
 function smartGenerationNodeType(snapshot){
     const runSettings = snapshot?.runSettings || {};
@@ -17607,6 +18790,7 @@ function setSmartGenerationInfoParameter(draft, profile, key, value){
         : {};
     draft.runSettings.capabilityParameters[modelId][key] = value;
     if(key === 'count') draft.runSettings.count = value;
+    const node=nodes.find(item=>item.id===draft.nodeId);
 }
 function smartGenerationInfoModelPrompt(prompt, refs){
     const original = String(prompt || '').trim();
@@ -17682,6 +18866,13 @@ function smartGenerationInfoBodyHtml(node){
                 <div><span>${escapeHtml(capabilityUiText('运行模式','Run mode'))}</span><strong>${escapeHtml(mode)}</strong></div>
             </div>
         </section>
+        ${snapshot.runCostEstimate||snapshot.runSettledCost?`<section class="generation-info-section">
+            <div class="generation-info-section-title">${escapeHtml(capabilityUiText('费用','Cost'))}</div>
+            <div class="generation-info-primary-grid">
+                <div><span>${escapeHtml(capabilityUiText('运行前预估','Estimated before run'))}</span><strong>${escapeHtml(snapshot.runCostEstimate?.estimate_available?CanvasCost.label({status:'ready',quote:snapshot.runCostEstimate},window.StudioI18n?.lang?.()||'zh'):capabilityUiText('未取得报价','No estimate recorded'))}</strong></div>
+                <div><span>${escapeHtml(capabilityUiText('实际花费','Actual charge'))}</span><strong>${escapeHtml(snapshot.runSettledCost?CanvasCost.amount(snapshot.runSettledCost.amount,snapshot.runSettledCost.currency,window.StudioI18n?.lang?.()||'zh'):capabilityUiText('平台未返回最终实扣','Final charge not returned'))}</strong></div>
+            </div>
+        </section>`:''}
         <section class="generation-info-section">
             <div class="generation-info-section-title">${escapeHtml(capabilityUiText('输入内容','Inputs'))}</div>
             ${refs.length ? `<div class="generation-info-refs">${refs.map((ref, index) => smartGenerationReferenceHtml(ref, index, {editable:editableRefs})).join('')}</div>` : `<div class="generation-info-muted">${escapeHtml(capabilityUiText('没有引用外部素材','No external material references'))}</div>`}
@@ -18003,6 +19194,18 @@ async function rerunSmartGeneratedMaterial(nodeId, draft=null){
         render();
     }
 }
+function productionAssetBadge(node){
+    if(!node.creationId||!['image','audio'].includes(CanvasProduction.kind(node)))return '';
+    if(node.creationOwnerNodeId===node.id&&!node.creationParentId&&!node.creationTemplateNodeId)return '';
+    const owner=nodes.find(n=>n.id===node.creationOwnerNodeId&&n.id!==node.id&&n.creationId===node.creationId);
+    if(owner)return '';
+    const base=nodes.find(n=>n.id!==node.id&&(n.id===node.creationTemplateNodeId||n.creationId===node.creationParentId)
+        &&canvas?.connections?.some(c=>c.from===n.id&&c.to===node.id&&!['story','history','result'].includes(c.kind)));
+    if(!base)return '';
+    const label=capabilityUiText('⚡ 变体','⚡ Variant');
+    const detail=capabilityUiText('定位参考母资产','Locate reference master');
+    return `<button type="button" class="production-asset-badge" data-production-master="${escapeAttr(base.id)}" title="${escapeAttr(detail+' · '+base.title)}">${escapeHtml(label)}</button>`;
+}
 function smartNodeHeaderHtml(node, fallback){
     if(isHypitOutputNode(node)){
         return `<div class="node-head"><span class="hypit-output-title">${escapeHtml(hypitSlotLabel(node.hypitSlot))}</span><div class="node-actions" role="toolbar"><button class="mini-x node-delete" type="button" title="${escapeAttr(tr('smart.deleteNode'))}" aria-label="${escapeAttr(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button></div></div>`;
@@ -18012,10 +19215,12 @@ function smartNodeHeaderHtml(node, fallback){
     const numberMarkup = displayNumber
         ? `<span class="node-display-number" aria-label="${escapeAttr(canvasSyncText('节点编号','Node number'))}" title="${escapeAttr(canvasSyncText('节点编号','Node number'))}" style="display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;min-width:18px;height:18px;padding:0 4px;box-sizing:border-box;color:var(--muted);font-size:10px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;opacity:.82;pointer-events:none;">${displayNumber}</span>`
         : '';
-    if(!modern)return `<div class="node-head">${numberMarkup}<div class="node-title">${fallback}</div><div class="node-actions"><button class="mini-x node-delete" type="button" title="${escapeAttr(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button></div></div>`;
+    const action=(key,icon,label)=>`<button type="button" class="node-header-action" data-smart-node-action="${key}" data-node-id="${escapeAttr(node.id)}" title="${escapeAttr(label)}"><i data-lucide="${icon}"></i><span>${escapeHtml(label)}</span></button>`;
+    const historyAction = isSmartExecutionNode(node) || node.resultVersions?.length || node.creationTasks?.length
+        ? action('run-history','history',capabilityUiText('运行历史','Run history')) : '';
+    if(!modern)return `<div class="node-head">${numberMarkup}<div class="node-title">${fallback}</div><div class="node-actions">${historyAction}<button class="mini-x node-delete" type="button" title="${escapeAttr(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button></div></div>`;
     const item=node.images?.[smartNodeToolbarImageIndex(node)]||node.images?.[0];
     const hasMedia=!!(item&&(item.url||isTextMediaItem(item)));
-    const action=(key,icon,label)=>`<button type="button" class="node-header-action" data-smart-node-action="${key}" data-node-id="${escapeAttr(node.id)}" title="${escapeAttr(label)}"><i data-lucide="${icon}"></i><span>${escapeHtml(label)}</span></button>`;
     const tools=hasMedia?smartNodeToolbarHtml(node).replace('class="smart-node-floating-menu"','class="node-inline-tools"'):'';
     const resetTarget=canvasSettingsResetTargetForNode(node);
     const resetLabel=capabilityUiText('重置设置','Reset settings');
@@ -18027,7 +19232,7 @@ function smartNodeHeaderHtml(node, fallback){
         : capabilityUiText('允许模块任务替换输入；锁定后保留当前内容，仍可手动编辑。','Module runs may replace this input. Lock it to keep the current content; manual editing remains available.');
     const hypitLock=isSettingsCanvasMode&&isSmartMaterialNode(node)&&String(node.sourceKind||'').toLowerCase()!=='result'
         ? `<button type="button" class="hypit-input-lock" data-hypit-input-lock="1" data-node-id="${escapeAttr(node.id)}" aria-pressed="${node.hypitInputLocked===true?'true':'false'}" aria-label="${escapeAttr(inputLockLabel)}" title="${escapeAttr(`${inputLockLabel}：${inputLockHint}`)}"><i data-lucide="${node.hypitInputLocked===true?'lock':'unlock'}"></i></button>`:'';
-    return `<div class="node-head">${numberMarkup}${canvasTitleEditor.markup(node,node.images?.[0]?.name||capabilityUiText('素材','Material'))}<div class="node-actions" role="toolbar" aria-label="${escapeAttr(capabilityUiText('节点操作','Node actions'))}">${hypitLock}${resetAction}${hasMedia?action('preview','scan',capabilityUiText('预览 / 编辑','Preview / edit')):''}${tools}${item?.url?action('download','download',capabilityUiText('下载','Download')):''}<button class="node-header-action node-delete" type="button" title="${escapeAttr(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i><span>${escapeHtml(tr('smart.deleteNode'))}</span></button></div></div>`;
+    return `<div class="node-head">${numberMarkup}${canvasTitleEditor.markup(node,node.images?.[0]?.name||capabilityUiText('素材','Material'))}${productionAssetBadge(node)}<div class="node-actions" role="toolbar" aria-label="${escapeAttr(capabilityUiText('节点操作','Node actions'))}">${hypitLock}${action('rename','pencil',capabilityUiText('改名','Rename'))}${resetAction}${historyAction}${hasMedia?action('preview','scan',capabilityUiText('预览 / 编辑','Preview / edit')):''}${tools}${item?.url?action('download','download',capabilityUiText('下载','Download')):''}<button class="node-header-action node-delete" type="button" title="${escapeAttr(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i><span>${escapeHtml(tr('smart.deleteNode'))}</span></button></div></div>`;
 }
 function smartNodeToolbarHtml(node){
     const isImageNode = isSmartImageNode(node) || isSmartExecutionNode(node);
@@ -18107,6 +19312,8 @@ function extractResultGroupItemToCanvas(group, itemIndex){
 async function runSmartNodeToolbarAction(nodeId, action){
     const node = nodes.find(n => n.id === nodeId);
     if(!node) return;
+    if(action === 'rename'){ canvasTitleEditor.start(node); return; }
+    if(action === 'run-history'){ openNodeHistory(node); return; }
     if(action === 'register-segment'){
         registerProductionSegments([nodeId]);
         return;
@@ -18457,17 +19664,15 @@ function render(){
         const body = isHypitOutput ? '' : nodeBodyHtml(node, node.creationId ? {...layout,height:layout.height} : layout);
         const deleteBtn = (isGroup || isMinimax) ? '' : `<button class="mini-x node-delete" type="button" title="${escapeHtml(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button>`;
         const hint = isSmartGroup ? '双击添加 · 拖入归组 · 选中后生成' : isMinimax ? 'Timeline editing' : isPending ? escapeHtml(tr('smart.hintPending')) : (imgs.length > 1 ? escapeHtml(tr('smart.hintMulti')) : imgs.length ? escapeHtml(tr('smart.hintSingle')) : escapeHtml(tr('smart.hintEmpty')));
-        const hasResultVersions = smartGenerationVersions(node).length > 1;
         const hypitStatus = isHypitOutput ? hypitOutputPresentation(node).status : '';
         const hypitStateLabel = isHypitOutput ? hypitOutputPresentation(node).label : '';
         const hypitAriaLabel = isHypitOutput ? hypitOutputAccessibleLabel(node) : '';
-        const html = `<div class="image-node ${isHypitOutput ? 'hypit-output-node' : ''} ${node.creationId ? 'creation-node' : ''} ${isEmpty ? 'empty-node' : ''} ${isGroup || isResultGroup ? 'group-node' : ''} ${isHistory ? 'history-group-node' : ''} ${isPrompt ? 'prompt-smart-node' : ''} ${isLoop ? 'loop-smart-node' : ''} ${isMinimax ? 'minimax-smart-node' : ''} ${isAngleControl ? 'angle-control-node' : ''} ${isImageCompare ? 'image-compare-node' : ''} ${isSmartGroup ? 'smart-group-node' : ''} ${isSmartGroup && openSmartGroupArrangeMenuId === node.id ? 'arrange-menu-open' : ''} ${isResultGroup ? 'smart-result-group-node' : ''} ${isExecution ? 'smart-execution-node' : ''} ${failedRunPlaceholder ? 'node-run-failed' : ''} ${isCompactMember ? 'smart-group-member-node' : ''} ${hasResultVersions ? 'has-result-versions' : ''} ${isNodeSelected(node.id) ? 'selected' : ''} ${(dragState?.groupIds?.includes(node.id) || dragState?.id === node.id) ? 'dragging' : ''} ${node.running ? 'node-running' : ''} ${isPending ? 'node-pending' : ''}" data-id="${escapeHtml(node.id)}" ${isHypitOutput ? `data-hypit-slot="${escapeAttr(node.hypitSlot)}" data-hypit-status="${escapeAttr(hypitStatus)}" title="${escapeAttr(hypitStateLabel)}" aria-label="${escapeAttr(hypitAriaLabel)}" role="group"` : ''} style="left:${node.x || 0}px;top:${node.y || 0}px;width:${layout.width}px;height:${layout.height}px">
+        const html = `<div class="image-node ${isHypitOutput ? 'hypit-output-node' : ''} ${node.creationId ? 'creation-node' : ''} ${isEmpty ? 'empty-node' : ''} ${isGroup || isResultGroup ? 'group-node' : ''} ${isHistory ? 'history-group-node' : ''} ${isPrompt ? 'prompt-smart-node' : ''} ${isLoop ? 'loop-smart-node' : ''} ${isMinimax ? 'minimax-smart-node' : ''} ${isAngleControl ? 'angle-control-node' : ''} ${isImageCompare ? 'image-compare-node' : ''} ${isSmartGroup ? 'smart-group-node' : ''} ${isSmartGroup && openSmartGroupArrangeMenuId === node.id ? 'arrange-menu-open' : ''} ${isResultGroup ? 'smart-result-group-node' : ''} ${isExecution ? 'smart-execution-node' : ''} ${failedRunPlaceholder ? 'node-run-failed' : ''} ${isCompactMember ? 'smart-group-member-node' : ''} ${isNodeSelected(node.id) ? 'selected' : ''} ${(dragState?.groupIds?.includes(node.id) || dragState?.id === node.id) ? 'dragging' : ''} ${node.running ? 'node-running' : ''} ${isPending ? 'node-pending' : ''}" data-id="${escapeHtml(node.id)}" ${isHypitOutput ? `data-hypit-slot="${escapeAttr(node.hypitSlot)}" data-hypit-status="${escapeAttr(hypitStatus)}" title="${escapeAttr(hypitStateLabel)}" aria-label="${escapeAttr(hypitAriaLabel)}" role="group"` : ''} style="left:${node.x || 0}px;top:${node.y || 0}px;width:${layout.width}px;height:${layout.height}px">
 
             ${executionFailureBadge}
             ${smartNodeHeaderHtml(node,title)}
 
             ${!node.creationId ? smartNodeToolbarHtml(node) : ''}${smartGroupToolbarHtml(node)}${runningHubTargetBadgesHtml(node)}
-            ${smartResultVersionSwitcherHtml(node)}
             ${runTimePillHtml(node)}
             <div class="node-body">${body}</div>
             ${generationRerunOverlayHtml(node)}
@@ -18507,6 +19712,7 @@ function render(){
         }
     });
     restoreMediaPlaybackStates(mediaStates);
+    if(selectedNodeIds().length||productionHoverId)highlightProductionLane(productionHoverId);
     CanvasNodeView.syncRunningEffects(world);
     CanvasNodeView.layoutOverlays(world,viewport.scale,shell.clientWidth);
     bindNodeEvents();
@@ -19707,12 +20913,14 @@ function bindMinimaxNodeControls(el, node){
                         ? capabilityUiText(`提示词最多 ${state.maxChars} 个字符`,`Prompt limit: ${state.maxChars} characters`)
                         : capabilityUiText('请输入当前 Clip 的提示词','Enter a prompt for this Clip');
                     else run.title = capabilityUiText('生成当前 Clip','Generate selected Clip');
+                    scheduleDirectorCost(node,run);
                 }
             }
             scheduleSave();
         };
     }
     el.querySelectorAll('[data-minimax-run]').forEach(btn => {
+        if(!isMiniMaxDirectorNode(node))scheduleDirectorCost(node,btn);
         btn.onclick = e => {
             e.preventDefault();
             e.stopPropagation();
@@ -20410,7 +21618,7 @@ function bindNodeEvents(){
         el.onclick = e => {
             if(e.target.closest?.('.media-text-inline-editor')) return;
             e.stopPropagation();
-            if(Date.now() < suppressNodeClickUntil) return;
+            if(didPan || Date.now() < suppressNodeClickUntil) return;
             const node = nodes.find(n => n.id === id);
             hideRunTimerForNode(node);
             const alreadySelected = selectedId === id && selectedIds.length === 0 && selectedImage.nodeId === '';
@@ -20478,14 +21686,6 @@ function bindNodeEvents(){
                 e.preventDefault();
                 e.stopPropagation();
                 runSmartNodeToolbarAction(btn.dataset.nodeId || id, btn.dataset.smartNodeAction);
-            });
-        });
-        el.querySelectorAll('[data-result-version]').forEach(btn => {
-            btn.addEventListener('mousedown', e => { e.preventDefault(); e.stopPropagation(); }, true);
-            btn.addEventListener('click', e => {
-                e.preventDefault();
-                e.stopPropagation();
-                applySmartGenerationVersion(nodes.find(node => node.id === (btn.dataset.nodeId || id)), Number(btn.dataset.resultVersion));
             });
         });
         el.querySelectorAll('[data-smart-group-action]').forEach(btn => {
@@ -20729,6 +21929,7 @@ function bindNodeEvents(){
             capturePendingUndo();
         }));
         const beginNodeDrag = e => {
+            if(isSmartGroupNode(nodeForControls) && !e.target.closest('.smart-group-drag-bar')) return;
             if(e.button !== 0 || e.target.closest('.node-tools-menu, [data-creation-title], .mini-x, .smart-node-floating-menu, .node-resize-handle, .thumb-item, .node-port, .prompt-node-control, select, input, textarea, button')) return;
             if(e.target.closest('.prompt-node-pill, textarea:not(.prompt-node-text)')) return;
             e.preventDefault(); e.stopPropagation();
@@ -20738,10 +21939,12 @@ function bindNodeEvents(){
             if(!node) return;
             capturePendingUndo();
             if(e.altKey) node = duplicateForAltDrag(node, e.shiftKey);
-            let dragIds = selectedIds.includes(node.id) ? selectedIds.slice() : [node.id];
+            let dragIds = [node.id];
             if(isSmartGroupNode(node)){
                 const memberIds = smartGroupMembers(node).map(member => member.id);
-                dragIds = Array.from(new Set([...dragIds, ...memberIds]));
+                dragIds.push(...memberIds);
+            } else if(selectedIds.includes(node.id)){
+                dragIds = nodes.filter(item => selectedIds.includes(item.id) && !isSmartGroupNode(item)).map(item => item.id);
             }
             const group = dragIds.map(dragId => {
                 const n = nodes.find(x => x.id === dragId);
@@ -20860,12 +22063,19 @@ function setDropHighlight(targetId){
     const el = world.querySelector(`.image-node[data-id="${targetId}"]`);
     if(el) el.classList.add('drop-target');
 }
-function deleteNode(id){
-    if((nodes.find(n=>n.id===id)?.creationTasks || []).some(t=>!['succeeded','partially_succeeded','failed','cancelled'].includes(t.runStatus))){ toast(capabilityUiText('请先停止该节点的运行任务','Stop this node’s active tasks first')); return; }
+function deleteCanvasNodes(ids){
+    const requested = new Set(ids);
+    const removable = nodes.filter(node => requested.has(node.id) && !(node.creationTasks || []).some(
+        task => !['succeeded','partially_succeeded','failed','cancelled'].includes(task.runStatus)
+    ));
+    const deleteIds = new Set(removable.map(node => node.id));
+    if(nodes.some(node => requested.has(node.id) && !deleteIds.has(node.id))){
+        toast(capabilityUiText('运行中的节点已保留，请先停止任务','Nodes with active tasks were kept. Stop their tasks first.'));
+    }
+    if(!deleteIds.size) return;
     pushUndo();
-    const deleteIds = new Set([id]);
     nodes.forEach(node => {
-        if(isHistoryGroupNode(node) && node.historyFor === id) deleteIds.add(node.id);
+        if(isHistoryGroupNode(node) && deleteIds.has(node.historyFor)) deleteIds.add(node.id);
     });
     nodes = nodes.filter(node => !deleteIds.has(node.id));
     if(canvas) canvas.connections = (canvas.connections || []).filter(c => !deleteIds.has(c.from) && !deleteIds.has(c.to));
@@ -20874,7 +22084,7 @@ function deleteNode(id){
         if(isSmartGroupNode(node) && Array.isArray(node.items)) node.items = node.items.filter(itemId => !deleteIds.has(itemId));
     });
     pruneDisconnectedMentionTokensForAllNodes();
-    if(selectedId === id) selectedId = '';
+    if(deleteIds.has(selectedId)) selectedId = '';
     selectedIds = selectedIds.filter(selected => !deleteIds.has(selected));
     if(deleteIds.has(selectedImage.nodeId)) selectedImage = {nodeId:'', index:-1};
     render();
@@ -20906,7 +22116,7 @@ function clearNodeMediaBeforeDelete(id){
 }
 function deleteNodeFromButton(id){
     if(clearNodeMediaBeforeDelete(id)) return;
-    deleteNode(id);
+    deleteCanvasNodes([id]);
 }
 function disconnectConnection(index){
     disconnectConnections([index]);
@@ -23479,7 +24689,7 @@ function smartNodeFocusBounds(nodeId){
         bounds = {x:left, y:top, width:right - left, height:bottom - top};
     };
     includeElement(nodeEl);
-    nodeEl?.querySelectorAll('.node-head,.result-version-switcher,.smart-node-floating-menu,.smart-popover,.model-popover,.capability-param-popover,[role="dialog"]').forEach(includeElement);
+    nodeEl?.querySelectorAll('.node-head,.smart-node-floating-menu,.smart-popover,.model-popover,.capability-param-popover,[role="dialog"]').forEach(includeElement);
     document.querySelectorAll(`[data-smart-node-id="${CSS.escape(nodeId)}"]`).forEach(includeElement);
     return bounds;
 }
@@ -24355,60 +25565,29 @@ function loadPromptDraft(subject){
 function positionComposerForNode(node){
     if(!node || !composer || !shell) return;
     const rect = nodeRect(node);
-    if(isSmartExecutionNode(node)||isSmartMaterialNode(node)){
-        composer.classList.add("screen-ui");
-        const scale=safeScale(viewport.scale),width=Math.min(620,Math.max(280,shell.clientWidth-28));
-        composer.style.width=width+'px';composer.style.transform=`scale(${1/scale})`;composer.style.transformOrigin='0 0';
-        composer.style.height='';composer.style.maxHeight=Math.max(240,shell.clientHeight-100)+'px';
-        const leftScreen=Math.max(14,Math.min(viewport.x+(rect.x+rect.width/2)*scale-width/2,shell.clientWidth-width-14));
-        composer.style.left=(leftScreen-viewport.x)/scale+'px';composer.style.top=(rect.y+rect.height+14/scale)+'px';
-        composer.style.setProperty('--ai-app-param-list-max-height',Math.max(80,shell.clientHeight-350)+'px');
-        if(node.type===SMART_NODE_TYPES.aiApp){
-            const limit=Math.max(240,Math.min(680,shell.clientHeight-100));
-            const below=viewport.y+(rect.y+rect.height)*scale+14;
-            const remaining=shell.clientHeight-below-14;
-            const height=remaining>=260?Math.min(limit,remaining):limit;
-            const top=Math.max(64,Math.min(below,shell.clientHeight-height-14));
-            composer.style.top=(top-viewport.y)/scale+'px';
-            composer.style.height=height+'px';composer.style.maxHeight=height+'px';
-            composer.style.setProperty('--ai-app-param-list-max-height',Math.max(60,height-220)+'px');
-        }
-        composer.classList.remove('composer-side','composer-above');return;
-    }
-    composer.classList.remove('screen-ui');composer.style.transform='';composer.style.maxHeight='';
-    const gap = 14;
-    const safeScreen = 14;
     const scale = safeScale(viewport.scale);
-    const maxWorldWidth = Math.max(280, (shell.clientWidth - safeScreen * 2) / scale);
-    const visibleLeft = (safeScreen - viewport.x) / scale;
-    const visibleRight = (shell.clientWidth - safeScreen - viewport.x) / scale;
-    const visibleTop = (safeScreen - viewport.y) / scale;
-    const visibleBottom = (shell.clientHeight - safeScreen - viewport.y) / scale;
-    const forceBelow = isSmartExecutionNode(node) || isSmartMaterialNode(node);
-    const cardW = Math.min(forceBelow ? Math.max(420, Math.min(760, rect.width)) : 540, maxWorldWidth);
-    composer.style.width = `${cardW}px`;
-    const availableBelow = Math.max(1, visibleBottom - (rect.y + rect.height + gap));
+    // Only the canvas artwork follows the full zoom range.
+    const uiScale = Math.max(.8, Math.min(1, scale / .36));
+    const width = Math.min(node.type === SMART_NODE_TYPES.aiApp ? 620 : 820, (shell.clientWidth - 28) / uiScale);
+    const screenWidth = width * uiScale;
+    const center = viewport.x + (rect.x + rect.width / 2) * scale;
+    const left = Math.max(14, Math.min(center - screenWidth / 2, shell.clientWidth - screenWidth - 14));
+    const bottom = viewport.y + (rect.y + rect.height) * scale;
+    const room = (shell.clientHeight - bottom - 28) / uiScale;
+    composer.classList.add('screen-ui');
+    composer.classList.remove('composer-side','composer-above');
+    composer.style.width = width + 'px';
+    composer.style.transformOrigin = '0 0';
+    composer.style.transform = `scale(${uiScale / scale})`;
+    composer.style.left = (left - viewport.x) / scale + 'px';
+    composer.style.top = (rect.y + rect.height + 14 / scale) + 'px';
     composer.style.height = '';
-    composer.style.setProperty('--ai-app-param-list-max-height', `${Math.max(60, availableBelow - 180)}px`);
-    let cardH = Math.max(1, composer.offsetHeight || composer.getBoundingClientRect().height / scale || 1);
-    if(node.type === SMART_NODE_TYPES.aiApp && availableBelow >= 180 && cardH > availableBelow){
-        composer.style.height = `${availableBelow}px`;
-        cardH = availableBelow;
+    composer.style.maxHeight = '';
+    if(node.type === SMART_NODE_TYPES.aiApp){
+        const height = Math.max(220, Math.min(680, room));
+        composer.style.height = height + 'px';
+        composer.style.setProperty('--ai-app-param-list-max-height', Math.max(60,height-175) + 'px');
     }
-    const belowTop = rect.y + rect.height + gap;
-    const aboveTop = rect.y - gap - cardH;
-    const hasRoomBelow = belowTop + cardH <= visibleBottom;
-    const hasRoomAbove = aboveTop >= visibleTop;
-    let top;
-    let left;
-    top = forceBelow ? belowTop : (hasRoomBelow || !hasRoomAbove ? belowTop : aboveTop);
-    left = rect.x + rect.width / 2 - cardW / 2;
-    left = Math.min(Math.max(left, visibleLeft), Math.max(visibleLeft, visibleRight - cardW));
-    if(!forceBelow) top = Math.min(Math.max(top, visibleTop), Math.max(visibleTop, visibleBottom - cardH));
-    composer.style.left = `${left}px`;
-    composer.style.top = `${top}px`;
-    composer.classList.remove('composer-side');
-    composer.classList.toggle('composer-above', !forceBelow && top < rect.y);
 }
 function setSmartNodeOverlayOwner(element, nodeId=''){
     if(!element) return;
@@ -24508,6 +25687,7 @@ function updateComposer(){
     } else {
         scheduleDynamicParamsRefresh(140);
     }
+    scheduleRunCostEstimate();
 }
 function inputThumbLabel(kind, count){
     const keys = {
@@ -25007,23 +26187,21 @@ function smartImageFilesFromDataTransfer(dataTransfer){
     return [...(dataTransfer?.files || [])].filter(isSupportedUploadFile);
 }
 async function smartResponseErrorMessage(response, fallback='请求失败'){
+    const status = Number(response.status);
+    const fallbackMessage = status ? fallback + '（HTTP ' + status + '）' : fallback;
     try {
         const data = await response.clone().json();
         const detail = data.detail ?? data.error ?? data.message;
-        if(typeof detail === 'string') return detail || fallback;
-        if(Array.isArray(detail)) return detail.map(item => item?.msg || item?.message || String(item)).join('\n') || fallback;
+        if(typeof detail === 'string') return detail.trim() || fallbackMessage;
+        if(Array.isArray(detail)) return detail.map(item => item?.msg || item?.message || String(item)).join('\n') || fallbackMessage;
         if(detail && typeof detail === 'object'){
             return capabilityUiText(
-                String(detail.message || detail.message_en || fallback),
-                String(detail.message_en || detail.message || fallback)
+                String(detail.message || detail.message_en || fallbackMessage),
+                String(detail.message_en || detail.message || fallbackMessage)
             );
         }
     } catch(_) {}
-    try {
-        const text = await response.text();
-        if(text) return text;
-    } catch(_) {}
-    return fallback;
+    return fallbackMessage;
 }
 function smartDropDataTypes(dataTransfer){
     return [...(dataTransfer?.types || [])].map(type => String(type || ''));
@@ -25144,6 +26322,7 @@ async function uploadFiles(files){
     const supported = [...(files || [])].filter(isSupportedUploadFile).slice(0, SMART_UPLOAD_MAX);
     if(!supported.length) return [];
     const form = new FormData();
+    if(canvasId && !supportsOutputPorts) form.append('canvas_id', canvasId);
     supported.forEach(file => form.append('files', file, file.name || 'media'));
     const data = await fetch('/api/ai/upload', {method:'POST', body:form}).then(async r => {
         if(!r.ok) throw new Error((await r.text()) || tr('smart.toastUploadFail'));
@@ -25363,12 +26542,13 @@ function pendingBoxSize(count, options={}){
     return {w, h};
 }
 function mentionTokenHtml(img){
-    if(!hasMentionReferenceContent(img)) return '';
+    if(!hasMentionReferenceContent(img) && !img.modelTextMarker) return '';
     const kind = mediaKindForItem(img);
     const name = img.alias || img.name || (kind === 'text' ? '文本' : kind === 'audio' ? '音频' : kind === 'video' ? '视频' : '图片');
     const text = SMART_NODE_CONTRACT.textContentForMediaItem(img);
     const media = mentionTokenMediaHtml(img, kind);
-    return `<span class="mention-image-token" contenteditable="false" data-url="${escapeHtml(img.url || '')}" data-kind="${escapeHtml(kind)}" data-name="${escapeHtml(name)}" data-text="${escapeHtml(text)}" data-node-id="${escapeHtml(img.nodeId || '')}" data-source-node-id="${escapeHtml(inputReferenceSourceNodeId(img))}" data-image-index="${escapeHtml(img.imageIndex ?? '')}" data-asset-uris="${escapeHtml(JSON.stringify(img.asset_uris || {}))}">${media}<span>${escapeHtml(name)}</span></span>`;
+    const markerAttr=img.modelTextMarker?` data-model-text-marker="${escapeAttr(img.modelTextMarker)}"`:'';
+    return `<span class="mention-image-token" contenteditable="false"${markerAttr} data-url="${escapeAttr(img.url || '')}" data-kind="${escapeAttr(kind)}" data-name="${escapeAttr(name)}" data-text="${escapeAttr(text)}" data-node-id="${escapeAttr(img.nodeId || '')}" data-source-node-id="${escapeAttr(inputReferenceSourceNodeId(img))}" data-image-index="${escapeAttr(img.imageIndex ?? '')}" data-asset-uris="${escapeAttr(JSON.stringify(img.asset_uris || {}))}">${media}<span>${escapeHtml(name)}</span></span>`;
 }
 function mentionTokenMediaHtml(img, kind=mediaKindForItem(img)){
     if(kind === 'text'){
@@ -25413,7 +26593,13 @@ function promptHtmlWithMentionTokens(text, refs=[]){
     return html;
 }
 function snapshotRunMeta(prompt, sourceId, displayPrompt='', refs=[]){
+    let costEstimate=null;
+    try{
+        const source=nodes.find(item=>item.id===sourceId);
+        if(source)costEstimate=runCostController.quoteFor(sourceId,canvasCostRequestForNode(source));
+    }catch(_error){}
     return {
+        costEstimate,
         prompt,
         displayPrompt:displayPrompt || promptPlainText() || prompt,
         promptHtml: promptInput ? promptInput.innerHTML : '',
@@ -25427,6 +26613,9 @@ function snapshotRunMeta(prompt, sourceId, displayPrompt='', refs=[]){
 }
 function attachRunMeta(targetNode, meta){
     if(!targetNode || !meta) return;
+    targetNode.runCostEstimate=cloneSmartSettings(meta.costEstimate||null);
+    delete targetNode.runSettledCost;
+    delete targetNode.runSettledCosts;
     const recordedInputRefs = Array.isArray(meta.inputRefs) && meta.inputRefs.length ? meta.inputRefs : (meta.promptRefs || []);
     targetNode.runPrompt = meta.displayPrompt || meta.promptText || meta.prompt;
     targetNode.runModelPrompt = meta.prompt;
@@ -25731,7 +26920,9 @@ function outputImagesForConnection(connection, consume=false, ctx=smartLoopConte
     if(isSmartResultGroupNode(source)){
         return annotate(SMART_NODE_CONTRACT.resultGroupMediaForConnection(source, connection, id => nodes.find(item => item.id === id)).filter(hasMentionReferenceContent));
     }
-    if(connection.sourceVersionId) return annotate(CanvasCreation.references(source, connection));
+    if(connection.sourceVersionId) return annotate(CanvasCreation.references(source, connection).map((item,index)=>({
+        ...item,nodeId:item.nodeId||source.id,imageIndex:item.imageIndex??index
+    })));
     return annotate(outputImagesForNode(source, consume, ctx));
 }
 function selfReferenceImagesForNode(node, consume=false, ctx=smartLoopContext){
@@ -25746,7 +26937,11 @@ function textForNode(node, ctx=smartLoopContext){
     return '';
 }
 function promptInputNodesFor(node){
-    return inputNodesFor(node).filter(input => input?.type === 'smart-prompt' || input?.type === 'smart-loop' || input?.type === 'smart-group' || ((isSmartMaterialNode(input) || isSmartExecutionNode(input)) && SMART_NODE_CONTRACT.textContentForNode(input)));
+    const edges=upstreamConnectionsForKinds(node,['input']);
+    const named=new Set(edges.filter(isModelTextBinding).map(edge=>edge.from));
+    const shared=new Set(edges.filter(edge=>!isModelTextBinding(edge)).map(edge=>edge.from));
+    return inputNodesFor(node).filter(input=>(!named.has(input.id)||shared.has(input.id))&&
+        (input?.type === 'smart-prompt' || input?.type === 'smart-loop' || input?.type === 'smart-group' || ((isSmartMaterialNode(input) || isSmartExecutionNode(input)) && SMART_NODE_CONTRACT.textContentForNode(input))));
 }
 function inputPromptTextFor(node, ctx=smartLoopContext, excludedSourceNodeIds=new Set()){
     const excluded = excludedSourceNodeIds instanceof Set ? excludedSourceNodeIds : new Set(excludedSourceNodeIds || []);
@@ -25946,12 +27141,24 @@ function uniqueReferenceImages(images){
     });
     return refs;
 }
+function orderedPromptReferences(node,base,primary){
+    const fieldMedia=modelFieldMedia(node,base);
+    const fieldUrls=new Set(fieldMedia.map(item=>item.url));
+    return orderedInputReferencesForNode(node,uniqueReferenceImages([
+        ...base,...fieldMedia,...primary.filter(item=>!fieldUrls.has(item.url))
+    ]));
+}
 function visibleReferenceImagesFor(node){
     const base = defaultReferenceImagesFor(node);
-    return orderedInputReferencesForNode(node, uniqueReferenceImages([...base, ...collectMentionedImagesFromPrompt()]));
+    const primary=node?.id===activeComposerNode()?.id?collectMentionedImagesFromPrompt():[];
+    return orderedPromptReferences(node,base,primary);
 }
 function inputMentionCandidateImages(node){
-    const current = node ? orderedInputReferencesForNode(node, [...lineImagesFor(node), ...manualReferenceImagesFor(node)]) : [];
+    if(!node)return [];
+    const promptSources=upstreamConnectionsForKinds(node,['input']).filter(edge=>!isModelTextBinding(edge))
+        .map(edge=>nodes.find(source=>source.id===edge.from && source.type==='smart-prompt')).filter(Boolean)
+        .map(source=>({kind:'text',text:textForNode(source),nodeId:source.id,inputSourceNodeId:source.id,imageIndex:0,name:source.title}));
+    const current = orderedInputReferencesForNode(node, [...lineImagesFor(node), ...promptSources, ...manualReferenceImagesFor(node)]);
     const seen = new Set();
     const unique = current.filter(img => {
         const key = inputRefKey(img);
@@ -25974,6 +27181,9 @@ function assetRegisteredUris(item){
     });
     return out;
 }
+function mentionableAsset(item){
+    return assetMediaKind(item)!=='workflow' && hasMentionReferenceContent(assetNodeImageFromItem(item));
+}
 function assetMentionCandidateImages(categoryId=''){
     const cats = assetCategories('image');
     const cat = cats.find(c => c.id === categoryId) || assetCategoryForMention();
@@ -25981,18 +27191,15 @@ function assetMentionCandidateImages(categoryId=''){
     mentionAssetCategoryId = cat.id;
     const items = (cat.items || []).map(item => ({...item, categoryName:cat.name || '', categoryId:cat.id}));
     const seen = new Set();
-    const unique = items.filter(item => {
-        if(!item?.url || seen.has(item.url)) return false;
-        seen.add(item.url);
+    const unique = items.filter(mentionableAsset).map(item=>({
+        ...assetNodeImageFromItem(item), role:'asset', categoryName:item.categoryName,
+        asset_uris:{...item.asset_uris,...assetRegisteredUris(item)}
+    })).filter(ref=>{
+        const key=inputRefKey(ref);
+        if(seen.has(key))return false;
+        seen.add(key);
         return true;
-    }).map(item => ({
-        url:item.url,
-        kind:assetMediaKind(item),
-        name:item.name || '素材',
-        role:'asset',
-        categoryName:item.categoryName || '',
-        asset_uris:assetRegisteredUris(item)
-    }));
+    });
     return numberedReferenceItems(unique).map((item, index) => ({
         ...item,
         mentionId:`asset_${index}_${Math.random().toString(36).slice(2, 7)}`
@@ -26011,20 +27218,22 @@ function closeMentionPicker(){
     mentionPicker.style.left = '';
     mentionPicker.style.top = '';
     mentionAnchorEl = null;
+    mentionEditor = null;
+    mentionRange = null;
     mentionInsertMode = 'token';
     if(selectedNode()) renderInputThumbsRow(selectedNode());
 }
-function saveMentionRange(){
+function saveMentionRange(editor=promptInput){
     const sel = window.getSelection();
-    if(sel && sel.rangeCount && promptInput.contains(sel.anchorNode)){
+    if(sel && sel.rangeCount && editor.contains(sel.anchorNode)){
         mentionRange = sel.getRangeAt(0).cloneRange();
     }
 }
-function textBeforeCaret(){
+function textBeforeCaret(editor=promptInput){
     const sel = window.getSelection();
-    if(!sel || !sel.rangeCount || !promptInput.contains(sel.anchorNode)) return '';
+    if(!sel || !sel.rangeCount || !editor.contains(sel.anchorNode)) return '';
     const range = sel.getRangeAt(0).cloneRange();
-    range.selectNodeContents(promptInput);
+    range.selectNodeContents(editor);
     range.setEnd(sel.anchorNode, sel.anchorOffset);
     return range.toString();
 }
@@ -26033,12 +27242,12 @@ function renderMentionPicker(source){
     const inputItems = inputMentionCandidateImages(node);
     const assetLibs = assetLibraries();
     if(!activeAssetLibraryId || !assetLibs.some(lib => lib.id === activeAssetLibraryId)) activeAssetLibraryId = assetLibrary.active_library_id || assetLibs[0]?.id || '';
-    const libraryWithMentionAssets = assetLibs.find(lib => (lib.categories || []).some(cat => (cat.type || 'image') === 'image' && (cat.items || []).some(item => item?.url)));
+    const libraryWithMentionAssets = assetLibs.find(lib => (lib.categories || []).some(cat => (cat.type || 'image') === 'image' && (cat.items || []).some(mentionableAsset)));
     const assetCats = assetCategories('image');
     const hasInput = inputItems.length > 0;
     const hasAssets = Boolean(libraryWithMentionAssets);
     mentionSource = source || (hasInput ? 'input' : 'asset');
-    if(mentionSource === 'asset' && hasAssets && !assetCats.some(cat => (cat.items || []).some(item => item?.url)) && libraryWithMentionAssets){
+    if(mentionSource === 'asset' && hasAssets && !assetCats.some(cat => (cat.items || []).some(mentionableAsset)) && libraryWithMentionAssets){
         activeAssetLibraryId = libraryWithMentionAssets.id;
         activeAssetCategoryId = '';
         mentionAssetCategoryId = '';
@@ -26093,8 +27302,8 @@ function renderMentionPicker(source){
     } else {
         placeMentionPickerInPromptRow();
     }
-    positionMentionPickerAtCaret();
     mentionPicker.classList.add('open');
+    positionMentionPickerAtCaret();
     mentionPicker.querySelectorAll('[data-mention-source]').forEach(btn => {
         btn.addEventListener('mousedown', e => {
             e.preventDefault(); e.stopPropagation();
@@ -26151,6 +27360,7 @@ function setPromptCaretToEnd(){
 }
 function toggleAssetMentionPickerFromThumbs(){
     if(!selectedNode()) return;
+    mentionEditor=null;
     if(mentionInsertMode === 'manual-ref'){
         closeMentionPicker();
         return;
@@ -26253,7 +27463,7 @@ function positionMentionPickerAtCaret(){
     const rowRect = row.getBoundingClientRect();
     if(mentionAnchorEl){
         const anchorRect = mentionAnchorEl.getBoundingClientRect();
-        const scale = (typeof viewport !== 'undefined' && Number(viewport?.scale)) || 1;
+        const scale = rowRect.width / row.offsetWidth || 1;
         const safeScale = scale > 0 ? scale : 1;
         const pickerWidth = mentionPicker.offsetWidth || 340;
         const base = mentionPicker.offsetParent || mentionPicker.parentElement || row;
@@ -26272,10 +27482,9 @@ function positionMentionPickerAtCaret(){
         const range = sel.getRangeAt(0).cloneRange();
         caretRect = range.getClientRects()[0] || range.getBoundingClientRect();
     }
-    const inputRect = promptInput.getBoundingClientRect();
-    // composer 在 world 里被 viewport.scale 缩放过，getBoundingClientRect 返回的是缩放后的屏幕像素，
-    // 而 style.left/top 是逻辑像素 → 需要除以 scale 才能正确还原 caret 的逻辑坐标
-    const scale = (typeof viewport !== 'undefined' && Number(viewport?.scale)) || 1;
+    const inputRect = (mentionEditor||promptInput).getBoundingClientRect();
+    // The composer counter-scales the canvas. Measure its actual screen-to-layout ratio.
+    const scale = rowRect.width / row.offsetWidth || 1;
     const safeScale = scale > 0 ? scale : 1;
     const rowLogicalWidth = rowRect.width / safeScale;
     const pickerWidth = mentionPicker.offsetWidth || 340;
@@ -26287,67 +27496,70 @@ function positionMentionPickerAtCaret(){
     mentionPicker.style.left = `${left}px`;
     mentionPicker.style.top = `${top}px`;
 }
-function maybeOpenMentionPicker(){
-    saveMentionRange();
-    const before = textBeforeCaret();
-    if(/@$/.test(before)) showMentionPicker();
+function maybeOpenMentionPicker(event){
+    if(event?.isComposing || event?.key==='Escape' || ['ArrowDown','ArrowUp','Enter'].includes(event?.key))return;
+    const editor=event?.currentTarget||promptInput;
+    if(!editor.isContentEditable)return;
+    mentionEditor=editor;
+    saveMentionRange(editor);
+    if(/[@＠]$/.test(textBeforeCaret(editor)))showMentionPicker();
     else closeMentionPicker();
+}
+function handleMentionEditorKey(event){
+    if(event.isComposing || event.keyCode===229 || event.shiftKey)return;
+    const editor=event.currentTarget;
+    if(event.key===' ' && /[@＠]$/.test(textBeforeCaret(editor))){
+        event.preventDefault();mentionEditor=editor;saveMentionRange(editor);showMentionPicker();return;
+    }
+    if(mentionEditor!==editor || !mentionPicker.classList.contains('open'))return;
+    if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeMentionPicker();return;}
+    if(!['ArrowDown','ArrowUp','Enter'].includes(event.key))return;
+    const buttons=[...mentionPicker.querySelectorAll('[data-mention-index]')];
+    if(!buttons.length)return;
+    event.preventDefault();event.stopPropagation();
+    let index=buttons.findIndex(button=>button.classList.contains('active'));
+    if(event.key==='Enter'){insertMentionToken(mentionPicker._items[Math.max(0,index)]);return;}
+    index=index<0?(event.key==='ArrowDown'?0:buttons.length-1):(index+(event.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length;
+    buttons.forEach((button,i)=>button.classList.toggle('active',i===index));
+    buttons[index].scrollIntoView({block:'nearest'});
 }
 function insertMentionToken(img){
     if(!hasMentionReferenceContent(img)) return;
-    promptInput.focus();
+    const editor=mentionEditor||promptInput;
+    if(!editor.isConnected || !editor.isContentEditable || !mentionRange || !editor.contains(mentionRange.commonAncestorContainer))return;
+    const range=mentionRange.cloneRange();
+    editor.focus({preventScroll:true});
     const sel = window.getSelection();
-    if(mentionRange){
-        sel.removeAllRanges();
-        sel.addRange(mentionRange);
+    // Locate the trigger at the saved caret, including a caret just after a text node.
+    if(range.startContainer.nodeType===Node.ELEMENT_NODE && range.startOffset){
+        const previous=range.startContainer.childNodes[range.startOffset-1];
+        if(previous?.nodeType===Node.TEXT_NODE){range.setStart(previous,previous.length);range.collapse(true);}
     }
-    const range = sel.rangeCount ? sel.getRangeAt(0) : document.createRange();
-    let removedAt = false;
-    if(range.startContainer?.nodeType === Node.TEXT_NODE && range.startOffset > 0){
-        const text = range.startContainer.textContent || '';
-        if(text[range.startOffset - 1] === '@'){
-            range.setStart(range.startContainer, range.startOffset - 1);
-            range.deleteContents();
-            removedAt = true;
-        }
-    }
-    if(!removedAt) {
-        const walker = document.createTreeWalker(promptInput, NodeFilter.SHOW_TEXT);
-        let lastText = null;
-        while(walker.nextNode()) lastText = walker.currentNode;
-        if(lastText && /@$/.test(lastText.textContent || '')) {
-            lastText.textContent = lastText.textContent.slice(0, -1);
-            range.selectNodeContents(promptInput);
-            range.collapse(false);
-        }
-    }
-    const token = document.createElement('span');
-    token.className = 'mention-image-token';
-    token.contentEditable = 'false';
-    token.dataset.url = img.url || '';
-    token.dataset.kind = mediaKindForItem(img);
-    token.dataset.name = img.alias || img.name || (token.dataset.kind === 'text' ? '文本' : token.dataset.kind === 'audio' ? '音频' : token.dataset.kind === 'video' ? '视频' : '图片');
-    token.dataset.text = SMART_NODE_CONTRACT.textContentForMediaItem(img);
-    token.dataset.nodeId = img.nodeId || '';
-    token.dataset.sourceNodeId = inputReferenceSourceNodeId(img);
-    token.dataset.imageIndex = String(img.imageIndex ?? '');
-    token.dataset.assetUris = JSON.stringify(img.asset_uris || {});
-    token.innerHTML = `${mentionTokenMediaHtml(img, token.dataset.kind)}<span>${escapeHtml(token.dataset.name)}</span>`;
+    if(range.startContainer.nodeType!==Node.TEXT_NODE || !/[@＠]/.test(range.startContainer.data.charAt(range.startOffset-1)))return;
+    range.setStart(range.startContainer,range.startOffset-1);
+    range.deleteContents();
+    const template=document.createElement('template');
+    template.innerHTML=mentionTokenHtml(editor===promptInput?img:selectedModelReference(selectedNode(),img));
+    const token=template.content.firstElementChild;
     range.insertNode(token);
     bindSmartPreviewImageFallbacks(token);
-    const spacer = document.createTextNode(' ');
+    const spacer=document.createTextNode(' ');
     token.after(spacer);
-    range.setStartAfter(spacer);
+    range.setStart(spacer,spacer.length);
     range.collapse(true);
     sel.removeAllRanges();
     sel.addRange(range);
     closeMentionPicker();
-    promptInput.focus();
+    refreshIcons();
+    if(editor!==promptInput){
+        editor.dispatchEvent(new Event('input',{bubbles:true}));
+        return;
+    }
     savePromptDraftForCurrent();
     renderInputThumbsRow(selectedNode());
     scheduleSave();
 }
-function collectPromptParts(){
+function collectPromptParts(root=promptInput){
     const parts = [];
     const walk = node => {
         if(node.nodeType === Node.TEXT_NODE){
@@ -26368,12 +27580,12 @@ function collectPromptParts(){
             return;
         }
         const blockTags = new Set(['DIV','P','LI','SECTION','ARTICLE','HEADER','FOOTER','BLOCKQUOTE']);
-        const isBlock = node !== promptInput && blockTags.has(node.tagName);
+        const isBlock = node !== root && blockTags.has(node.tagName);
         if(isBlock && parts.length && parts[parts.length - 1]?.text && !/\n$/.test(parts[parts.length - 1].text)) parts.push({type:'text', text:'\n'});
         node.childNodes.forEach(walk);
         if(isBlock) parts.push({type:'text', text:'\n'});
     };
-    promptInput.childNodes.forEach(walk);
+    root.childNodes.forEach(walk);
     return parts;
 }
 function originalPromptTextFromParts(parts){
@@ -26387,15 +27599,15 @@ function originalPromptTextFromParts(parts){
     });
     return text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
-function buildPromptRequest(node, overrideDefaultImages=null, consumeDefault=false, ctx=smartLoopContext){
-    const parts = collectPromptParts();
+function buildPromptRequest(node, overrideDefaultImages=null, consumeDefault=false, ctx=smartLoopContext, options={}){
+    const parts = options.parts || collectPromptParts();
     const originalPrompt = originalPromptTextFromParts(parts);
     const blockedRefs = blockedInputRefKeys(node);
     const hasOverrideImages = Array.isArray(overrideDefaultImages);
     const filteredDefaultImages = (hasOverrideImages ? overrideDefaultImages : defaultReferenceImagesFor(node, consumeDefault, ctx))
         .filter(img => !blockedRefs.has(inputRefKey(img)));
     const mentionedMedia=parts.filter(part=>part.type==='image'&&part.url&&part.kind!=='text'&&!blockedRefs.has(inputRefKey(part)));
-    const defaultRefs = orderedInputReferencesForNode(node,uniqueReferenceImages([...filteredDefaultImages,...mentionedMedia])).filter(img => img?.url && mediaKindForItem(img) !== 'text');
+    const defaultRefs = orderedPromptReferences(node,filteredDefaultImages,mentionedMedia).filter(img => img?.url && mediaKindForItem(img) !== 'text');
     const refs = defaultRefs.map((img, index) => ({...img, role:`image_${index + 1}`}));
     let hasMentionToken = false;
     const refMap = new Map();
@@ -26431,12 +27643,22 @@ function buildPromptRequest(node, overrideDefaultImages=null, consumeDefault=fal
     });
     body = body.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     const groupPrompt = isSmartGroupNode(node) ? textForNode(node, ctx).trim() : '';
-    const inputPrompt = inputPromptTextFor(node, ctx).trim();
-    const effectiveInputPrompt = mentionedTextSourceNodeIds.size
-        ? inputPromptTextFor(node, ctx, mentionedTextSourceNodeIds).trim()
-        : inputPrompt;
+    const localSettings = node?.runSettings || settings;
+    const profile = modelTextProfileForNode(node,localSettings);
+    const values = capabilityParameterValues(profile,localSettings);
+    for(const [key] of modelTextInputSpecs(profile,localSettings)){
+        if(modelTextInputConnection(node,profile,key,ctx))continue;
+        for(const match of String(values[key]??'').matchAll(modelTextMentionPattern())){
+            if(match[2])mentionedTextSourceNodeIds.add(match[2]);
+            else if(match[3]){
+                const ref=readModelReference(match[3]);
+                if(ref?.kind==='text' && ref.nodeId)mentionedTextSourceNodeIds.add(ref.nodeId);
+            }
+        }
+    }
+    const effectiveInputPrompt = inputPromptTextFor(node, ctx, mentionedTextSourceNodeIds).trim();
     if(groupPrompt || effectiveInputPrompt) body = [groupPrompt, effectiveInputPrompt, body].filter(Boolean).join('\n\n');
-    if(!body && settings.engine === 'runninghub'){
+    if(!body && (options.sourceSettings||settings).engine === 'runninghub'){
         body = rhDefaultPromptSuggestion();
     }
     const displayPrompt = originalPrompt || body;
@@ -27354,6 +28576,7 @@ function syncCascadeRunButton(node=selectedNode()){
     cascadeRunBtn.innerHTML = runningForNode
         ? `<i data-lucide="square"></i><span>${escapeHtml(smartCascadeStopText(Boolean(loopRunState?.stopRequested)))}</span>`
         : `<i data-lucide="workflow"></i><span>${escapeHtml(tr('smart.loopRunAll'))}</span>`;
+    syncRunCostLabels();
     refreshIcons();
 }
 function loadNodePromptDraftToInput(node){
@@ -27536,7 +28759,8 @@ async function runCascadeStepIntoNode(sourceNode, targetNode, inputRefs, ctx=sma
     if(!sourceNode || !targetNode || !outputNode) return [];
     const requestNode = sourceNode?.type === 'smart-loop' ? targetNode : sourceNode;
     const previousSettings = cloneSmartSettings(settings);
-    const runSettings = smartLoopRoundSettings({...cloneSmartSettings(settings), ...cloneSmartSettings(smartSettingsForNode(requestNode) || {})}, ctx);
+    const runSettings = withConnectedModelTextInputs(requestNode,
+        smartLoopRoundSettings({...cloneSmartSettings(settings), ...cloneSmartSettings(smartSettingsForNode(requestNode) || {})}, ctx),ctx);
     settings = runSettings;
     const outpaintSize = validOutpaintSize(requestNode);
     const selfRefs = sourceNode?.type === 'smart-loop' ? [] : selfReferenceImagesForNode(sourceNode, false, ctx).filter(img => img?.url);
@@ -27635,7 +28859,7 @@ async function runCascadeStepIntoNode(sourceNode, targetNode, inputRefs, ctx=sma
             return [];
         }
         outputNode.running = false;
-        if(!e?.smartGenerationLogged) addSmartGenerationLog({run:runLog, outputs:[], runMs:nowMs() - runLogStart, error:e.message || String(e)});
+        if(!e?.smartGenerationLogged) addSmartGenerationLog({run:runLog, runRef:outputNode?.runRef, outputs:[], runMs:nowMs() - runLogStart, error:e.message || String(e)});
         render();
         throw e;
     }
@@ -27645,7 +28869,8 @@ async function runLoopRoundIntoSlot(loopNode, rootNode, outputSlot, loopIndex, c
     outputSlot = liveSmartNode(outputSlot);
     const previousSettings = cloneSmartSettings(settings);
     const edgeKey = `${rootNode.id}->${outputSlot.id}`;
-    const runSettings = smartLoopRoundSettings({...cloneSmartSettings(settings), ...cloneSmartSettings(smartSettingsForNode(rootNode) || {})}, ctx);
+    const runSettings = withConnectedModelTextInputs(rootNode,
+        smartLoopRoundSettings({...cloneSmartSettings(settings), ...cloneSmartSettings(smartSettingsForNode(rootNode) || {})}, ctx),ctx);
     settings = runSettings;
     try {
         const refsForRequest = outputImagesForNode(loopNode, true, ctx).filter(img => img?.url);
@@ -28082,7 +29307,12 @@ async function runGeneration(targetNode=null){
     const clientOperationId = createCanvasOperationId(node.id);
     const refs = request.refs;
     const previousSettings = cloneSmartSettings(settings);
-    const runSettings = smartSettingsForNode(node);
+    let runSettings;
+    try{
+        runSettings=withConnectedModelTextInputs(node,smartSettingsForNode(node));
+    }catch(error){
+        toast(error.message,{tone:'error'});return;
+    }
     settings = {...settings, ...cloneSmartSettings(runSettings || {})};
     if(!prompt && smartRunNeedsPrompt(settings)){
         settings = previousSettings;
@@ -28123,7 +29353,7 @@ async function runGeneration(targetNode=null){
         ? 'audio'
         : 'image';
     const runLog = smartRunSnapshot(node, prompt, refs, logKind);
-    rememberRecentSmartSettings(settings, node);
+    rememberRecentSmartSettings(smartSettingsForNode(node), node);
     const runLogStart = nowMs();
     const expectedCount = settings.engine === 'runninghub'
         ? 1
@@ -28299,8 +29529,8 @@ async function runGeneration(targetNode=null){
         }
         if(extracted) restoreFromExtraction(node, extracted);
         delete pendingNode._runMetaTargetId;
-        if(!e?.smartGenerationLogged) addSmartGenerationLog({run:runLog, outputs:[], runMs:nowMs() - runLogStart, error:e.message || String(e)});
-        errorToast((e.message || tr('smart.errRunFailed')).slice(0, 160));
+        if(!e?.smartGenerationLogged) addSmartGenerationLog({run:runLog, runRef:pendingNode?.runRef, outputs:[], runMs:nowMs() - runLogStart, error:e.message || String(e)});
+        errorToast(e.message || tr('smart.errRunFailed'), {log:false});
     } finally {
         if(isSmartExecutionNode(node) && pendingNode?.id) executionResultAbortControllers.delete(pendingNode.id);
         if(!apiConcurrentRun){
@@ -28346,7 +29576,7 @@ async function runPromptLLMNode(nodeId){
             runSettings.textFamilyId = textCapabilitySelection.family.family_id;
             runSettings.textModel = textCapabilitySelection.profile.model_id;
         } catch(error) {
-            errorToast((error.message || tr('smart.noVerifiedTextModel')).slice(0, 160), {node});
+            errorToast(error.message || tr('smart.noVerifiedTextModel'), {node});
             return;
         }
     } else {
@@ -28427,7 +29657,8 @@ async function runPromptLLMNode(nodeId){
         throwIfCanvasRunCancelled(runSubject);
         await submitCanvasRun(runSubject);
         await processCanvasRun(runSubject);
-        const generatedText = (result.text || '').trim();
+        if(isTextGenerator)CanvasCost.recordSettlement(runSubject,result?.task_id||'text',result);
+    const generatedText = (result.text || '').trim();
         if(!generatedText) throw new Error(tr('smart.promptLlmFailed'));
         if(!isTextGenerator){
             node.text = generatedText;
@@ -28501,7 +29732,7 @@ async function runPromptLLMNode(nodeId){
             if(pendingNode) removeEmptyRunPlaceholder(pendingNode);
         } else {
             await failCanvasRun(runSubject, e);
-            errorToast((e.message || tr('smart.promptLlmFailed')).slice(0, 160));
+            errorToast(e.message || tr('smart.promptLlmFailed'), {node:runSubject, runRef:runSubject.runRef});
         }
     } finally {
         if(pendingNode) executionResultAbortControllers.delete(pendingNode.id);
@@ -28514,6 +29745,8 @@ async function runSelectedNode(){
     if(!node || selectedNodeStopOperations.has(node.id)) return;
     if(activeRunsForExecutionNode(node).length) return stopSelectedNodeRuns(node);
     if(selectedNodeRunOperations.has(node.id) || hypitNodeRunOperations.has(node.id)) return;
+    const issue=activePickerInputIssue(node);
+    if(issue){errorToast(issue);return;}
     savePromptDraftForCurrent();
     // Register synchronously, before preflight or any asynchronous submission.
     const operation = Promise.resolve().then(() => node.type === SMART_NODE_TYPES.textGenerator
@@ -28720,11 +29953,12 @@ async function runApiGeneration(prompt, refs, runSettings=settings, runNode=null
     const inputRoles = capabilityInputRoles(refs, Boolean(prompt));
     const parameterIntent = capabilityParameterIntent(runSettings.provider_id, runSettings.model, 'image_generation', runSettings);
     const region = capabilityRegionForProvider(runSettings.provider_id, runSettings);
+    assertSelectedCapabilityRunParameters(runSettings.provider_id, runSettings.model, 'image_generation', runSettings, inputCounts, inputRoles, {prompt});
     const selection = resolveCapabilityForRun(runSettings.provider_id, 'image_generation', inputCounts, runSettings.imageFamilyId, runSettings.model, '', inputRoles, parameterIntent, region);
     const profile = selection.profile;
     runSettings.imageFamilyId = selection.family.family_id;
     runSettings.model = profile.model_id;
-    assertCapabilityRunParameters(profile, capabilityParameterSubmissionValues(profile, runSettings));
+    assertCapabilityRunParameters(profile, capabilityParameterSubmissionValues(profile, runSettings), inputCounts, inputRoles, {prompt});
     const effective = capabilityImageParameterValues(profile, runSettings);
     const payload = {
         prompt,
@@ -28765,6 +29999,7 @@ async function runApiGeneration(prompt, refs, runSettings=settings, runNode=null
         await failCanvasRun(activeRunNode, error);
         throw error;
     }
+    activeRunNode.runExpectedCostItems=count;
     await submitCanvasRun(activeRunNode, taskIds.join(','));
     if(submissionFailures.length) await recoverCanvasRun(activeRunNode, submissionFailures.join('\n'));
     return {taskIds, count, providerId:payload.provider_id, model:payload.model, region:payload.region || '', runRef:cloneSmartSettings(activeRunNode?.runRef || null), submissionFailures};
@@ -28798,6 +30033,8 @@ function runningHubPayloadError(stage, data, fallback, extra={}){
     return smartDetailedError(parts.join('：'), {stage, taskId, code, raw, ...(detailObj || {}), ...extra});
 }
 async function submitAndPollRunningHub(endpoint, body, runSettings=settings, runNode=null){
+    const queryRegion = body.region || runningHubRegion(runSettings);
+    const useWallet = body.useWallet ?? (runSettings.rhPayment === 'wallet');
     const submit = await fetch(endpoint, {
         method:'POST',
         headers:{'Content-Type':'application/json'},
@@ -28817,14 +30054,15 @@ async function submitAndPollRunningHub(endpoint, body, runSettings=settings, run
     const taskId = submit.taskId;
     if(!taskId) throw new Error(tr('smart.rhNoTaskId'));
     runSettings.rhTaskId = taskId;
+    const apiVersion = submit.apiVersion === 'v2' ? 'v2' : 'legacy';
+    runSettings.rhTaskApiVersion = apiVersion;
     await submitCanvasRun(runNode, taskId);
     await processCanvasRun(runNode);
-    const useWallet = runSettings.rhPayment === 'wallet';
     for(let index = 0; index < 720; index++){
         throwIfCanvasRunCancelled(runNode);
         await sleep(2500);
         throwIfCanvasRunCancelled(runNode);
-        const data = await fetch(`/api/runninghub/query?taskId=${encodeURIComponent(taskId)}&useWallet=${useWallet ? '1' : '0'}&region=${encodeURIComponent(runningHubRegion(runSettings))}`, {signal:executionResultAbortSignal(runNode)}).then(async response => {
+        const data = await fetch(`/api/runninghub/query?taskId=${encodeURIComponent(taskId)}&useWallet=${useWallet ? '1' : '0'}&region=${encodeURIComponent(queryRegion)}&apiVersion=${apiVersion}`, {signal:executionResultAbortSignal(runNode)}).then(async response => {
             const json = await response.clone().json().catch(async () => ({detail:await response.text().catch(() => '')}));
             if(!response.ok || json.success === false) throw runningHubPayloadError('查询', json, tr('smart.rhFailed'), {taskId});
             return json.data || json;
@@ -28835,7 +30073,7 @@ async function submitAndPollRunningHub(endpoint, body, runSettings=settings, run
             await finishCanvasRun(runNode, urls);
             return urls;
         }
-        if(data.status === 'FAILED') throw runningHubPayloadError('执行', data, data.failReason || tr('smart.rhFailed'), {taskId});
+        if(['FAILED', 'CANCELLED'].includes(data.status)) throw runningHubPayloadError('执行', data, data.failReason || tr('smart.rhFailed'), {taskId});
     }
     throw new Error(tr('smart.rhTimeout'));
 }
@@ -28877,7 +30115,7 @@ async function runRunningHubGeneration(prompt, refs, runSettings=settings, node=
     await queueCanvasRun(node);
     const nodeInfoList = await rhBuildNodeInfoList(media, runSettings, randomValues);
     const endpoint = '/api/runninghub/submit';
-    const body = {webappId:ref.id, nodeInfoList, useWallet:runSettings.rhPayment === 'wallet', region:runningHubRegion(runSettings)};
+    const body = {webappId:ref.id, nodeInfoList, useWallet:runSettings.rhPayment === 'wallet', region:runningHubRegion(runSettings), apiVersion:'v2'};
     runSettings.rhAppId = ref.id;
     delete runSettings.rhTaskId;
     delete runSettings.rhWorkflowId;
@@ -28920,16 +30158,18 @@ async function runApiVideoGeneration(prompt, refs, runSettings=settings, runNode
         const inputCounts = {text:prompt ? 1 : 0, image:refImages.length, video:refVideos.length, audio:refAudios.length};
         const inputRefs = [...refImages, ...refVideos.map(url => ({url, kind:'video'})), ...refAudios.map(url => ({url, kind:'audio'}))];
         const inputRoles = videoCapabilityInputRoles(inputRefs, runSettings, Boolean(prompt), currentProfile);
-        const parameterIntent = capabilityParameterIntent(runSettings.videoProvider, runSettings.videoModel, 'video_generation', runSettings);
+        const currentExecutionMode=videoExecutionModeFor(currentProfile, inputRefs, runSettings, Boolean(manualSmartVideoLink(runSettings)));
+        const parameterIntent = capabilityParameterIntent(runSettings.videoProvider, runSettings.videoModel, 'video_generation', runSettings, currentExecutionMode);
         const region = capabilityRegionForProvider(runSettings.videoProvider, runSettings);
-        parameterIntent.__execution_mode = videoExecutionModeFor(currentProfile, inputRefs, runSettings, Boolean(manualSmartVideoLink(runSettings)));
+        assertSelectedCapabilityRunParameters(runSettings.videoProvider, runSettings.videoModel, 'video_generation', runSettings, inputCounts, inputRoles, {prompt}, currentExecutionMode);
+        parameterIntent.__execution_mode = currentExecutionMode;
         const selection = resolveCapabilityForRun(runSettings.videoProvider, 'video_generation', inputCounts, runSettings.videoFamilyId, runSettings.videoModel, '', inputRoles, parameterIntent, region);
         const profile = selection.profile;
         runSettings.videoFamilyId = selection.family.family_id;
         runSettings.videoModel = profile.model_id;
-        assertCapabilityRunParameters(profile, capabilityParameterSubmissionValues(profile, runSettings));
-        const parameterValues = capabilityVideoParameterValues(profile, runSettings);
         const executionMode = videoExecutionModeFor(profile, inputRefs, runSettings);
+        assertCapabilityRunParameters(profile, capabilityVideoParameterSubmissionValues(profile, runSettings, executionMode), inputCounts, inputRoles, {prompt});
+        const parameterValues = capabilityVideoParameterValues(profile, runSettings, executionMode);
         const payload = window.SmartModelCapabilities.buildVideoRequest(profile, {
             prompt,
             provider_id: runSettings.videoProvider || 'comfly',
@@ -28961,6 +30201,7 @@ async function runApiVideoGeneration(prompt, refs, runSettings=settings, runNode
         const activeRunNode = runNode || activeSettingsSubject();
         await queueCanvasRun(activeRunNode);
         const result = await canvasModelClient.post('/api/canvas-video',payload,{signal:executionResultAbortSignal(activeRunNode)});
+        CanvasCost.recordSettlement(activeRunNode,result?.task_id||'video',result);
         if(result && result.jimeng_pending){
             await submitCanvasRun(activeRunNode, result.submit_id || '');
             await recoverCanvasRun(activeRunNode, result.message || '任务仍在排队，可继续查询');
@@ -28988,6 +30229,7 @@ async function runApiAudioMediaGeneration(prompt, refs, runSettings=settings, ru
     const inputRoles = capabilityInputRoles(referenceAudios.map(url => ({url, kind:'audio', role:'reference_audio'})), Boolean(prompt));
     const parameterIntent = capabilityParameterIntent(providerId, modelId, nodeType, runSettings);
     const region = capabilityRegionForProvider(providerId, runSettings);
+    assertSelectedCapabilityRunParameters(providerId, modelId, nodeType, runSettings, inputCounts, inputRoles, {prompt});
     const selection = resolveCapabilityForRun(providerId, nodeType, inputCounts, familyId, modelId, '', inputRoles, parameterIntent, region);
     const profile = selection.profile;
     if(isMusic){
@@ -29000,7 +30242,7 @@ async function runApiAudioMediaGeneration(prompt, refs, runSettings=settings, ru
     const parameterValues = isMusic
         ? capabilityParameterSubmissionValues(profile, runSettings)
         : capabilityAudioParameterValues(profile, runSettings, referenceAudio);
-    assertCapabilityRunParameters(profile, capabilityParameterSubmissionValues(profile, runSettings));
+    assertCapabilityRunParameters(profile, capabilityParameterSubmissionValues(profile, runSettings), inputCounts, inputRoles, {prompt});
     const payload = window.SmartModelCapabilities.buildAudioRequest(profile, {
         prompt,
         provider_id:providerId,
@@ -29029,6 +30271,7 @@ async function runApiAudioMediaGeneration(prompt, refs, runSettings=settings, ru
     const activeRunNode = runNode || activeSettingsSubject();
     await queueCanvasRun(activeRunNode);
     const result = await canvasModelClient.post(isMusic ? '/api/canvas-music' : '/api/canvas-audio',payload,{signal:executionResultAbortSignal(activeRunNode)});
+    CanvasCost.recordSettlement(activeRunNode,result?.task_id||mediaTask,result);
     const urls = resultMediaUrls(result);
     const outputKind = resultMediaKind(result, 'audio');
     await submitCanvasRun(activeRunNode, result?.task_id || '');
@@ -29398,6 +30641,44 @@ function smartDirectorGenericRunSettings(node, seg, refs=[]){
         aspectRatio:ratio,
         useFrameRoles:refs.filter(ref => ref.kind === 'image' && ['first_frame','last_frame'].includes(ref.role)).length > 0
     });
+}
+const directorQuoteControllers = new WeakMap();
+function scheduleDirectorCost(node,button){
+    if(!button||button.classList.contains('is-stop'))return;
+    const segment=smartMinimaxSelectedSegment(node);
+    let controller=directorQuoteControllers.get(button);
+    if(button.disabled||segment?.generation?.providerId!=='ai-money'){
+        controller?.clear();
+        return;
+    }
+    if(!controller){
+        controller=CanvasCost.create({
+            request:(payload,options)=>canvasModelClient.post('/api/canvas-cost-estimate',payload,options),
+            onChange:cost=>{
+                if(!button.isConnected||button.classList.contains('is-stop'))return;
+                const lang=window.StudioI18n?.lang?.()||'zh';
+                const label=capabilityUiText('生成 Clip','Generate Clip');
+                const suffix=CanvasCost.buttonLabel(cost,lang);
+                button.querySelector('span').textContent=suffix?`${label} · ${suffix}`:label;
+                if(cost.status!=='idle')button.title=CanvasCost.detail(cost,lang)||capabilityUiText('本次生成费用预估','Estimated cost for this clip');
+            }
+        });
+        directorQuoteControllers.set(button,controller);
+    }
+    try{
+        const refs=smartMinimaxRunRefs(node,segment);
+        const source=smartDirectorGenericRunSettings(node,segment,refs);
+        const profile=capabilityProfileFor(source.videoProvider,source.videoModel,'video_generation');
+        const mode=videoExecutionModeFor(profile,refs,source);
+        const inputs=canvasCostMediaInputs(smartMinimaxPrompt(node,segment),refs);
+        controller.update(`${node.id}:${segment.id}`,{
+            provider_id:source.videoProvider,model_id:source.videoModel,node_type:'video_generation',
+            family_id:profile.family_id,operation:profile.operation,inputs,
+            parameters:capabilityVideoParameterValues(profile,source,mode),count:1,
+        });
+    }catch(_error){
+        controller.clear();
+    }
 }
 function smartDirectorValidatePrompt(node, seg){
     if(isMiniMaxDirectorNode(node)) return;
@@ -30030,6 +31311,8 @@ async function resumeSmartPendingNode(node, logContext={}){
         const runMs = Math.max(0, nowMs() - Number(logContext.runLogStart || nowMs()));
         addSmartGenerationLog({
             run:logContext.run,
+            runRef:node.runRef,
+            localTaskId:task.taskId,
             outputs:[],
             runMs,
             error:message
@@ -30043,6 +31326,7 @@ async function resumeSmartPendingNode(node, logContext={}){
         if(task.failed && task.recoverTaskId) return;
         try {
             const result = await pollSmartCanvasTask(task.taskId);
+            CanvasCost.recordSettlement(node,task.taskId,result,node.runExpectedCostItems||tasks.length);
             finalizeSmartPendingTask(node, task.taskId, resultMediaUrls(result?.image_items?.length ? result.image_items : (result?.images?.length ? result.images : result)), task.kind || 'image');
             await appendCanvasRunResults(node, resultMediaUrls(result?.image_items?.length ? result.image_items : (result?.images?.length ? result.images : result)));
             render();
@@ -30101,7 +31385,7 @@ async function resumeSmartPendingNode(node, logContext={}){
             failures.push(e);
             logTaskFailure(e.message || tr('smart.errRunFailed'), task);
             if(e && typeof e === 'object') e.smartGenerationLogged = true;
-            errorToast((e.message || tr('smart.errRunFailed')).slice(0, 160));
+            errorToast(e.message || tr('smart.errRunFailed'), {node, log:!logContext?.run});
             render();
             scheduleSave();
         }
@@ -30151,6 +31435,7 @@ function finishSelection(event){
     selectedImage = {nodeId:'', index:-1};
     selectionState = null;
     selectionJustFinished = true;
+    shell.focus({preventScroll:true});
     selectionBox.style.display = 'none';
     render();
     setTimeout(() => { selectionJustFinished = false; }, 0);
@@ -30472,7 +31757,6 @@ function createNodeFromMenu(type){
         render();
         scheduleSave();
     }
-    if((type === 'material' || type === 'text-input') && created && !pendingConnection) beginSmartInlineTextEdit(created.id, 0);
     return created;
 }
 function setSpaceCanvasPanReady(ready){
@@ -30582,7 +31866,9 @@ shell.addEventListener('click', e => {
 }, true);
 shell.onmousedown = e => {
     if(zoomPreviewState && e.button === 0 && !e.target.closest('.composer,.smart-back,.asset-panel,.asset-toggle,.smart-log-toggle,.smart-shortcut-toggle,.smart-workflow-toggle,.log-modal,.shortcut-modal,.image-edit-modal,.create-menu,.smart-minimap')) return;
-    if(e.target.closest('.image-node,.smart-node-owned-overlay,.composer,.smart-back,.asset-panel,.asset-toggle,.smart-log-toggle,.smart-shortcut-toggle,.smart-workflow-toggle,.log-modal,.shortcut-modal,.create-menu,.smart-minimap')) return;
+    const nodeEl = e.target.closest('.image-node');
+    if(nodeEl && (!nodeEl.classList.contains('smart-group-node') || e.target.closest('.smart-group-drag-bar, .smart-node-floating-menu, button, .node-port, .node-resize-handle'))) return;
+    if(e.target.closest('.smart-node-owned-overlay,.composer,.smart-back,.asset-panel,.asset-toggle,.smart-log-toggle,.smart-shortcut-toggle,.smart-workflow-toggle,.log-modal,.shortcut-modal,.create-menu,.smart-minimap')) return;
     if(createMenuKeepOpenOnNextClick){
         createMenuKeepOpenOnNextClick = false;
         return;
@@ -30597,14 +31883,8 @@ shell.onmousedown = e => {
         eraseConnectionsAtPoint(e);
         return;
     }
-    if(e.button === 0 && isRKeyDown){
-        e.preventDefault();
-        didPan = false;
-        selectionState = {startScreen:{x:e.clientX, y:e.clientY}, startWorld:screenToWorld(e)};
-        updateSelectionBox(e);
-        return;
-    }
-    if(e.button === 0 && (e.ctrlKey || e.metaKey)){
+    if(e.button === 0 && (isRKeyDown || e.ctrlKey || e.metaKey)){
+        shell.focus({preventScroll:true});
         e.preventDefault();
         didPan = false;
         selectionState = {startScreen:{x:e.clientX, y:e.clientY}, startWorld:screenToWorld(e)};
@@ -31329,13 +32609,23 @@ window.addEventListener('keydown', e => {
         performUndo();
         return;
     }
-    if((e.key === 'Delete' || e.key === 'Backspace') && (selectedId || selectedIds.length) && !isEditableTarget(e.target)){
+    const canvasShortcutTarget = !e.defaultPrevented && !e.isComposing && !isEditableTarget(e.target)
+        && (e.target === document.body || e.target === window || e.target === document || shell.contains(e.target))
+        && !e.target.closest?.('[role="dialog"],dialog,.modal,.asset-panel,.create-menu')
+        && !document.querySelector('dialog[open]') && !imageEditModal.classList.contains('open');
+    if(canvasShortcutTarget && (e.ctrlKey || e.metaKey) && key === 'a' && !e.shiftKey && !e.altKey){
         e.preventDefault();
-        const ids = selectedIds.length ? selectedIds.slice() : [selectedId];
-        pushUndo();
-        ids.forEach(id => { undoSuppressed = true; deleteNode(id); undoSuppressed = false; });
+        selectedIds = nodes.map(node => node.id);
+        selectedId = selectedIds.length === 1 ? selectedIds[0] : '';
+        selectedImage = {nodeId:'', index:-1};
+        shell.focus({preventScroll:true});
         render();
-        scheduleSave();
+        return;
+    }
+    if(canvasShortcutTarget && (e.key === 'Delete' || e.key === 'Backspace') && (selectedId || selectedIds.length)){
+        e.preventDefault();
+        deleteCanvasNodes(selectedNodeIds());
+        return;
     }
     if((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'g' && !isEditableTarget(e.target)){
         e.preventDefault();
@@ -31442,6 +32732,26 @@ if(promptResize){
     });
 }
 runBtn.onclick = runSelectedNode;
+dynamicParams.addEventListener('click',event=>{
+    if(!event.target.closest('[data-canvas-cost-refresh]'))return;
+    event.preventDefault();event.stopPropagation();
+    runCostController.refresh();cascadeCostController.refresh();
+});
+window.addEventListener('studio-lang-change',syncRunCostLabels);
+window.addEventListener('laohu-account-status',()=>{
+    runCostController.clear();cascadeCostController.clear();scheduleRunCostEstimate();
+});
+window.addEventListener('focus',()=>{
+    runCostController.clear();cascadeCostController.clear();scheduleRunCostEstimate();
+});
+window.addEventListener('storage',()=>{
+    runCostController.clear();cascadeCostController.clear();scheduleRunCostEstimate();
+});
+document.addEventListener('visibilitychange',()=>{
+    if(document.visibilityState==='visible')scheduleRunCostEstimate();
+    else{runCostController.clear();cascadeCostController.clear();}
+});
+window.addEventListener('pagehide',()=>{runCostController.clear();cascadeCostController.clear();});
 cascadeRunBtn.onclick = () => {
     const node = selectedNode();
     const loopId = resolveSmartCascadeLoop(node?.id)?.node?.id || '';
@@ -31732,6 +33042,7 @@ if(promptPresetDelete) promptPresetDelete.onclick = () => {
 document.querySelectorAll('[data-asset-tab]').forEach(btn => {
     btn.onclick = () => {
         assetTab = btn.dataset.assetTab;
+        if(assetTab === 'result') void loadAssetLibrary();
         renderAssetLibrary();
     };
 });
@@ -31887,10 +33198,14 @@ function closeCreateMenuOnOutsidePointer(event){
 }
 document.addEventListener('pointerdown', closeCreateMenuOnOutsidePointer, true);
 function closeMentionPickerOnOutsidePointer(event){
-    if(event.target?.closest?.('.mention-picker,#promptInput,[data-input-add-reference]')) return;
+    if(event.target?.closest?.('.mention-picker,#promptInput,.model-prompt-editor,[data-input-add-reference]')) return;
     closeMentionPicker();
 }
 document.addEventListener('pointerdown', closeMentionPickerOnOutsidePointer, true);
+document.addEventListener('focusin',event=>{
+    if(mentionEditor && mentionPicker.classList.contains('open') && !mentionPicker.contains(event.target) &&
+        event.target!==mentionEditor)closeMentionPicker();
+});
 promptInput.addEventListener('input', maybeOpenMentionPicker);
 promptInput.addEventListener('input', () => {
     delete promptInput.dataset.preserveDraftOnce;
@@ -31900,8 +33215,8 @@ promptInput.addEventListener('input', () => {
     rememberPromptFieldSelection();
 });
 promptInput.addEventListener('keyup', maybeOpenMentionPicker);
-promptInput.addEventListener('mouseup', saveMentionRange);
-promptInput.addEventListener('focus', saveMentionRange);
+promptInput.addEventListener('mouseup', () => saveMentionRange());
+promptInput.addEventListener('focus', () => saveMentionRange());
 promptInput.addEventListener('keyup', rememberPromptFieldSelection);
 promptInput.addEventListener('mouseup', rememberPromptFieldSelection);
 document.addEventListener('selectionchange', rememberPromptFieldSelection);
@@ -31967,14 +33282,7 @@ function handleCanvasInputEnter(event){
     action.button?.click();
 }
 document.addEventListener('keydown', handleCanvasInputEnter);
-promptInput.addEventListener('keydown', event => {
-    if(event.key === 'Escape') closeMentionPicker();
-    if(event.key === ' ' && /@$/.test(textBeforeCaret())){
-        event.preventDefault();
-        saveMentionRange();
-        showMentionPicker();
-    }
-});
+promptInput.addEventListener('keydown',handleMentionEditorKey);
 function hideReferenceHoverPreview(){
     if(!mentionPreview) return;
     mentionPreview.style.display = 'none';
@@ -32029,12 +33337,12 @@ function showReferenceHoverPreview(anchor, reference){
     mentionPreview.style.display = 'block';
     if(media && (kind === 'audio' || media.tagName.toLowerCase() === 'video')) media.play?.().catch(() => {});
 }
-promptInput.addEventListener('mouseover', event => {
+promptInput.closest('.prompt-row').addEventListener('mouseover', event => {
     const token = event.target.closest?.('.mention-image-token');
     if(!token || token.contains(event.relatedTarget)) return;
     showReferenceHoverPreview(token, referenceFromMentionToken(token));
 });
-promptInput.addEventListener('mouseout', event => {
+promptInput.closest('.prompt-row').addEventListener('mouseout', event => {
     const token = event.target.closest?.('.mention-image-token');
     if(token && !token.contains(event.relatedTarget)) hideReferenceHoverPreview();
 });
@@ -32049,7 +33357,7 @@ document.addEventListener('click', event => {
         }
     }
     if(!event.target.closest('.smart-control')) closeAllSmartPopovers();
-    if(!event.target.closest('.mention-picker') && !event.target.closest('#promptInput') && !event.target.closest('[data-input-add-reference]')) closeMentionPicker();
+    if(!event.target.closest('.mention-picker') && !event.target.closest('#promptInput,.model-prompt-editor') && !event.target.closest('[data-input-add-reference]')) closeMentionPicker();
     if(!event.target.closest('.prompt-preset-panel') && !event.target.closest('.prompt-preset-edit') && !event.target.closest('.prompt-preset-save')) closePromptPresetPanel();
     if(!event.target.closest('.prompt-template-panel') && !event.target.closest('.prompt-preset-edit') && !event.target.closest('#composerTemplateBtn')) closePromptTemplatePanel();
     const topPanelHit = event.target.closest('.smart-workflow-toggle,.smart-production-toggle,.canvas-production-panel,.smart-shortcut-toggle,.smart-price-toggle,.smart-log-toggle,.asset-toggle,.workflow-transfer-panel,.price-comparison-panel,.shortcut-modal,.log-modal,.asset-panel');
@@ -32315,6 +33623,7 @@ document.getElementById('imageEditStage').addEventListener('wheel', event => {
     stage.scrollTop = contentY * scale - my;
 }, {passive:false});
 window.addEventListener('resize', () => {
+    syncRunCostLabels();
     if(cropState) syncImageEditOverflow();
     if(panoramaState.enabled) resizePanoramaViewer();
     const active = activeComposerNode();
@@ -32350,8 +33659,10 @@ window.addEventListener('message', event => {
     }
 });
 window.addEventListener('studio-lang-change', () => {
-    updateHypitModeUi();
     document.title = canvasDocumentTitle();
+    updateHypitModeUi();
+    updateCanvasSettingsModeUi();
+    if(canvas && !supportsOutputPorts) document.getElementById('smartTitle').textContent = canvas.title || tr('canvas.smartCanvas');
     if(canvasTextFieldDialog?.open&&canvasExpandedTextField) updateCanvasTextFieldDialogLabels(canvasExpandedTextField.kind);
     renderDynamicParams();
     renderInputThumbsRow(selectedNode());
@@ -32372,15 +33683,14 @@ function startSmartCanvasStartup(){
     if(window.StudioI18n) window.StudioI18n.apply();
     if(window.lucide) lucide.createIcons();
     connectAssetLibrarySyncSocket();
-    // 画布首屏只等待自身必要配置；提示词库、工作流目录、素材/结果目录
-    // 与核心请求并行读取，完成后只刷新实际变化的对应区域。
-    void loadPromptTemplates();
-    void loadAssetLibrary();
-    // 请求画布快照不依赖模型配置；先并发读取，但 loadCanvas 仍等配置完成后才迁移、规范化和渲染。
+    // 首先把首屏依赖放入浏览器请求队列，完整配置就绪后再规范化节点。
     const snapshotPromise=canvasId
         ?fetchCanvasSnapshot().then(canvas=>({canvas}),error=>({error}))
         :Promise.resolve({canvas:null});
-    await Promise.all([loadSmartCanvasPersonalization(),loadConfig()]);
+    const configPromise=Promise.all([loadSmartCanvasPersonalization(),loadConfig()]);
+    void loadPromptTemplates();
+    void loadAssetLibrary();
+    await configPromise;
     await loadCanvas({snapshotPromise});
     syncApiKindToggleVisibility();
     render();
@@ -32392,6 +33702,10 @@ if(document.readyState==='loading'){
 }else{
     queueMicrotask(()=>{void startSmartCanvasStartup();});
 }
+
+document.getElementById('canvasSyncConflictBanner')?.querySelector('[data-conflict-review]')?.addEventListener('click',()=>{
+    void reviewCanvasSyncConflicts();
+});
 
 document.getElementById("imageEditStage").addEventListener('click',event=>{
     if(imageEditMode==='preview' && (event.target===document.getElementById("imageEditStage") || event.target.classList.contains('media-preview-exit-hints')))closeImageEditor();
@@ -32408,12 +33722,35 @@ document.addEventListener('focusout', event=>{
 window.StudioMedia?.bindNumericSliders(document.querySelectorAll('#mediaTransformStart,#mediaTransformEnd,#maskBrushSize,#paintBrushSize,#gridGapSize'));
 
 // 创作表格仅通过显式回调连接画布，不持有画布或执行器的全局状态。
+
+function highlightProductionLane(id){
+    const segments=new Set(selectedNodeIds());
+    if(id)segments.add(id);
+    const partIds=new Set(nodes.filter(n=>segments.has(n.id)&&n.production?.role==='segment').map(n=>n.id));
+    const linked=new Set((canvas?.connections||[]).filter(c=>c.kind==='story'&&partIds.has(c.from)).map(c=>c.to));
+    world.querySelectorAll('.image-node').forEach(el=>el.classList.toggle('production-related',linked.has(el.dataset.id)));
+    world.querySelectorAll('.conn-story').forEach(el=>el.classList.toggle('production-related',partIds.has(el.dataset.storyFrom)));
+}
+world.addEventListener('pointerover',e=>{
+    const id=e.target.closest('.image-node')?.dataset.id;
+    const next=id&&nodes.find(n=>n.id===id)?.production?.role==='segment'?id:'';
+    if(next!==productionHoverId){productionHoverId=next;highlightProductionLane(next);}
+});
+world.addEventListener('pointerleave',()=>{if(productionHoverId){productionHoverId='';highlightProductionLane('');}});
+world.addEventListener('pointerdown',e=>{
+    if(e.target.closest('[data-production-master]'))e.stopPropagation();
+},true);
+world.addEventListener('click',e=>{
+    const b=e.target.closest('[data-production-master]');
+    if(b){e.stopPropagation();focusSmartNodeInViewport(b.dataset.productionMaster);}
+},true);
 canvasProductionView = CanvasProduction.mount({
     container:shell,button:document.getElementById('canvasProductionToggle'),getNodes:()=>nodes,getConnections:()=>canvas?.connections||[],
     text:capabilityUiText,bindPosters:root=>StudioMedia.bindVideoPosters(root),
-    focus:(id,bottomInset)=>{
+    focus:(id,bottomInset,reviewPrompt)=>{
         if(!nodes.some(n=>n.id===id))return;
         // 导航不进入参数编辑，避免仅查看进度就触发模型自动选择或改写草稿。
         focusSmartNodeInViewport(id,{bottomInset});
+        if(reviewPrompt)openTextMaterialEditor(id,0);
     }
 });

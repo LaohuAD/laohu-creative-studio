@@ -1,12 +1,15 @@
 """画布模型设置图及精确模型管理接口的边界。"""
 from __future__ import annotations
 
+import asyncio
 import copy
 import inspect
 from collections.abc import Callable, Mapping
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException
+from fastapi.responses import JSONResponse
+from canvas_core.hypit_config import validate_hypit_settings_canvas
 from studio_modules import studio_module_identity
 
 
@@ -108,12 +111,8 @@ class CanvasSettingsService:
                 raise HTTPException(status_code=status_code, detail=f"画布设置 {key} 必须是数组")
         if not isinstance(canvas.get("viewport"), Mapping) or not isinstance(canvas.get("settings"), Mapping):
             raise HTTPException(status_code=status_code, detail="画布设置 viewport 或 settings 格式无效")
-        if any(
-            isinstance(node, Mapping) and node.get("type") == "smart-hypit-output"
-            for node in canvas["nodes"]
-        ):
-            raise HTTPException(status_code=status_code, detail="模型管理画布不支持用途输出端口")
         try:
+            validate_hypit_settings_canvas(canvas, canvas_id=self.canvas_id, module_id="canvas")
             result = self._validate_canvas(canvas)
         except HTTPException:
             raise
@@ -334,8 +333,8 @@ def create_canvas_settings_router(
     router = APIRouter()
 
     @router.get(base_path)
-    async def get_canvas_settings():
-        canvas = service.ensure_canvas()
+    async def get_canvas_settings(navigation: bool = False):
+        canvas = {"id": service.canvas_id} if navigation else service.ensure_canvas()
         return {"id": service.canvas_id, "canvas": canvas, "url": service.canvas_url}
 
     @router.post(f"{base_path}/reset")
@@ -346,12 +345,12 @@ def create_canvas_settings_router(
     async def get_model_management_catalog():
         if get_catalog is None:
             raise HTTPException(status_code=503, detail="模型管理目录尚未接入")
-        result = get_catalog()
+        result = await asyncio.to_thread(get_catalog)
         if inspect.isawaitable(result):
             result = await result
         if not isinstance(result, Mapping) or not isinstance(result.get("options"), list):
             raise HTTPException(status_code=502, detail="模型管理目录响应无效")
-        return copy.deepcopy(dict(result))
+        return JSONResponse(dict(result))
 
     @router.patch(MODEL_ENABLEMENT_ROUTE)
     async def patch_model_enablement(payload: dict[str, Any] = Body(...)):

@@ -269,7 +269,7 @@ class HypitRuntime:
 
         theme_script = '''<script>
 (() => {
-  const ids = new Set(['studio-violet', 'sunlit', 'vermilion', 'forest', 'classic']);
+  const ids = new Set(['lamplit-bindery','tidal-atlas','crimson-court','peapod-garden']);
   const appearances = new Set(['light', 'dark', 'system']);
   const isResolved = value => value === 'dark' || value === 'light' ? value : '';
   const params = new URLSearchParams(location.search);
@@ -281,7 +281,7 @@ class HypitRuntime:
     if (origin !== 'null') parentOrigin = origin;
   } catch(e) {}
   let preference = {
-    themeId: ids.has(params.get('laohu_theme_id')) ? params.get('laohu_theme_id') : 'studio-violet',
+    themeId: ids.has(params.get('laohu_theme_id')) ? params.get('laohu_theme_id') : 'lamplit-bindery',
     appearance: appearances.has(params.get('laohu_appearance')) ? params.get('laohu_appearance') : (isResolved(params.get('laohu_theme')) || 'system')
   };
   const resolve = mode => mode === 'system' ? (systemScheme && systemScheme.matches ? 'dark' : 'light') : mode;

@@ -7,7 +7,7 @@
   const text = (zh,en) => String(window.StudioI18n?.lang?.() || document.documentElement.lang).startsWith('en') ? en : zh;
   let openedSource = '', failedSource = '', nativeOrigin = '', refreshing = false;
   function currentThemePreference() {
-    return window.StudioTheme?.getPreference?.() || {version:1, themeId:'studio-violet', appearance:'light'};
+    return window.StudioTheme?.getPreference?.() || {version:1, themeId:'lamplit-bindery', appearance:'light'};
   }
   function currentTheme() {
     return window.StudioTheme?.get?.() || (document.documentElement.classList.contains('studio-theme-dark') || document.body.classList.contains('studio-theme-dark') ? 'dark' : 'light');

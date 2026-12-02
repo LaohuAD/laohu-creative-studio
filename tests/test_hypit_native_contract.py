@@ -104,7 +104,7 @@ class NativeThemeAssetTests(unittest.TestCase):
             closing = palettes.index('}', opening)
             return palettes[opening + 1:closing]
 
-        identities = ('studio-violet', 'sunlit', 'vermilion', 'forest', 'classic')
+        identities = ('lamplit-bindery', 'tidal-atlas', 'crimson-court', 'peapod-garden')
         for identity in identities:
             light_selector = f':root[data-laohu-theme-id="{identity}"]'
             dark_selector = f':root[data-laohu-theme-id="{identity}"][data-laohu-theme="dark"]'

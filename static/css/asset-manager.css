@@ -431,3 +431,15 @@ button { border:0; cursor:pointer; }
 .manage-tools .manage-group-title {display:none;}
 .manage-tools .manage-summary {flex:1;}
 .manage-tools .asset-tools {display:flex;flex-wrap:wrap;gap:8px;align-items:center;}
+
+.project-media-panel { grid-column:1 / -1; min-width:0; display:flex; flex-direction:column; }
+.asset-tabs { max-width:100%; overflow-x:auto; }
+.asset-tabs button { flex-shrink:0; }
+.project-media-controls { display:flex; flex-wrap:wrap; align-items:end; gap:12px; }
+.project-media-controls label { display:grid; gap:4px; color:var(--muted); font-size:12px; }
+.project-media-controls :is(select,input) { max-width:100%; min-height:32px; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:4px 8px; }
+.project-media-table { width:100%; border-collapse:collapse; font-size:14px; }
+.project-media-table :is(td,th) { text-align:start; padding:9px 12px; border-bottom:1px solid var(--line); }
+.project-media-table td:first-child { overflow-wrap:anywhere; }
+.project-media-table small { color:var(--muted); }
+.project-media-table th { position:sticky; top:0; background:var(--panel); }

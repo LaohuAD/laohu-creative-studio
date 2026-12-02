@@ -13,8 +13,12 @@ class LaohuModelRefreshTests(unittest.TestCase):
                 self.assertEqual(profile['inputs']['reference']['max'],refs)
                 self.assertEqual(profile['platform']['endpoint'],'/v1/image/generations')
         low=ai_money_profile_from_model_id('laohu-image-g-v2.6-lowprice','image_generation')
-        self.assertEqual(low['parameters']['resolution']['options'],['1k'])
-        self.assertNotIn('output_format',low['parameters'])
+        self.assertEqual(low['parameters']['resolution']['options'],['1k','2k','4k'])
+        self.assertEqual(low['parameters']['quality']['options'],['auto','low','medium','high','xhigh','max'])
+        self.assertEqual(low['parameters']['output_format']['options'],['png','jpeg','webp'])
+        self.assertEqual(low['inputs']['reference']['max'],16)
+        self.assertEqual(low['parameters']['count']['min'],1)
+        self.assertEqual(low['parameters']['count']['max'],1)
 
     def test_muse_and_motion_use_native_body_not_seconds(self):
         for model in ('laohu-video-muse','laohu/motion-video'):
@@ -88,10 +92,272 @@ class LaohuValidationRefreshTests(unittest.TestCase):
         import json
         from pathlib import Path
         source=json.loads((Path(main.BASE_DIR)/'data/model_capabilities/snapshots/ai-money-catalog.json').read_text())
-        self.assertEqual(len({r['id'] for r in source['source_models']}),321)
+        self.assertEqual(len({r['id'] for r in source['source_models']}),source['source_model_count'])
+        self.assertGreaterEqual(source['source_model_count'],396)
+        self.assertGreaterEqual(source['source_retrieved_at'][:10], '2026-11-24')
+        self.assertRegex(source['source_document']['sha256'], r'^[0-9a-f]{64}$')
+        self.assertIn('seedance-2.5-flash-multi',source['video_models'])
+        self.assertIn('mai-image-2-7',source['image_models'])
+        self.assertIn('qwen-audio-3.1-tts-next',source['audio_models'])
+        self.assertEqual(source['source_document']['url'],'https://api.lao-hu.com/docs/llms.txt')
+        self.assertTrue(all(set(r).issubset({'id','object','created','owned_by','supported_endpoint_types'}) for r in source['source_models']))
+        new_images = {
+            'seedream-v5.5-t2i','seedream-v5.5-i2i','seedream-v5.5-layer-decomposition',
+            'dola-seedream-5.5-t2i','dola-seedream-5.5-i2i','dola-seedream-5.5-layer-decomposition',
+            'minimax-h3-image','qwen-image-2.1-turbo',
+        }
+        new_videos = {
+            'minimax-h3-comfyui-max','kling-v4-flash','laohu-video-g-omni-1.2-flash-lowprice',
+            'seedance-2.5-standard-draft-to-video','seedance-2.5-global-standard-draft-to-video',
+        }
+        self.assertTrue(new_images.issubset(source['image_models']))
+        self.assertTrue(new_videos.issubset(source['video_models']))
         self.assertIn('laohu-sn-5.5',source['unclassified_models'])
         self.assertNotIn('laohu-sn-5.5',source['image_models'])
         self.assertIn('laohu-image-g-v2.6-lowprice',source['image_models'])
+
+    def test_model_refresh_adds_exact_documented_image_profiles(self):
+        from model_capabilities import ai_money_profile_from_model_id
+        expected = {
+            'seedream-v5.5-t2i': ('text_to_image', 'prompt'),
+            'seedream-v5.5-i2i': ('image_to_image', 'reference'),
+            'seedream-v5.5-layer-decomposition': ('layer_decomposition', 'reference'),
+            'dola-seedream-5.5-t2i': ('text_to_image', 'prompt'),
+            'dola-seedream-5.5-i2i': ('image_to_image', 'reference'),
+            'dola-seedream-5.5-layer-decomposition': ('layer_decomposition', 'reference'),
+        }
+        for model_id, (operation, required_input) in expected.items():
+            with self.subTest(model=model_id):
+                profile = ai_money_profile_from_model_id(model_id, 'image_generation')
+                self.assertGreaterEqual(profile['version'], 3)
+                self.assertTrue(any(source.get('sha256') == '51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e' for source in profile['sources']))
+                self.assertEqual(profile['operation'], operation)
+                self.assertEqual(profile['platform']['endpoint'], '/v1/image/generations')
+                self.assertEqual(profile['output']['media_type'], 'image')
+                self.assertIn(required_input, profile['inputs'])
+                self.assertEqual(profile['request_mapping']['prompt'], 'prompt')
+                self.assertEqual(profile['parameters']['output_format']['options'], ['jpeg', 'png'])
+                self.assertEqual(profile['request_mapping']['output_format'], 'metadata.output_format')
+                if operation in ('text_to_image', 'image_to_image'):
+                    self.assertEqual(profile['inputs']['prompt']['min_chars'], 5)
+                    self.assertEqual(profile['inputs']['prompt']['max_chars'], 5000)
+                    self.assertEqual(profile['parameters']['resolution']['options'], ['1k', '1.5k', '2k'])
+                    self.assertEqual(profile['request_mapping']['resolution'], 'metadata.resolution')
+                else:
+                    self.assertEqual(profile['inputs']['reference']['min'], 1)
+                    self.assertEqual(profile['inputs']['reference']['max'], 1)
+                    self.assertEqual(profile['inputs']['reference']['max_bytes'], 30 * 1024 * 1024)
+                    self.assertEqual(profile['request_mapping']['reference'], 'images')
+                    self.assertEqual(profile['inputs']['prompt']['min'], 0)
+                    self.assertEqual(profile['inputs']['prompt']['max_chars'], 2000)
+                    self.assertEqual(profile['parameters']['max_images']['min'], 2)
+                    self.assertEqual(profile['parameters']['max_images']['max'], 100)
+                    self.assertEqual(profile['parameters']['max_images']['default'], 30)
+                    self.assertEqual(profile['request_mapping']['max_images'], 'metadata.max_images')
+                    self.assertEqual(profile['parameters']['text_recognition']['type'], 'boolean')
+                    self.assertEqual(profile['request_mapping']['text_recognition'], 'metadata.text_recognition')
+                for key in ('watermark', 'safety_identifier'):
+                    self.assertIn(key, profile['parameters'])
+                self.assertEqual(profile['parameters']['safety_identifier']['max_chars'], 64)
+                self.assertEqual(profile['request_mapping']['watermark'], 'metadata.watermark')
+                self.assertEqual(profile['request_mapping']['safety_identifier'], 'metadata.safety_identifier')
+                if operation in ('text_to_image', 'image_to_image'):
+                    for key in ('width', 'height'):
+                        self.assertEqual(profile['parameters'][key]['min'], 240)
+                        self.assertEqual(profile['parameters'][key]['max'], 11520)
+                        self.assertEqual(profile['parameters'][key]['paired_min_pixels'], 921600)
+                        self.assertEqual(profile['parameters'][key]['paired_max_pixels'], 8294400)
+                        self.assertEqual(profile['parameters'][key]['paired_max_aspect_ratio'], 16)
+                    self.assertEqual(profile['request_mapping']['width'], 'metadata.width')
+                    self.assertEqual(profile['request_mapping']['height'], 'metadata.height')
+                    self.assertEqual(profile['parameters']['width']['requires_with'], 'height')
+                    self.assertEqual(profile['parameters']['height']['requires_with'], 'width')
+                    self.assertIn('background', profile['parameters'])
+                    self.assertEqual(profile['parameters']['background']['options'], ['auto', 'transparent', 'opaque'])
+                    self.assertEqual(profile['request_mapping']['background'], 'metadata.background')
+                else:
+                    self.assertNotIn('width', profile['parameters'])
+                    self.assertNotIn('height', profile['parameters'])
+                    self.assertNotIn('background', profile['parameters'])
+                    self.assertEqual(profile['parameters']['resolution']['options'], ['auto', '1k', '1.5k', '2k'])
+                    self.assertEqual(profile['request_mapping']['resolution'], 'metadata.resolution')
+                    self.assertEqual(profile['request_mapping']['max_images'], 'metadata.max_images')
+
+    def test_model_refresh_adds_exact_documented_h3_and_qwen_image_profiles(self):
+        from model_capabilities import ai_money_profile_from_model_id
+        h3 = ai_money_profile_from_model_id('minimax-h3-image', 'image_generation')
+        self.assertGreaterEqual(h3['version'], 3)
+        self.assertTrue(any(source.get('sha256') == '51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e' for source in h3['sources']))
+        self.assertEqual(h3['operation'], 'text_or_reference_to_image')
+        self.assertEqual(h3['platform']['endpoint'], '/v1/image/generations')
+        self.assertEqual((h3['inputs']['reference']['min'], h3['inputs']['reference']['max']), (0, 16))
+        self.assertEqual(h3['parameters']['resolution']['options'], ['1k', '2k', '4k'])
+        self.assertEqual(h3['parameters']['resolution']['default'], '2k')
+        self.assertEqual(h3['parameters']['output_format']['options'], ['jpeg', 'png', 'webp'])
+        self.assertEqual(h3['parameters']['aspect_ratio']['options'], ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '21:9', '1:3', '3:1'])
+        self.assertEqual(h3['request_mapping']['aspect_ratio'], 'metadata.ratio')
+        self.assertEqual(h3['request_mapping']['reference'], 'images')
+        self.assertEqual(h3['request_mapping']['resolution'], 'metadata.resolution')
+        self.assertEqual(h3['request_mapping']['output_format'], 'metadata.output_format')
+        self.assertEqual(h3['request_mapping']['seed'], 'metadata.seed')
+        self.assertEqual(h3['parameters']['seed']['min'], 0)
+        self.assertEqual(h3['parameters']['seed']['max'], 2147483647)
+
+        qwen = ai_money_profile_from_model_id('qwen-image-2.1-turbo', 'image_generation')
+        self.assertGreaterEqual(qwen['version'], 3)
+        self.assertTrue(any(source.get('sha256') == '51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e' for source in qwen['sources']))
+        self.assertEqual(qwen['operation'], 'text_or_reference_to_image')
+        self.assertEqual(qwen['platform']['endpoint'], '/v1/image/generations')
+        self.assertEqual(qwen['inputs']['prompt']['max_bytes'], 8192)
+        self.assertEqual((qwen['inputs']['reference']['min'], qwen['inputs']['reference']['max']), (0, 4))
+        self.assertEqual(qwen['parameters']['resolution']['options'], ['1k', '2k', '720p'])
+        self.assertEqual(qwen['parameters']['resolution']['default'], '1k')
+        self.assertEqual(qwen['parameters']['resolution']['options_require_input'], {'720p': 'reference'})
+        self.assertEqual(qwen['parameters']['aspect_ratio']['options'], ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '21:9'])
+        self.assertEqual(qwen['parameters']['seed']['min'], 0)
+        self.assertEqual(qwen['parameters']['seed']['max'], 2147483647)
+        self.assertEqual(qwen['request_mapping']['prompt'], 'prompt')
+        self.assertEqual(qwen['request_mapping']['reference'], 'images')
+        self.assertEqual(qwen['request_mapping']['resolution'], 'metadata.resolution')
+        self.assertEqual(qwen['request_mapping']['aspect_ratio'], 'metadata.ratio')
+        self.assertEqual(qwen['request_mapping']['seed'], 'metadata.seed')
+        self.assertNotIn('output_format', qwen['parameters'])
+
+    def test_model_refresh_adds_exact_documented_video_profiles(self):
+        from model_capabilities import ai_money_profile_from_model_id
+        h3 = ai_money_profile_from_model_id('minimax-h3-comfyui-max', 'video_generation')
+        self.assertGreaterEqual(h3['version'], 3)
+        self.assertTrue(any(source.get('sha256') == '51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e' for source in h3['sources']))
+        self.assertEqual(h3['operation'], 'text_or_reference_to_video')
+        self.assertEqual(h3['platform']['endpoint'], '/v1/video/generations')
+        self.assertEqual(h3['inputs']['prompt']['min'], 1)
+        self.assertEqual((h3['inputs']['reference']['min'], h3['inputs']['reference']['max']), (0, 9))
+        self.assertEqual(h3['inputs']['reference']['max_bytes'], 10 * 1024 * 1024)
+        self.assertEqual(h3['inputs']['reference']['max_total_bytes'], 50 * 1024 * 1024)
+        self.assertEqual((h3['inputs']['reference_audio']['min'], h3['inputs']['reference_audio']['max']), (0, 3))
+        self.assertEqual(h3['inputs']['reference_audio']['max_total_bytes'], 10 * 1024 * 1024)
+        self.assertEqual((h3['parameters']['duration']['min'], h3['parameters']['duration']['max'], h3['parameters']['duration']['default']), (3, 15, 5))
+        self.assertEqual(h3['parameters']['resolution']['options'], ['480p', '608p', '768p', '896p', '1088p', '1280p', '1440p'])
+        self.assertEqual(h3['parameters']['resolution']['default'], '480p')
+        self.assertEqual(h3['parameters']['aspect_ratio']['options'], ['16:9', '9:16'])
+        self.assertEqual(h3['request_mapping']['reference_audio'], 'metadata.audio_urls')
+        self.assertEqual(h3['request_mapping']['reference'], 'images')
+        self.assertEqual(h3['request_mapping']['duration'], 'seconds')
+        self.assertEqual(h3['request_mapping']['resolution'], 'metadata.resolution')
+        self.assertEqual(h3['request_mapping']['aspect_ratio'], 'metadata.ratio')
+
+        kling = ai_money_profile_from_model_id('kling-v4-flash', 'video_generation')
+        self.assertGreaterEqual(kling['version'], 3)
+        self.assertEqual(kling['operation'], 'text_or_reference_to_video')
+        self.assertEqual(kling['platform']['endpoint'], '/v1/videos')
+        self.assertEqual((kling['inputs']['reference']['min'], kling['inputs']['reference']['max']), (0, 10))
+        self.assertEqual((kling['inputs']['source_video']['min'], kling['inputs']['source_video']['max']), (0, 5))
+        self.assertEqual((kling['parameters']['duration']['min'], kling['parameters']['duration']['max']), (3, 20))
+        self.assertEqual(kling['parameters']['resolution']['options'], ['720p'])
+        self.assertEqual(kling['parameters']['aspect_ratio']['options'], ['16:9', '9:16', '1:1', '21:9'])
+        self.assertEqual(kling['request_mapping']['duration'], 'seconds')
+        self.assertEqual(kling['request_mapping']['resolution'], 'resolution')
+        self.assertEqual(kling['request_mapping']['aspect_ratio'], 'aspect_ratio')
+
+        omni = ai_money_profile_from_model_id('laohu-video-g-omni-1.2-flash-lowprice', 'video_generation')
+        self.assertGreaterEqual(omni['version'], 3)
+        self.assertEqual(omni['operation'], 'text_or_reference_to_video')
+        self.assertEqual(omni['platform']['endpoint'], '/v1/videos')
+        self.assertEqual((omni['inputs']['reference']['min'], omni['inputs']['reference']['max']), (0, 10))
+        self.assertEqual((omni['inputs']['source_video']['min'], omni['inputs']['source_video']['max']), (0, 1))
+        self.assertEqual((omni['parameters']['duration']['min'], omni['parameters']['duration']['max']), (3, 15))
+        self.assertEqual(omni['parameters']['resolution']['options'], ['360p', '720p', '1080p', '4k'])
+        self.assertEqual(omni['parameters']['aspect_ratio']['options'], ['16:9', '9:16'])
+        self.assertEqual(omni['request_mapping']['source_video'], 'metadata.video_url')
+        self.assertEqual(omni['request_mapping']['reference'], 'images')
+        self.assertEqual(omni['request_mapping']['duration'], 'seconds')
+        self.assertEqual(omni['request_mapping']['resolution'], 'resolution')
+        self.assertEqual(omni['request_mapping']['aspect_ratio'], 'aspect_ratio')
+
+        for model_id in ('seedance-2.5-standard-draft-to-video', 'seedance-2.5-global-standard-draft-to-video'):
+            with self.subTest(model=model_id):
+                draft = ai_money_profile_from_model_id(model_id, 'video_generation')
+                self.assertGreaterEqual(draft['version'], 3)
+                self.assertEqual(draft['operation'], 'draft_to_video')
+                self.assertEqual(draft['inputs'], {})
+                self.assertEqual(draft['platform']['endpoint'], '/v1/videos')
+                self.assertEqual(draft['parameters']['draft_task_id']['level'], 'required')
+                self.assertEqual(draft['parameters']['output_format']['options'], ['mp4', 'mov'])
+                self.assertEqual(draft['parameters']['return_last_frame']['type'], 'boolean')
+                self.assertEqual(draft['request_mapping']['draft_task_id'], 'metadata.draft_task_id')
+                self.assertEqual(draft['request_mapping']['output_format'], 'metadata.output_format')
+                self.assertEqual(draft['request_mapping']['return_last_frame'], 'metadata.return_last_frame')
+                for forbidden in ('prompt', 'reference', 'source_video', 'duration', 'aspect_ratio'):
+                    self.assertNotIn(forbidden, draft['inputs'])
+                    self.assertNotIn(forbidden, draft['parameters'])
+
+    def test_model_refresh_keeps_tripo_out_of_four_media_lists(self):
+        import json
+        from pathlib import Path
+        from model_capabilities import ai_money_profile_from_model_id
+        source=json.loads((Path(main.BASE_DIR)/'data/model_capabilities/snapshots/ai-money-catalog.json').read_text())
+        tripo = {
+            'tripo-h-v2.5-image-to-3d', 'tripo-h-v2.5-multiview-to-3d', 'tripo-h-v2.5-text-to-3d',
+            'tripo-h-v3.0-image-to-3d', 'tripo-h-v3.0-multiview-to-3d', 'tripo-h-v3.0-text-to-3d',
+            'tripo-h-v3.1-image-to-3d', 'tripo-h-v3.1-multiview-to-3d', 'tripo-h-v3.1-text-to-3d',
+            'tripo-p-p1-image-to-3d', 'tripo-p-p1-multiview-to-3d', 'tripo-p-p1-text-to-3d',
+            'tripo-p-p2-image-to-3d', 'tripo-p-p2-multiview-to-3d', 'tripo-p-p2-text-to-3d',
+            'tripo-image-to-splat', 'tripo-convert', 'tripo-mesh-segment-v1', 'tripo-mesh-segment-v2',
+            'tripo-mesh-smartsegment', 'tripo-mesh-complete', 'tripo-retopology-v1', 'tripo-retopology-v2',
+            'tripo-texture-v2.5', 'tripo-texture-v3.0',
+        }
+        classified = set(source['chat_models']) | set(source['image_models']) | set(source['video_models']) | set(source['audio_models'])
+        self.assertEqual(len(tripo), 25)
+        self.assertTrue(tripo.issubset(source['unclassified_models']))
+        self.assertTrue(tripo.isdisjoint(classified))
+        for model_id in tripo:
+            profile = ai_money_profile_from_model_id(model_id, '3d_generation')
+            with self.subTest(model=model_id):
+                self.assertTrue(any(source.get('sha256') == '51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e' for source in profile['sources']))
+                self.assertEqual(profile['node_type'], '3d_generation')
+                self.assertEqual(profile['readiness'], 'adapter_missing')
+                self.assertFalse(profile['runnable'])
+                self.assertEqual(profile['output']['media_type'], 'file')
+                self.assertEqual(profile['platform']['endpoint'], '/v1/3d/generations')
+
+    def test_existing_gpt_image_lowprice_matches_supported_still_contract(self):
+        from model_capabilities import ai_money_profile_from_model_id
+        profile = ai_money_profile_from_model_id('laohu-image-g-v2.6-lowprice', 'image_generation')
+        self.assertGreaterEqual(profile['version'], 3)
+        self.assertEqual(profile['platform']['endpoint'], '/v1/image/generations')
+        self.assertEqual(profile['parameters']['resolution']['options'], ['1k', '2k', '4k'])
+        self.assertEqual(profile['parameters']['quality']['options'], ['auto', 'low', 'medium', 'high', 'xhigh', 'max'])
+        self.assertEqual(profile['parameters']['output_format']['options'], ['png', 'jpeg', 'webp'])
+        self.assertEqual(profile['parameters']['quality']['default'], 'auto')
+        self.assertEqual(profile['parameters']['output_format']['default'], 'png')
+        self.assertEqual(profile['parameters']['resolution']['default'], '1k')
+        self.assertEqual(profile['parameters']['count']['source_field'], 'n')
+        self.assertEqual((profile['parameters']['count']['min'], profile['parameters']['count']['max']), (1, 1))
+        self.assertEqual(profile['inputs']['reference']['max'], 16)
+        self.assertNotIn('svg', profile['parameters']['output_format']['options'])
+        self.assertNotIn('gif', profile['parameters']['output_format']['options'])
+
+    def test_seedance_v25_draft_and_omni_reference_contracts(self):
+        from model_capabilities import ai_money_profile_from_model_id
+        variants = (
+            'seedance-2.5-standard-t2v', 'seedance-2.5-standard-i2v', 'seedance-2.5-standard-multi',
+            'seedance-2.5-global-standard-t2v', 'seedance-2.5-global-standard-i2v', 'seedance-2.5-global-standard-multi',
+        )
+        for model_id in variants:
+            with self.subTest(model=model_id):
+                profile = ai_money_profile_from_model_id(model_id, 'video_generation')
+                self.assertGreaterEqual(profile['version'], 3)
+                self.assertEqual(profile['platform']['endpoint'], '/v1/videos')
+                self.assertEqual(profile['parameters']['draft']['type'], 'boolean')
+                self.assertFalse(profile['parameters']['draft']['default'])
+                self.assertEqual(profile['request_mapping']['draft'], 'metadata.draft')
+                self.assertEqual(profile['parameters']['draft']['source_field'], 'metadata.draft')
+                if model_id.endswith('-multi'):
+                    self.assertEqual(profile['parameters']['omni_reference_task_type']['options'], ['reference', 'edit', 'extend', 'auto'])
+                    self.assertEqual(profile['request_mapping']['omni_reference_task_type'], 'metadata.omni_reference_task_type')
+                    self.assertEqual(profile['parameters']['omni_reference_task_type']['source_field'], 'metadata.omni_reference_task_type')
+                else:
+                    self.assertNotIn('omni_reference_task_type', profile['parameters'])
 
 class LaohuCatalogPersistenceTests(unittest.TestCase):
     def test_refresh_retains_raw_identities_without_secret_fields(self):

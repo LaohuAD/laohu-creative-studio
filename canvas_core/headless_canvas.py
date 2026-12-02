@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import html
@@ -20,6 +21,8 @@ from collections.abc import Mapping
 from typing import Any, Callable
 
 from canvas_core.hypit_config import (
+    CANVAS_SETTINGS_CANVAS_ID,
+    canvas_port_sources,
     HYPIT_OUTPUT_KINDS,
     HYPIT_SETTINGS_CANVAS_ID,
     MODULE_SETTINGS_CANVAS_OUTPUT_SLOTS,
@@ -27,6 +30,7 @@ from canvas_core.hypit_config import (
     validate_hypit_settings_canvas,
 )
 from studio_modules import RESERVED_SETTINGS_CANVAS_IDS
+from studio_execution import canvas_model_defaults, recipe as execution_recipe, recipe_signature_matches
 
 
 class HeadlessCanvasError(ValueError):
@@ -55,6 +59,7 @@ class HeadlessCanvas:
         "app": "smart-ai-app",
         "comfy": "smart-comfy-workflow",
     }
+    supports_canvas_revision_guard = True
     EXECUTION_TYPES = {
         "smart-text-generator",
         "smart-image-generator",
@@ -108,6 +113,10 @@ class HeadlessCanvas:
         "videoNodeIds": "video",
     }
     TERMINAL_TASK_STATES = {"succeeded", "partially_succeeded", "failed", "cancelled"}
+    CONTENT_WRITE_ACTIONS = frozenset({
+        "create_node", "update_node", "delete_node", "connect", "disconnect",
+        "arrange", "duplicate_node", "group_nodes", "update_nodes",
+    })
 
     def __init__(
         self,
@@ -118,15 +127,18 @@ class HeadlessCanvas:
         cancel_run: Callable[[dict[str, Any], dict[str, Any], str], Any],
         validate_model: Callable[[str, str, str, dict[str, Any]], Mapping[str, Any]],
         notify: Callable[[dict[str, Any]], Any] | None = None,
+        *, load_default_graph: Callable[[], dict[str, Any]] | None = None,
     ):
         self.load_canvas = load_canvas
         self.save_canvas = save_canvas
         self.lock = lock
         self.submit_run = submit_run
         self.cancel_run = cancel_run
+        self.load_default_graph = load_default_graph
         self.validate_model = validate_model
         self.notify = notify
         self._request_cache: dict[tuple[str, str], tuple[str, Any]] = {}
+        self.script_source_status = None
         self.script_import_handler: Callable[[str, Mapping[str, Any], str], Any] | None = None
 
     async def execute(
@@ -163,6 +175,9 @@ class HeadlessCanvas:
             return copy.deepcopy(dict(value))
         fingerprint = self._fingerprint(action, args)
         cache_key = (canvas_id, request_id)
+        if action in self.CONTENT_WRITE_ACTIONS:
+            return await self._execute_content_write(canvas_id, action, args, request_id, fingerprint, cache_key)
+
         with self.lock:
             cached = self._request_cache.get(cache_key)
             if cached:
@@ -188,6 +203,10 @@ class HeadlessCanvas:
                 self._restore(canvas, before)
             raise
 
+        if action == "production_status" and self.script_source_status:
+            # Read the source project after releasing the canvas lock.
+            self.script_source_status(canvas, result["rows"])
+
         should_persist = numbers_changed or action not in {"snapshot", "production_status"} or canvas != before
         if should_persist:
             with self.lock:
@@ -198,6 +217,62 @@ class HeadlessCanvas:
         with self.lock:
             self._request_cache[cache_key] = (fingerprint, copy.deepcopy(result))
         return result
+
+    async def _execute_content_write(
+        self,
+        canvas_id: str,
+        action: str,
+        args: Mapping[str, Any],
+        request_id: str,
+        fingerprint: str,
+        cache_key: tuple[str, str],
+    ) -> dict[str, Any]:
+        """Run graph content mutations as one read/guard/write transaction."""
+        result, candidate = await asyncio.to_thread(self._commit_content_write, canvas_id, action, args, fingerprint, cache_key)
+        if candidate is not None:
+            await self._notify(candidate)
+        return result
+
+    def _commit_content_write(self, canvas_id, action, args, fingerprint, cache_key):
+        with self.lock:
+            cached = self._request_cache.get(cache_key)
+            if cached:
+                old_fingerprint, result = cached
+                if old_fingerprint != fingerprint:
+                    raise HeadlessCanvasError("同一 request_id 不能提交不同操作")
+                return copy.deepcopy(result), None
+
+            current = self._load(canvas_id)
+            if action == "update_nodes" or "expected_canvas_revision" in args:
+                expected = args.get("expected_canvas_revision")
+                if type(expected) is not int or expected < 1:
+                    raise HeadlessCanvasError({
+                        "code": "INVALID_CANVAS_REVISION",
+                        "message": "args.expected_canvas_revision 必须是正整数。",
+                    })
+                actual = self._positive_int(current.get("revision"), 1)
+                if expected != actual:
+                    raise HeadlessCanvasError({
+                        "code": "CANVAS_REVISION_CONFLICT",
+                        "message": "画布已更新；本次写入未执行。请重新读取当前画布，再判断目标字段是否与已保存修改冲突。",
+                        "expected_revision": expected,
+                        "current_revision": actual,
+                    }, status_code=409)
+
+            # Guard before legacy shape repairs: a stale command must not alter
+            # display numbers or any other data while reporting the conflict.
+            candidate = copy.deepcopy(current)
+            self._ensure_canvas_shape(candidate, canvas_id)
+            result = self._execute_sync(candidate, action, args)
+            self.save_canvas(candidate)
+            if action == "update_nodes":
+                result["canvas_revision"] = candidate["revision"]
+            result = copy.deepcopy(result)
+            # Save and cache under the same lock so concurrent stale writers
+            # cannot pass the check, and retries recover a committed result.
+            self._request_cache[cache_key] = (fingerprint, copy.deepcopy(result))
+
+        return result, candidate
 
     async def import_script_snapshot(
         self,
@@ -266,6 +341,9 @@ class HeadlessCanvas:
             # by this server's atomic import transaction may drive deduplication.
             all_prior_snapshots = [item for item in candidate_imports["snapshots"].values()
                                    if isinstance(item, dict) and item.get("server_trusted") is True]
+            # Reserve room below existing work, including expanded asset rows.
+            lane_y = max([420] + [float(n.get("y") or 0) + float(n.get("h") or 194) + 64
+                                  for n in node_by_id.values()])
             current_import_episodes = []
             for episode_index, episode in enumerate(episodes):
                 if not isinstance(episode, Mapping):
@@ -291,9 +369,10 @@ class HeadlessCanvas:
                             matching_episode_snapshots.append(saved_episode)
                             for saved_segment in saved_episode.get("segments") or []:
                                 if isinstance(saved_segment, dict):
-                                    prior_segments.setdefault(str(saved_segment.get("source_segment_id") or ""), []).append(saved_segment)
-                if mode == "append" and any(
-                    item.get("source_content_sha256") != episode_hash for item in matching_episode_snapshots
+                                    if saved_episode.get("source_content_sha256") == episode_hash:
+                                        prior_segments.setdefault(str(saved_segment.get("source_segment_id") or ""), []).append(saved_segment)
+                if mode == "append" and matching_episode_snapshots and not any(
+                    item.get("source_content_sha256") == episode_hash for item in matching_episode_snapshots
                 ):
                     raise HeadlessCanvasError({"code": "SOURCE_SNAPSHOT_CHANGED", "message": "此剧集已有不同来源快照；请明确使用 new_snapshot，旧节点及结果会保留。"}, status_code=409)
 
@@ -326,11 +405,16 @@ class HeadlessCanvas:
                         or not isinstance(end, int) or start < 0 or end <= start or end > len(episode_body)
                         or episode_body[start:end] != body):
                         raise HeadlessCanvasError("分段正文与完整剧集的 Unicode 码点范围不一致")
+                    part_fingerprint = import_fingerprint("part", {k: segment[k] for k in
+                        ("title", "source_spans", "upper_bound_sec", "target_cap_sec", "estimate_min_sec",
+                         "estimate_max_sec", "design_note") if k in segment}) if segment.get("part_code") else None
                     old_matches = prior_segments.get(segment_id, []) if mode == "append" else []
-                    if old_matches and any(row.get("content_sha256") != digest for row in old_matches):
+                    exact_matches = [row for row in old_matches if row.get("content_sha256") == digest and
+                                     row.get("part_fingerprint") == part_fingerprint]
+                    if old_matches and not exact_matches:
                         raise HeadlessCanvasError({"code": "SOURCE_SEGMENT_CHANGED", "message": "同一来源分段的正文已变化；请明确使用 new_snapshot。"}, status_code=409)
                     existing = None
-                    for row in reversed(old_matches):
+                    for row in reversed(exact_matches):
                         mapped_node = node_by_id.get(str(row.get("node_id") or ""))
                         if mapped_node is not None:
                             if self._node_text(mapped_node) != body:
@@ -341,15 +425,15 @@ class HeadlessCanvas:
                         skipped_count += 1
                         imported_segment_rows.append({"source_segment_id": segment_id,
                             "content_sha256": digest, "node_id": existing["node_id"], "order": existing.get("order"),
-                            "source_start": start, "source_end": end, "status": "skipped"})
+                            "source_start": start, "source_end": end, "part_fingerprint": part_fingerprint, "status": "skipped"})
                     else:
-                        new_specs.append((segment, segment_id, body, digest, start, end))
+                        new_specs.append((segment, segment_id, body, digest, start, end, part_fingerprint))
 
                 if new_specs and not script_node_id:
-                    x = 120 + episode_index * 900
+                    x = -400
                     created_source = self._create_node(candidate, {"kind": "material",
                         "title": f"{episode.get('title') or '剧集'} · 完整剧本", "text": episode_body,
-                        "source_kind": "input", "x": x, "y": 120})
+                        "source_kind": "input", "x": x, "y": lane_y + (len(new_specs) - 1) * 210})
                     script_node_id = created_source["node_id"]
                     script_node = self._find_node_id(candidate, script_node_id)
                     script_ref = {"module": "script", "projectId": source_project_id,
@@ -364,10 +448,11 @@ class HeadlessCanvas:
                     warnings.append({"code": "MISSING_SOURCE_NODE", "episode_id": episode_id,
                                      "message": "已存在分段的完整来源节点已被删除；此请求保留现有分段。"})
 
-                for segment_index, (segment, segment_id, body, digest, start, end) in enumerate(new_specs):
+                for segment_index, (segment, segment_id, body, digest, start, end, part_fingerprint) in enumerate(new_specs):
                     segment_title = str(segment.get("title") or "未命名分段")[:160]
-                    x = 520 + episode_index * 900
-                    y = 120 + (int(segment.get("order") or segment_index + 1) - 1) * 230
+                    x = 80
+                    y = lane_y
+                    lane_y += 420
                     created_segment = self._create_node(candidate, {"kind": "material",
                         "title": f"{episode.get('title') or '剧集'} · {segment.get('scene_title') or '场次'} · {segment_title}",
                         "text": body, "source_kind": "input", "x": x, "y": y})
@@ -379,13 +464,20 @@ class HeadlessCanvas:
                         "contentSha256": digest, "importId": import_id}
                     self._validate_source_ref(segment_ref)
                     segment_node["sourceRef"] = segment_ref
+                    if segment.get("part_code"):
+                        segment_node["title"] = segment_title
+                        segment_node["w"] = 320
+                        segment_node["productionAutoPosition"] = [x, y]
+                        segment_node["scriptPart"] = {k: copy.deepcopy(segment[k]) for k in
+                            ("part_code", "estimate_min_sec", "estimate_max_sec", "upper_bound_sec",
+                             "target_cap_sec", "source_spans", "design_note") if k in segment}
                     self._update_production(candidate, segment_node, {"role": "segment", "order": next_order,
                         "sourceNodeId": script_node_id, "sourceStart": start, "sourceEnd": end})
                     self._add_connection(candidate, script_node_id, segment_node_id, "story")
                     node_by_id[segment_node_id] = segment_node
                     row = {"source_segment_id": segment_id, "content_sha256": digest,
                            "node_id": segment_node_id, "order": next_order, "source_start": start,
-                           "source_end": end, "scene_id": segment.get("scene_id"), "status": "added"}
+                           "source_end": end, "scene_id": segment.get("scene_id"), "part_fingerprint": part_fingerprint, "status": "added"}
                     imported_segment_rows.append(row)
                     next_order += 1
                     added_count += 1
@@ -581,6 +673,8 @@ class HeadlessCanvas:
     def _execute_sync(self, canvas: dict[str, Any], action: str, args: Mapping[str, Any]) -> dict[str, Any]:
         if action == "create_node":
             return self._create_node(canvas, args)
+        if action == "update_nodes":
+            return self._update_nodes(canvas, args)
         if action == "update_node":
             return self._update_node(canvas, args)
         if action == "duplicate_node":
@@ -673,6 +767,61 @@ class HeadlessCanvas:
         }
         return [copy.deepcopy(by_id[task_id]) for task_id in task_ids if task_id in by_id]
 
+    def _creation_defaults(self, canvas, kind, args):
+        """Resolve a saved port before allocating an ordinary project node."""
+        slot = str(args.get("slot") or kind)
+        if args.get("slot") and (slot not in HYPIT_OUTPUT_KINDS or
+                (kind not in {"app", "comfy", slot} and not (slot == "voice" and kind == "audio"))):
+            raise HeadlessCanvasError("节点类型与请求的画布输出用途不匹配")
+        if (kind == "material" or canvas.get("id") in RESERVED_SETTINGS_CANVAS_IDS
+                or slot not in HYPIT_OUTPUT_KINDS or self.load_default_graph is None):
+            return kind, {}, {}
+        graph = self.load_default_graph()
+        pair = canvas_port_sources(graph).get(slot)
+        if not pair:
+            if (args.get("defer_configuration") is True and kind in self.MODEL_FIELDS
+                    and not args.get("provider_id") and not args.get("model")):
+                return kind, {}, {}
+            if args.get("slot") and not (args.get("provider_id") and args.get("model")):
+                raise HeadlessCanvasError(f"请先在 API 设置 → 画布连接 {slot} 输出端口")
+            return kind, {}, {}
+        _, source = pair
+        source_kind = self._kind_for_node(source)
+        explicit_model = any(key in args for key in ("provider_id", "model", "option_id", "operation", "region"))
+        if source_kind != kind and (explicit_model or kind in {"app", "comfy"}):
+            if args.get("slot"):
+                raise HeadlessCanvasError("请求的执行类型与画布输出端口来源不一致")
+            return kind, {}, {}
+        settings = source.get("runSettings") or {}
+        if source_kind in self.MODEL_FIELDS:
+            defaults = canvas_model_defaults(source)
+            same_selection = all(
+                str(args[key] or "") == str(defaults[key] or "")
+                for key in ("provider_id", "model", "option_id", "operation", "region") if key in args
+            )
+            keys = {"count", "videoUseFrameRoles", "textSystemEnabled", "textSystemPrompt"} if same_selection else set()
+            if not same_selection:
+                defaults = {key: defaults[key] for key in ("provider_id", "model")}
+        elif source_kind == "app":
+            keys = {"rhConfigKey", "rhAppId", "rhWorkflowId", "rhMode", "rhRegion", "region",
+                    "rhPayment", "rhInstanceType", "rhFields", "rhSchemaSnapshot", "rhParams",
+                    "rhOptionalImageMode"}
+            defaults = {}
+        elif source_kind == "comfy":
+            keys = {"comfyWorkflow", "comfyMode", "comfyFields", "workflowFields", "comfyParams"}
+            defaults = {}
+        else:
+            raise HeadlessCanvasError(f"{slot} 输出端口需要连接执行节点")
+        if source_kind in {"app", "comfy"}:
+            identity_keys = ("rhConfigKey", "rhAppId", "rhWorkflowId") if source_kind == "app" else ("comfyWorkflow",)
+            if not any(settings.get(key) for key in identity_keys):
+                raise HeadlessCanvasError(f"请先配置 {slot} 输出端口所连的应用或工作流")
+            overrides = args.get("run_settings") or {}
+            if isinstance(overrides, Mapping) and any(key in overrides and overrides[key] != settings.get(key)
+                                                      for key in identity_keys):
+                raise HeadlessCanvasError("指定的应用或工作流与用途来源不同，请使用明确的 app/comfy 节点配置")
+        return source_kind, defaults, {key: copy.deepcopy(settings[key]) for key in keys if key in settings}
+
     def _create_node(self, canvas: dict[str, Any], args: Mapping[str, Any]) -> dict[str, Any]:
         kind = str(args.get("kind") or "").strip()
         if kind == "hypit_output":
@@ -681,6 +830,7 @@ class HeadlessCanvas:
         title = str(args.get("title") or "").strip()
         if not title:
             raise HeadlessCanvasError("请提供有实际意义的节点名称 title")
+        kind, defaults, template_settings = self._creation_defaults(canvas, kind, args)
         node_type = self.NODE_TYPES.get(kind)
         if not node_type:
             raise HeadlessCanvasError("kind 必须为 material/text/image/video/audio/music/app/comfy/hypit_output")
@@ -728,14 +878,11 @@ class HeadlessCanvas:
                     "images": [],
                     "promptDraftHtml": "",
                     "promptDraftText": "",
-                    "runSettings": self._base_run_settings(kind),
+                    "runSettings": {**self._base_run_settings(kind), **template_settings},
                 }
             )
             self._ensure_creation(node)
             effective = dict(args)
-            defaults = ((canvas.get("settings") or {}).get("agentDefaults") or {}).get(kind) or {}
-            if not isinstance(defaults, Mapping):
-                defaults = {}
             if kind in self.MODEL_FIELDS:
                 provider = effective.get("provider_id", defaults.get("provider_id"))
                 model = effective.get("model", defaults.get("model"))
@@ -746,9 +893,12 @@ class HeadlessCanvas:
                     effective.pop("parameters", None)
                 else:
                     if not provider or not model:
-                        raise HeadlessCanvasError("请先设置此类节点默认模型，或明确提供平台和模型")
+                        raise HeadlessCanvasError("请在 API 设置 → 画布将已配置的执行节点连接到对应用途的输出端口，或明确提供平台和模型")
                     effective["provider_id"] = provider
                     effective["model"] = model
+                    for key in ("option_id", "operation", "region"):
+                        if defaults.get(key):
+                            effective.setdefault(key, defaults[key])
                     default_parameters = defaults.get("parameters") or {}
                     explicit_parameters = effective.get("parameters")
                     if explicit_parameters is not None and not isinstance(explicit_parameters, Mapping):
@@ -758,13 +908,21 @@ class HeadlessCanvas:
                     merged.update(copy.deepcopy(dict(explicit_parameters or {})))
                     effective["parameters"] = merged
             else:
-                default_settings = defaults.get("run_settings") or {}
-                explicit_settings = effective.get("run_settings") or {}
-                if not isinstance(default_settings, Mapping) or not isinstance(explicit_settings, Mapping):
+                explicit_settings = effective.get("run_settings", {})
+                if not isinstance(explicit_settings, Mapping):
                     raise HeadlessCanvasError("run_settings 必须是对象")
-                effective["run_settings"] = {**copy.deepcopy(dict(default_settings)), **copy.deepcopy(dict(explicit_settings))}
+                explicit_settings = dict(explicit_settings)
+                param_key = "rhParams" if kind == "app" else "comfyParams"
+                if template_settings and param_key in explicit_settings:
+                    if not isinstance(explicit_settings[param_key], Mapping):
+                        raise HeadlessCanvasError(f"{param_key} 必须是对象")
+                    explicit_settings[param_key] = {**(template_settings.get(param_key) or {}),
+                                                    **explicit_settings[param_key]}
+                effective["run_settings"] = explicit_settings
             self._configure_node(canvas, node, effective)
 
+        if not {"x", "y"}.intersection(args) and any(n.get("scriptPart") for n in canvas["nodes"]):
+            node["productionAutoPosition"] = [x, y]
         canvas["nodes"].append(node)
         self._reconcile(canvas)
         result = {"node_id": node_id, "node": copy.deepcopy(node)}
@@ -849,10 +1007,44 @@ class HeadlessCanvas:
             raise
         return {"node_id": node["id"], "node": copy.deepcopy(node)}
 
+    def _update_nodes(self, canvas: dict[str, Any], args: Mapping[str, Any]) -> dict[str, Any]:
+        updates = args.get("updates")
+        if set(args) != {"updates", "expected_canvas_revision"} or not isinstance(updates, list) or not 1 <= len(updates) <= 128:
+            raise HeadlessCanvasError("update_nodes 需要 expected_canvas_revision 和 1–128 项 updates")
+        fields = {"title", "text", "creation_details", "x", "y", "w", "h", "production", "model",
+                  "provider_id", "parameters", "run_settings", "hypit_input_locked", "hypitInputLocked",
+                  "operation", "option_id", "region"}
+        targets = {node["id"]: node for node in canvas["nodes"]}
+        updated = []
+        positions = {}
+        for patch in updates:
+            if not isinstance(patch, dict) or not (patch.keys() & fields) or patch.keys() - fields - {"node_id", "expected_revision"}:
+                raise HeadlessCanvasError("每项须包含 node_id 和可修改字段")
+            node_id = patch.get("node_id")
+            if not isinstance(node_id, str) or node_id not in targets or node_id in updated:
+                raise HeadlessCanvasError("节点 ID 缺失、不存在或重复")
+            node = targets[node_id]
+            if patch.keys() & {"operation", "option_id", "region"} and not patch.keys() & {"parameters", "model", "provider_id"}:
+                raise HeadlessCanvasError("指定模型选项时，请一并提交 model、provider_id 或 parameters")
+            if node.get("type") == "smart-group" and patch.keys() & {"x", "y"}:
+                raise HeadlessCanvasError("指定坐标请定位组内节点；自动整理整个组使用 arrange.node_ids")
+            if "text" in patch and not (self._is_material(node) or self._is_execution(node)):
+                raise HeadlessCanvasError("该节点不支持修改文本")
+            self._ensure_creation(node)
+            self._check_expected_revision(node, patch)
+            self._configure_node(canvas, node, patch)
+            if patch.keys() & {"x", "y"}:
+                positions[node_id] = [node.get("x", 0), node.get("y", 0)]
+            updated.append(node_id)
+        if positions:
+            self._arrange(canvas, {"positions": positions})
+        self._reconcile(canvas)
+        return {"node_ids": updated}
+
     def _configure_node(self, canvas: dict[str, Any], node: dict[str, Any], args: Mapping[str, Any]) -> None:
         lock_keys = [key for key in ("hypitInputLocked", "hypit_input_locked") if key in args]
         if lock_keys:
-            if not self._settings_module_id(canvas):
+            if not SETTINGS_CANVAS_MODULES.get(str(canvas.get("id") or "")):
                 raise HeadlessCanvasError("hypitInputLocked 仅适用于模块生成设置图")
             if not self._is_material(node) or str(node.get("sourceKind") or "").lower() == "result":
                 raise HeadlessCanvasError("只有输入素材可以设置 hypitInputLocked")
@@ -982,7 +1174,9 @@ class HeadlessCanvas:
         source[provider_key] = provider
         source[model_key] = model
         source[family_key] = str(profile.get("family_id") or profile.get("familyId") or "")
-        if option_id:
+        if args.get("region"):
+            source["region"] = str(args["region"])
+        if option_id or operation:
             node["modelSelection"] = {
                 "schema_version": 2,
                 "option_id": option_id,
@@ -1034,7 +1228,11 @@ class HeadlessCanvas:
         copy_node["queued"] = False
         for key in ("jimengPending", "pendingTasks", "_runMetaTargetId", "runStartedAt", "runFinishedAt", "runElapsedMs", "runTimerHidden"):
             copy_node.pop(key, None)
+        copy_node.pop("productionAutoPosition", None)
+        if not {"dx", "dy"}.intersection(args) and any(n.get("scriptPart") for n in canvas["nodes"]):
+            copy_node["productionAutoPosition"] = [copy_node["x"], copy_node["y"]]
         copy_node.pop("creationTasks", None)
+        copy_node["creationTemplateNodeId"] = source.get("creationOwnerNodeId") or source["id"]
         if copy_node.get("production", {}).get("role") in {"script", "segment"}:
             copy_node["production"] = {"role": "none"}
         if args.get("title"):
@@ -1042,6 +1240,10 @@ class HeadlessCanvas:
         canvas["nodes"].append(copy_node)
         for connection in list(canvas.get("connections") or []):
             if connection.get("to") == source.get("id"):
+                if connection.get("kind") == "story":
+                    parent = self._find_node_id(canvas, connection["from"])
+                    if parent.get("scriptPart") and (parent.get("production") or {}).get("role") == "segment":
+                        continue
                 cloned = copy.deepcopy(connection)
                 cloned["to"] = copy_node["id"]
                 cloned["id"] = self._new_id_for_edge()
@@ -1057,21 +1259,79 @@ class HeadlessCanvas:
         title = str(args.get("title") or "").strip()
         if not title:
             raise HeadlessCanvasError("请提供有实际意义的分组名称")
-        group = {
-            "id": self._new_id(canvas, "group"),
-            "type": "smart-group",
-            "x": 0,
-            "y": 0,
-            "w": 340,
-            "h": 286,
-            "title": title[:160],
-            "items": list(dict.fromkeys(node["id"] for node in members)),
-            "displayNumber": self._allocate_display_number(canvas),
-            "created_at": int(time.time() * 1000),
-        }
-        canvas["nodes"].append(group)
+        if args.get("group_id"):
+            group = self._find_node_id(canvas, args["group_id"])
+            if group.get("type") != "smart-group":
+                raise HeadlessCanvasError("group_id 必须指向已有分组")
+        else:
+            group = {"id": self._new_id(canvas, "group"), "type": "smart-group",
+                     "displayNumber": self._allocate_display_number(canvas),
+                     "created_at": int(time.time() * 1000)}
+        ids = list(dict.fromkeys(node["id"] for node in members))
+        if args.get("group_id") and any(node["type"] == "smart-group" for node in members):
+            raise HeadlessCanvasError("已有分组只能重新组织普通节点")
+        group.update(title=title[:160], items=ids)
+        if not args.get("group_id"):
+            canvas["nodes"].append(group)
         self._fit_group(group, members)
+        if "bounds" in args:
+            bounds = args["bounds"]
+            if not isinstance(bounds, list) or len(bounds) != 4:
+                raise HeadlessCanvasError("bounds 须为 [x,y,w,h]")
+            x, y, width, height = [self._number(v, "bounds") for v in bounds]
+            if (x > group["x"] or y > group["y"] or x + width < group["x"] + group["w"]
+                    or y + height < group["y"] + group["h"]):
+                raise HeadlessCanvasError("分组边框须包含全部成员与标题")
+            group.update(x=x, y=y, w=width, h=height)
         return {"node_id": group["id"], "node": copy.deepcopy(group)}
+
+    def _layout_part_lanes(self, canvas: dict[str, Any]) -> None:
+        """Only move nodes which still occupy their last automatic position."""
+        by_id = {n["id"]: n for n in canvas["nodes"]}
+        lanes = sorted((n for n in by_id.values() if n.get("scriptPart") and
+                        (n.get("production") or {}).get("role") == "segment"), key=lambda n: n["production"]["order"])
+        def place(node, x, y):
+            if node.get("productionAutoPosition") == [node["x"], node["y"]]:
+                if [x, y] != node["productionAutoPosition"]:
+                    moved.add(node["id"])
+                node.update(x=x, y=y, productionAutoPosition=[x, y])
+        moved = set()
+        bottom = 0
+        for lane in lanes:
+            y = max(bottom, lane["y"])
+            place(lane, 80, y)
+            y = lane["y"]
+            assets_y = y
+            right_y = {"video": y, "video_prompt": y}
+            right_x = {"video": 1640, "video_prompt": 1220}
+            count, band_height = 0, 0
+            bottom = y + 420
+            for edge in canvas["connections"]:
+                if edge.get("kind") != "story" or edge["from"] != lane["id"]:
+                    continue
+                child = by_id.get(edge["to"])
+                if not child:
+                    continue
+                role = (child.get("production") or {}).get("role")
+                kind = self._node_kind_for_production(child)
+                height = float(child.get("h") or 194)
+                if kind == "video" or role == "video_prompt":
+                    column = "video" if kind == "video" else role
+                    place(child, right_x[column], right_y[column])
+                    right_y[column] = child["y"] + height + 20
+                elif kind in {"image", "audio"}:
+                    if count and count % 2 == 0:
+                        assets_y += band_height + 20
+                        band_height = 0
+                    place(child, 480 + (count % 2) * 336, assets_y)
+                    count += 1
+                    band_height = max(band_height, height)
+                bottom = max(bottom, child["y"] + height + 64)
+        for group in by_id.values():
+            if group.get("type") == "smart-group" and group.get("items"):
+                members = [by_id[i] for i in group["items"] if i in by_id]
+                if members and any(n["id"] in moved for n in members):
+                    self._fit_group(group, members)
 
     def _connect(self, canvas: dict[str, Any], args: Mapping[str, Any]) -> dict[str, Any]:
         source_id = args.get("from")
@@ -1090,7 +1350,9 @@ class HeadlessCanvas:
         if relation == "story":
             if target_is_output:
                 raise HeadlessCanvasError("Hypit 输出端口只接受生成流程连线")
-            self._add_connection(canvas, source["id"], target["id"], "story")
+            added = self._add_connection(canvas, source["id"], target["id"], "story")
+            if added and source.get("scriptPart") and target.get("productionAutoPosition") == [target.get("x"), target.get("y")]:
+                self._layout_part_lanes(canvas)
             return {"connections": copy.deepcopy(canvas["connections"])}
 
         if target_is_output:
@@ -1259,6 +1521,20 @@ class HeadlessCanvas:
         return {"deleted": node["id"]}
 
     def _arrange(self, canvas: dict[str, Any], args: Mapping[str, Any]) -> dict[str, Any]:
+        if "positions" in args:
+            positions = args["positions"]
+            if not isinstance(positions, dict) or not positions:
+                raise HeadlessCanvasError("positions 须为节点 ID 与 [x, y] 的映射")
+            for nid, point in positions.items():
+                node = self._find_node_id(canvas, nid)
+                if node.get("type") == "smart-group" or not isinstance(point, list) or len(point) != 2:
+                    raise HeadlessCanvasError("请提供组内普通节点的画布坐标")
+                node["x"], node["y"] = (self._number(v, "coordinate") for v in point)
+            for group in canvas["nodes"]:
+                if group.get("type") == "smart-group" and any(n in positions for n in group.get("items", []) if isinstance(n, str)):
+                    members = [n for n in canvas["nodes"] if n["id"] in group["items"]]
+                    self._fit_group(group, members)
+            return {"node_ids": list(positions)}
         raw_ids = args.get("node_ids")
         if raw_ids is None:
             requested_ids = [node["id"] for node in canvas["nodes"]]
@@ -1356,6 +1632,8 @@ class HeadlessCanvas:
 
     @staticmethod
     def _settings_module_id(canvas: Mapping[str, Any]) -> str:
+        if canvas.get("id") == CANVAS_SETTINGS_CANVAS_ID:
+            return "canvas"
         return SETTINGS_CANVAS_MODULES.get(str(canvas.get("id") or ""), "")
 
     @staticmethod
@@ -1628,6 +1906,9 @@ class HeadlessCanvas:
             if first:
                 node["creationSignature"] = signature
             elif node.get("creationSignature") != signature:
+                if recipe_signature_matches(node, node.get("creationSignature")):
+                    node["creationSignature"] = signature
+                    continue
                 node["creationParentId"] = node.get("creationId")
                 node["creationId"] = self._new_creation_id()
                 node["creationOwnerNodeId"] = node.get("id")
@@ -1636,15 +1917,7 @@ class HeadlessCanvas:
 
     @staticmethod
     def _recipe(node: Mapping[str, Any]) -> dict[str, Any]:
-        return {
-            "type": node.get("type"),
-            "runSettings": copy.deepcopy(node.get("runSettings") or {}),
-            "promptDraftText": node.get("promptDraftText") or "",
-            "manualInputRefs": copy.deepcopy(node.get("manualInputRefs") or []),
-            "blockedInputRefs": copy.deepcopy(node.get("blockedInputRefs") or []),
-            "inputRefOrder": copy.deepcopy(node.get("inputRefOrder") or []),
-            "creationInputBinding": copy.deepcopy(node.get("creationInputBinding") or []),
-        }
+        return execution_recipe(node)
 
     @staticmethod
     def _stable(value: Any) -> str:
@@ -1745,10 +2018,12 @@ class HeadlessCanvas:
             raise HeadlessCanvasError(f"不支持的生产关联字段：{sorted(unsupported)}")
         value = {**copy.deepcopy(node.get("production") or {}), **copy.deepcopy(dict(patch))}
         role = value.get("role")
-        if role not in {"script", "segment", "asset", "video", "none"}:
+        if role not in {"script", "segment", "asset", "video_prompt", "video", "none"}:
             raise HeadlessCanvasError("无效的生产角色")
         if role in {"script", "segment"} and self._node_kind_for_production(node) != "text":
             raise HeadlessCanvasError("剧本和分段须使用文本节点")
+        if role == "video_prompt" and (not self._is_material(node) or self._node_kind_for_production(node) != "text"):
+            raise HeadlessCanvasError("视频提示词须使用文本素材节点")
         if role == "segment":
             order = value.get("order")
             if isinstance(order, bool) or not isinstance(order, int) or order < 1:
@@ -1841,11 +2116,14 @@ class HeadlessCanvas:
             elif spec.get("sourceNodeId"):
                 source_status = "missing"
             related = {"image": [], "audio": [], "video": []}
+            prompts = []
             for connection in canvas.get("connections") or []:
                 if connection.get("kind") != "story" or connection.get("from") != segment.get("id"):
                     continue
                 target = by_id.get(connection.get("to"))
                 kind = self._node_kind_for_production(target)
+                if kind == "text" and target and (target.get("production") or {}).get("role") == "video_prompt":
+                    prompts.append(self._production_summary(target))
                 if kind in related:
                     related[kind].append(self._production_summary(target))
             rows.append(
@@ -1853,6 +2131,8 @@ class HeadlessCanvas:
                     "number": spec.get("order"),
                     "script": self._production_summary(segment),
                     "sourceStatus": source_status,
+                    "partCode": (segment.get("scriptPart") or {}).get("part_code"),
+                    "promptNodeIds": [p["id"] for p in prompts], "prompts": prompts,
                     "images": related["image"],
                     "audio": related["audio"],
                     "videos": related["video"],

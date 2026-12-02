@@ -11,6 +11,7 @@ from typing import Any, Mapping
 from studio_modules import MODULE_SETTINGS_CANVAS_MODULES, STUDIO_MODULES, studio_module_identity
 
 
+CANVAS_SETTINGS_CANVAS_ID = studio_module_identity("canvas").settings_canvas_id
 HYPIT_SETTINGS_CANVAS_ID = studio_module_identity("hypit").settings_canvas_id
 ARTICLE_SETTINGS_CANVAS_ID = studio_module_identity("article").settings_canvas_id
 MUSIC_SETTINGS_CANVAS_ID = studio_module_identity("music").settings_canvas_id
@@ -22,7 +23,7 @@ HYPIT_OUTPUT_SLOTS = ("text", "image", "video", "audio", "music", "voice")
 MODULE_SETTINGS_CANVAS_OUTPUT_SLOTS = {
     module_id: tuple(identity.settings_canvas_slots)
     for module_id, identity in STUDIO_MODULES.items()
-    if identity.settings_canvas_kind == "module-generation" and identity.settings_canvas_slots
+    if identity.settings_canvas_slots
 }
 HYPIT_OUTPUT_KINDS = {
     "text": "text",
@@ -75,6 +76,20 @@ def _edge_kind(edge: Mapping[str, Any]) -> str:
     return str(edge.get("kind") or "").strip().lower()
 
 
+def canvas_port_sources(graph: Mapping[str, Any]) -> dict[str, tuple[Mapping, Mapping]]:
+    """Index connected Canvas outputs by purpose; never search other module graphs."""
+    if graph.get("id") != CANVAS_SETTINGS_CANVAS_ID:
+        raise ValueError("画布默认配置来源无效")
+    nodes = {str(node["id"]): node for node in graph.get("nodes", [])}
+    sources = {}
+    for edge in graph.get("connections", []):
+        port = nodes.get(_edge_target(edge))
+        source = nodes.get(_edge_source(edge))
+        if port and source and port.get("type") == "smart-hypit-output":
+            sources[port["hypitSlot"]] = (port, source)
+    return sources
+
+
 def _group_member_ids(node: Mapping[str, Any]) -> list[str]:
     """读取智能分组成员；结果组还会在流程规划时合并真实结果连线。"""
     members = []
@@ -109,7 +124,7 @@ def _validate_settings_canvas_identity(
         raise ValueError("设置流程画布格式无效")
     actual_id = str(canvas.get("id") or "")
     expected_id = str(canvas_id or "")
-    expected_module = SETTINGS_CANVAS_MODULES.get(expected_id)
+    expected_module = "canvas" if expected_id == CANVAS_SETTINGS_CANVAS_ID else SETTINGS_CANVAS_MODULES.get(expected_id)
     if (not expected_module or actual_id != expected_id
             or str(module_id or "") != expected_module):
         raise ValueError("设置流程画布身份或所属模块无效")
@@ -128,6 +143,16 @@ def validate_hypit_settings_canvas(
     edges = canvas.get("connections")
     if not isinstance(nodes, list) or not isinstance(edges, list):
         raise ValueError("设置流程节点或连线格式无效")
+
+    if module_id == "canvas":
+        # A Canvas default uses the directly connected execution node. Unrelated
+        # test flows on existing management graphs keep their ordinary semantics.
+        ports = {str(node.get("id") or "") for node in nodes
+                 if isinstance(node, Mapping) and node.get("type") == "smart-hypit-output"}
+        edges = [edge for edge in edges if isinstance(edge, Mapping)
+                 and (_edge_target(edge) in ports or _edge_source(edge) in ports)]
+        ids = ports | {_edge_source(edge) for edge in edges} | {_edge_target(edge) for edge in edges}
+        nodes = [node for node in nodes if isinstance(node, Mapping) and str(node.get("id") or "") in ids]
 
     by_id: dict[str, Mapping[str, Any]] = {}
     outputs: dict[str, Mapping[str, Any]] = {}
@@ -185,6 +210,8 @@ def validate_hypit_settings_canvas(
             raise ValueError("Hypit 输出节点不能连接另一个输出节点")
         actual = _execution_output_kind(source)
         expected = HYPIT_OUTPUT_KINDS[str(output["hypitSlot"])]
+        if module_id == "canvas" and not actual:
+            raise ValueError("画布默认输出端口只能连接执行节点")
         if actual and actual != "dynamic" and actual != expected:
             raise ValueError(f"Hypit {output['hypitSlot']} 输出类型与上游节点输出类型不匹配")
 

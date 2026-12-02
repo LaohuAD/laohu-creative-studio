@@ -1,4 +1,4 @@
-"""全局模型清单与无输出端口设置画布的隔离回归。"""
+"""全局模型清单与画布默认输出端口的隔离回归。"""
 from __future__ import annotations
 
 import copy
@@ -415,7 +415,7 @@ class CanvasSettingsManagementTests(unittest.TestCase):
         self.assertEqual(state["canvases"]["ordinary-project"]["nodes"], [{"id": "keep"}])
         self.assertEqual(len(state["broadcasts"]), 1)
 
-    def test_settings_graph_rejects_output_ports_and_stale_reset_keeps_current_graph(self):
+    def test_settings_graph_accepts_connected_port_rejects_unknown_slot_and_stale_reset(self):
         service, state = self.make_service()
         app = FastAPI()
 
@@ -441,15 +441,16 @@ class CanvasSettingsManagementTests(unittest.TestCase):
             blank = client.get("/api/studio/canvas/settings-canvas").json()["canvas"]
             bad_graph = client.put("/api/canvases/canvas-settings", json={
                 "base_revision": blank["revision"],
-                "nodes": [{"id": "output", "type": "smart-hypit-output", "hypitSlot": "image"}],
+                "nodes": [{"id": "output", "type": "smart-hypit-output", "hypitSlot": "unknown"}],
                 "connections": [],
             })
             self.assertEqual(bad_graph.status_code, 400, bad_graph.text)
 
             ordinary_graph = client.put("/api/canvases/canvas-settings", json={
                 "base_revision": blank["revision"],
-                "nodes": [{"id": "generator", "type": "smart-image-generator"}],
-                "connections": [],
+                "nodes": [{"id": "generator", "type": "smart-image-generator"},
+                          {"id": "out", "type": "smart-hypit-output", "hypitSlot": "image"}],
+                "connections": [{"from": "generator", "to": "out", "kind": "input"}],
             })
             self.assertEqual(ordinary_graph.status_code, 200, ordinary_graph.text)
             current = ordinary_graph.json()["canvas"]

@@ -27,7 +27,7 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ['capabilities','guide','canvases','models']:
         commands.add_parser(name)
-    defaults = commands.add_parser('defaults', help='读取当前画布的 Agent 默认模型与参数')
+    defaults = commands.add_parser('defaults', help='读取画布模块的默认用途与来源节点')
     defaults.add_argument('canvas_id')
     get = commands.add_parser('get', help='读取指定画布')
     get.add_argument('canvas_id')

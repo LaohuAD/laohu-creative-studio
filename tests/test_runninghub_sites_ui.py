@@ -157,13 +157,13 @@ process.stdout.write(JSON.stringify({{actual, legacy: [legacy.rh_regions.cn.enab
         self.assertIn('"api.cliGeminiCapabilities"', self.i18n)
         self.assertNotIn("cliLocalSession'))}</span>", self.script)
 
-    def test_jimeng_keeps_image_video_models_while_codex_remains_text_only(self):
+    def test_jimeng_keeps_video_while_codex_only_adds_native_images(self):
         start = self.script.index("function applyCliProtocolDefaults")
         end = self.script.index("\nlet rhWorkflowEditorState", start)
         defaults = self.script[start:end]
         self.assertIn("item.image_models = unique(seedModels ? [...imageModels, ...JIMENG_DEFAULT_IMAGE_MODELS]", defaults)
         self.assertIn("item.video_models = unique(seedModels ? [...videoModels, ...JIMENG_DEFAULT_VIDEO_MODELS]", defaults)
-        self.assertIn("item.image_models = [];", defaults)
+        self.assertIn("CODEX_DEFAULT_IMAGE_MODELS.includes(id)", defaults)
         self.assertIn("item.video_models = [];", defaults)
         self.assertIn("item.audio_models = [];", defaults)
 

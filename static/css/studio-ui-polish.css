@@ -236,7 +236,7 @@ textarea:focus-visible,
     gap:24px !important;
 }
 
-.sidebar {
+.layout > .sidebar {
     position:static !important;
     top:auto !important;
     height:auto !important;

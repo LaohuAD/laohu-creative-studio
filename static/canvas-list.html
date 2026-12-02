@@ -8,18 +8,18 @@
     <script>
         (function(){
             try {
-                var preferenceKey='studio_theme_preference_v1';
-                var knownThemeIds=['studio-violet','sunlit','vermilion','forest','classic'];
-                var saved=localStorage.getItem(preferenceKey), preference=null;
+                var preferenceKey='studio_theme_selection_v1';
+                var knownThemeIds=['lamplit-bindery','tidal-atlas','crimson-court','peapod-garden'];
+                var saved=localStorage.getItem(preferenceKey)??localStorage.getItem('studio_theme_preference_v1'), preference=null;
                 try { preference=saved?JSON.parse(saved):null; } catch(e) {}
                 var valid=preference && preference.version===1 && ['light','dark','system'].includes(preference.appearance);
                 if(!valid) {
                     var old=localStorage.getItem('studio_theme'), legacy=localStorage.getItem('canvas_theme');
                     var appearance=old==='dark'||old==='light'?old:legacy==='dark'||legacy==='light'?legacy:'light';
-                    preference={version:1,themeId:'studio-violet',appearance:appearance};
+                    preference={version:1,themeId:'lamplit-bindery',appearance:appearance};
                     if(saved===null) { try { localStorage.setItem(preferenceKey,JSON.stringify(preference)); } catch(e) {} }
                 }
-                var themeId=knownThemeIds.includes(preference.themeId)?preference.themeId:'studio-violet';
+                var themeId=knownThemeIds.includes(preference.themeId)?preference.themeId:'lamplit-bindery';
                 var mode=['light','dark','system'].includes(preference.appearance)?preference.appearance:'light';
                 var theme=mode==='system'?(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):mode;
                 var root=document.documentElement;
@@ -31,12 +31,12 @@
         })();
     </script>
     <script src="/static/vendor/js/lucide.js?v=2026.08.17.1786430759"></script>
-    <script src="/static/js/theme.js?v=2026.10.04.theme-1"></script>
+    <script src="/static/js/theme.js?v=2026.11.19.garden"></script>
     <script src="/static/js/i18n.js?v=2026.08.17.1787068901"></script>
     <link rel="stylesheet" href="/static/css/theme.css?v=2026.08.17.1786430759">
     <link rel="stylesheet" href="/static/css/studio-ui-polish.css?v=2026.08.17.1787804426">
     <link rel="stylesheet" href="/static/css/studio-projects.css?v=2026.09.19.1">
-    <link rel="stylesheet" href="/static/css/studio-theme-palettes.css?v=2026.10.04.theme-1">
+    <link rel="stylesheet" href="/static/css/studio-theme-palettes.css?v=2026.11.19.garden">
 </head>
 <body data-studio-module="canvas">
     <div class="studio-project-page">
@@ -96,6 +96,6 @@
             <div id="studioTrashList" class="studio-trash-list"></div>
         </div>
     </div>
-    <script src="/static/js/studio-projects.js?v=2026.09.19.1"></script>
+    <script src="/static/js/studio-projects.js?v=2026.11.19.project-media"></script>
 </body>
 </html>

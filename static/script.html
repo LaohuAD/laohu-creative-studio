@@ -5,9 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="color-scheme" content="light dark">
     <link rel="icon" href="/static/images/logo.png" type="image/png">
-    <title>剧本创作</title>
+    <title>短剧创作</title>
     <script>
-        (function(){try{var key='studio_theme_preference_v1',ids=['studio-violet','sunlit','vermilion','forest','classic'];var raw=localStorage.getItem(key),pref=null;try{pref=raw?JSON.parse(raw):null;}catch(e){}if(!pref||pref.version!==1||!['light','dark','system'].includes(pref.appearance)){var old=localStorage.getItem('studio_theme'),legacy=localStorage.getItem('canvas_theme');pref={version:1,themeId:'studio-violet',appearance:old==='dark'||old==='light'?old:legacy==='dark'||legacy==='light'?legacy:'light'};if(raw===null)localStorage.setItem(key,JSON.stringify(pref));}var theme=ids.includes(pref.themeId)?pref.themeId:'studio-violet';var mode=['light','dark','system'].includes(pref.appearance)?pref.appearance:'light';var appearance=mode==='system'&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':mode==='system'?'light':mode;document.documentElement.dataset.studioTheme=theme;document.documentElement.dataset.studioAppearance=appearance;document.documentElement.dataset.studioAppearanceMode=mode;document.documentElement.style.colorScheme=appearance;document.documentElement.classList.toggle('studio-theme-dark',appearance==='dark');document.documentElement.classList.toggle('theme-dark',appearance==='dark');}catch(e){}})();
+        (function(){try{var key='studio_theme_selection_v1',ids=['lamplit-bindery','tidal-atlas','crimson-court','peapod-garden'];var raw=localStorage.getItem(key)??localStorage.getItem('studio_theme_preference_v1'),pref=null;try{pref=raw?JSON.parse(raw):null;}catch(e){}if(!pref||pref.version!==1||!['light','dark','system'].includes(pref.appearance)){var old=localStorage.getItem('studio_theme'),legacy=localStorage.getItem('canvas_theme');pref={version:1,themeId:'lamplit-bindery',appearance:old==='dark'||old==='light'?old:legacy==='dark'||legacy==='light'?legacy:'light'};if(raw===null)localStorage.setItem(key,JSON.stringify(pref));}var theme=ids.includes(pref.themeId)?pref.themeId:'lamplit-bindery';var mode=['light','dark','system'].includes(pref.appearance)?pref.appearance:'light';var appearance=mode==='system'&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':mode==='system'?'light':mode;document.documentElement.dataset.studioTheme=theme;document.documentElement.dataset.studioAppearance=appearance;document.documentElement.dataset.studioAppearanceMode=mode;document.documentElement.style.colorScheme=appearance;document.documentElement.classList.toggle('studio-theme-dark',appearance==='dark');document.documentElement.classList.toggle('theme-dark',appearance==='dark');}catch(e){}})();
     </script>
     <script src="/static/vendor/js/lucide.js"></script>
     <script src="/static/js/theme.js"></script>
@@ -22,7 +22,13 @@
         <header class="sm-toolbar">
             <div class="sm-toolbar-leading">
                 <button class="sm-icon-button sm-directory-toggle" id="smDirectoryToggle" type="button" aria-controls="smDirectoryPanel" aria-expanded="true" title="打开目录" aria-label="打开目录"><i data-lucide="panel-left" aria-hidden="true"></i></button>
-                <div class="sm-project-heading"><span class="sm-kicker" id="smModuleKicker">剧本创作</span><h1 id="smProjectName">正在读取作品…</h1></div>
+                <div class="sm-project-heading"><span class="sm-kicker" id="smModuleKicker">短剧创作</span><h1 id="smProjectName">正在读取作品…</h1></div>
+            </div>
+            <div id="smScriptViewSwitch" class="sm-script-switch" aria-label="剧本视图">
+                <button type="button" data-view="script" aria-pressed="true"><i data-lucide="scroll-text"></i><span>剧本</span></button>
+                <button type="button" data-view="parts" aria-pressed="false"><i data-lucide="scissors"></i><span>视频分段 (P)</span></button>
+                <button type="button" data-view="assets" aria-pressed="false"><i data-lucide="images"></i><span>资产</span></button>
+                <button type="button" data-view="prompts" aria-pressed="false"><i data-lucide="video"></i><span>视频提示词</span></button>
             </div>
             <div class="sm-toolbar-actions">
                 <button id="smRefreshButton" class="sm-icon-button" type="button" title="重新读取" aria-label="重新读取"><i data-lucide="refresh-cw" aria-hidden="true"></i></button>
@@ -37,9 +43,11 @@
         <div class="sm-workspace" id="smWorkspace">
             <button id="smDrawerScrim" class="sm-drawer-scrim" type="button" tabindex="-1" aria-label="关闭目录" hidden></button>
             <aside class="sm-directory" id="smDirectoryPanel" aria-label="作品目录">
-                <div class="sm-directory-heading"><div class="sm-directory-title-actions"><h2 id="smDirectoryTitle">剧本目录</h2><button id="smOutlineRootAdd" class="sm-outline-root-add" type="button" data-outline-root-add><i data-lucide="plus" aria-hidden="true"></i><span>新增集</span></button></div><button id="smDirectoryClose" class="sm-icon-button sm-directory-close" type="button" title="关闭目录" aria-label="关闭目录"><i data-lucide="x" aria-hidden="true"></i></button></div>
-                <label class="sm-search-field" for="smDirectorySearch"><i data-lucide="search" aria-hidden="true"></i><input id="smDirectorySearch" type="search" autocomplete="off" placeholder="搜索目录标题" aria-label="搜索目录标题"></label>
+                <div class="sm-directory-heading"><div class="sm-directory-title-actions"><h2 id="smDirectoryTitle">剧本目录</h2><h2 id="smPartsDirectoryTitle" hidden>分段目录</h2><button id="smOutlineRootAdd" class="sm-outline-root-add" type="button" data-outline-root-add><i data-lucide="plus" aria-hidden="true"></i><span>新增集</span></button></div><button id="smDirectoryClose" class="sm-icon-button sm-directory-close" type="button" title="关闭目录" aria-label="关闭目录"><i data-lucide="x" aria-hidden="true"></i></button></div>
+                <label class="sm-search-field" for="smDirectorySearch"><i data-lucide="search" aria-hidden="true"></i><input id="smDirectorySearch" type="search" maxlength="200" autocomplete="off" placeholder="搜索目录标题" aria-label="搜索目录标题"></label>
                 <nav id="smDirectory" class="sm-directory-tree" aria-label="剧本目录"></nav>
+                <div id="smPartsSummary" class="sm-parts-summary" hidden></div>
+                <nav id="smPartsNav" class="sm-directory-tree" aria-labelledby="smPartsDirectoryTitle" hidden></nav>
                 <div id="smDirectoryFooter" class="sm-directory-footer"></div>
             </aside>
             <div id="smOutlineDialog" class="sm-outline-dialog-backdrop" hidden>
@@ -54,6 +62,7 @@
             </div>
             <main class="sm-main" id="smMainContent">
                 <section id="smStatus" class="sm-status" role="status" aria-live="polite" hidden></section>
+                <section id="smPartsReader" hidden></section>
                 <div class="sm-content-shell">
                     <div class="sm-reading-toolbar">
                         <div class="sm-breadcrumb" id="smBreadcrumb" aria-label="当前位置"></div>
@@ -66,17 +75,13 @@
                     </div>
                     <header class="sm-content-heading" id="smContentHeading"><h2 id="smScopeTitle">—</h2><p id="smScopeHint"></p></header>
                     <p id="smCharacterCount" class="sm-character-count" title="统计正文中的文字和数字，不含标点与空白。" hidden>字符数：暂不可用</p>
-                    <nav id="smDocumentTabs" class="sm-document-tabs" role="tablist" aria-label="正文与章纲" hidden>
-                        <button class="sm-document-tab active" id="smDocumentTabBody" type="button" role="tab" aria-selected="true" aria-controls="smReader" tabindex="0" data-document-pane="body"><span>正文</span></button>
-                        <button class="sm-document-tab" id="smDocumentTabOutline" type="button" role="tab" aria-selected="false" aria-controls="smReader" tabindex="-1" data-document-pane="outline"><span>章纲</span></button>
-                    </nav>
                     <section id="smVersionTools" class="sm-version-tools" hidden>
                         <label for="smVersionSelect" id="smVersionLabel">故事阶段版本</label>
                         <select id="smVersionSelect" aria-label="故事阶段版本"></select>
                         <span id="smVersionGuidance"></span>
                         <button id="smRevisionHistoryButton" class="sm-action-button" type="button" hidden><i data-lucide="history" aria-hidden="true"></i><span>文字修订</span></button>
                     </section>
-                    <div id="smReader" class="sm-reader" role="tabpanel" aria-labelledby="smDocumentTabBody" tabindex="-1"></div>
+                    <div id="smReader" class="sm-reader" aria-labelledby="smScopeTitle" tabindex="-1"></div>
                     <button id="smLoadMoreButton" class="sm-load-more" type="button" hidden>继续加载</button>
                     <section id="smEditor" class="sm-editor" hidden aria-labelledby="smEditorTitle">
                         <div class="sm-editor-heading"><div><h3 id="smEditorTitle">编辑 Markdown 正文</h3><p id="smEditorHint">修改会在短暂停顿后自动保存。</p></div><span id="smSaveState" class="sm-save-state" role="status" aria-live="polite">已保存</span></div>
@@ -89,6 +94,8 @@
             </main>
         </div>
     </div>
+    <script src="/static/js/script-production.js"></script>
+    <script src="/static/js/canvas-cost.js"></script>
     <script src="/static/js/studio-manuscripts.js"></script>
 </body>
 </html>

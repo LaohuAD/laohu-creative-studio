@@ -229,12 +229,25 @@
     }
 
     // 第三栏叶子主标题：必要产品版本 · 必要档次 · 任务模式（§5.5）
+    function localizedVariantName(label, lang) {
+        if (lang === 'en') return label;
+        return String(label || '')
+            .replace(/\b(?:low[ -]?price|economy)\b/gi, '低价版')
+            .replace(/\bstable[ -]+token\b/gi, '稳定版（按 Token 计费）')
+            .replace(/\btext[ -]+to[ -]+image\b/gi, '文生图')
+            .replace(/\bimage[ -]+to[ -]+image\b/gi, '图生图')
+            .replace(/\btext[ -]+to[ -]+video\b/gi, '文生视频')
+            .replace(/\bimage[ -]+to[ -]+video\b/gi, '图生视频')
+            .replace(/\bhigh[ -]+quality\b/gi, '高质量')
+            .replace(/\b(?:default|standard)\b|默认/gi, '标准');
+    }
+
     function variantLabel(option) {
         var lang = global.StudioI18n?.lang?.() === 'en' ? 'en' : 'zh';
-        if (option?.display_label?.[lang]) return text(option.display_label[lang]);
+        if (option?.display_label?.[lang]) return localizedVariantName(text(option.display_label[lang]), lang);
         var parts = [text(option && option.model_version), text(option && option.edition_id), text(option && option.operation)];
         var joined = parts.filter(Boolean).join(' · ');
-        return joined || text(option && option.catalog_model_id);
+        return joined ? localizedVariantName(joined, lang) : text(option && option.catalog_model_id);
     }
 
     function findOption(options, optionId) {
@@ -432,6 +445,7 @@
         visibleOptions: visibleOptions,
         optionStatus: optionStatus,
         variantLabel: variantLabel,
+        localizedVariantName: localizedVariantName,
         familyIdOf: familyIdOf,
         platformKeyOf: platformKeyOf,
         familyLabelOf: familyLabelOf,

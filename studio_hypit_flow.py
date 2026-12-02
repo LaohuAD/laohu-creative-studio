@@ -55,7 +55,7 @@ _TRUSTED_CONTEXT_FIELDS = {
     "module_id", "project_id", "purpose", "slot", "accepted_revision", "source_hash",
     "client_operation_id", "source_snapshot", "client_request_sha256", "client_base_revision",
     "settings_revision", "resolved_request", "scope", "source_id", "source_revision",
-    "source_sha256", "source_object_sha256",
+    "source_sha256", "source_object_sha256", "spoken_cover_ratio", "cover_default_ratio",
 }
 _ARTICLE_PURPOSES = {"cover", "illustration", "knowledge"}
 _MUSIC_PURPOSES = {"song", "cover"}
@@ -327,6 +327,12 @@ class HypitFlowRunner:
         if unknown:
             raise HTTPException(status_code=400, detail="受信任务上下文包含未允许字段")
         context = copy.deepcopy(dict(value))
+        if "spoken_cover_ratio" in context and (self.module_id != "article" or context.get("purpose") != "cover"
+                or slot != "image" or context["spoken_cover_ratio"] not in ("3:4", "4:3", "16:9")):
+            raise HTTPException(status_code=400, detail="口播封面任务归属或尺寸无效")
+        if "cover_default_ratio" in context and (self.module_id != "article" or context.get("purpose") != "cover"
+                or slot != "image" or context["cover_default_ratio"] != context.get("spoken_cover_ratio", "21:9")):
+            raise HTTPException(status_code=400, detail="封面默认比例与任务用途不符")
         if context.get("module_id") != self.module_id:
             raise HTTPException(status_code=400, detail="受信任务模块与配置图不匹配")
         if context.get("slot") != slot:
@@ -667,6 +673,49 @@ class HypitFlowRunner:
         except HTTPException as exc:
             raise HTTPException(status_code=422, detail="Hypit 执行快照不能安全持久化") from exc
 
+    async def estimate(self, canvas, slot, output_node_id, payload, quote_node):
+        """Prepare the same private graph as submission, with no task side effects."""
+        from canvas_pricing import combine_quotes, unavailable
+
+        revision = max(1, int(canvas.get("revision") or 1))
+        if payload.get("base_revision") not in (None, revision):
+            raise HTTPException(409, "配置图已变化，请重新读取后估价")
+        request = self._request_payload(payload)
+        request["_hypit_requested_slot"] = slot
+        request["_hypit_output_node_id"] = output_node_id
+        try:
+            prepared = prepare_hypit_task_canvas(
+                canvas, slot, request, output_node_id, canvas_id=self.canvas_id, module_id=self.module_id,
+            )
+        except (ValueError, KeyError, TypeError) as exc:
+            raise HTTPException(400, self._module_message(exc)) from exc
+        private_canvas, plan = prepared["canvas"], prepared["plan"]
+        by_id = {str(node["id"]): node for node in private_canvas["nodes"] if node.get("id")}
+        executable = [by_id[node_id] for node_id in plan["node_ids"]
+                      if by_id.get(node_id, {}).get("type") in _EXECUTABLE_NODE_TYPES]
+        dependencies = self._execution_dependencies(plan, by_id, executable)
+        slots = asyncio.Semaphore(4)
+
+        async def estimate_step(node):
+            node_id = str(node["id"])
+            if dependencies.get(node_id):
+                quote = unavailable("dependent_inputs", "此步骤依赖尚未生成的上游结果")
+            elif node["type"] in {"smart-ai-app", "smart-comfy-workflow"}:
+                quote = unavailable("dynamic_workflow", "动态工作流未提供本次报价")
+            else:
+                try:
+                    async with slots:
+                        node_request = await self._await(self.prepare_node_request(
+                            private_canvas, node, "cost-preview", {}, request, preflight=True,
+                        ))
+                        quote = await quote_node(node_request)
+                except (ValueError, KeyError, TypeError, HTTPException):
+                    quote = unavailable("invalid_input", "当前步骤缺少有效模型、输入或参数")
+            return {"node_id": node_id, **quote}
+
+        steps = await asyncio.gather(*(estimate_step(node) for node in executable))
+        return {**combine_quotes(steps), "steps": steps, "settings_revision": revision}
+
     async def submit(
         self,
         slot: str,
@@ -995,7 +1044,8 @@ class HypitFlowRunner:
             self.storage.update_run_status(run_id, "submitted", provider_task_id=provider_task_id)
 
     def _set_step(self, run_id: str, node_id: str, *, status: str, media: list[dict[str, Any]] | None = None,
-                  error_category: str = "", error: str = "", provider_task_id: str = "") -> None:
+                  error_category: str = "", error: str = "", provider_task_id: str = "",
+                  settled_usage: dict[str, Any] | None = None) -> None:
         task = self.storage.get_canvas_task(run_id)
         if not task:
             return
@@ -1006,6 +1056,8 @@ class HypitFlowRunner:
             step["status"] = status
             if media is not None:
                 step["media"] = copy.deepcopy(media)
+            if settled_usage is not None:
+                step["settled_usage"] = settled_usage
             if error_category:
                 step["error_category"] = error_category
             if error:
@@ -1199,6 +1251,10 @@ class HypitFlowRunner:
                     await self._notify(run_id, "recoverable")
                     return
 
+                from canvas_pricing import execution_settlement
+                charge = execution_settlement(request, raw)
+                if charge:
+                    self._set_step(run_id, node_id, status="running", settled_usage=charge)
                 try:
                     collect_task = {
                         "id": run_id,

@@ -17,7 +17,7 @@ import time
 import uuid
 from typing import Any, Callable
 
-from studio_execution import recipe, request_for, stable
+from studio_execution import recipe, recipe_signature_matches, request_for, stable
 
 
 APP_NODE_TYPES = {'smart-ai-app', 'smart-comfy-workflow'}
@@ -545,6 +545,9 @@ class StudioAppExecution:
             self._validate_dynamic_parameter_overrides(node, fields, node_type)
         request['request_id'] = str(request_id)
         request['client_id'] = str(settings.get('clientId') or settings.get('client_id') or request_id)
+        if request['kind'] == 'ai_application':
+            # 在受理前固定协议；历史请求没有此字段时继续按旧接口恢复。
+            request['api_version'] = 'v2'
         if str(canvas.get('id') or '') == 'hypit-settings':
             # Hypit 的动态工作流必须根据真实类型或 MIME 分类；未知文件不能回退成图片。
             request['strict_result'] = True
@@ -565,6 +568,8 @@ class StudioAppExecution:
                 'instanceType': request.get('instance_type', ''),
                 'region': request.get('region', ''),
             }
+            if request['kind'] == 'ai_application':
+                request['platform_request']['apiVersion'] = request['api_version']
             if request.get('workflow'):
                 request['platform_request']['workflow'] = copy.deepcopy(request['workflow'])
         if freeze_dynamic_snapshot and dynamic_snapshot is not None:
@@ -851,6 +856,8 @@ class StudioAppExecution:
             payload = _query_payload(queried)
             last = payload
             status = str(payload.get('status') or payload.get('state') or '').strip().upper()
+            if status in {'CANCELLED', 'CANCELED'}:
+                raise asyncio.CancelledError('RunningHub 上游任务已取消')
             normalized = _normalize_runninghub_result(queried, strict=strict_result)
             has_result = any(normalized.get(key) for key in ('images', 'videos', 'audios', 'texts', 'files', 'text'))
             has_typed_result = any(normalized.get(key) for key in ('images', 'videos', 'audios', 'texts', 'text'))
@@ -897,7 +904,7 @@ class StudioAppExecution:
                 for index, prior in enumerate(node.get('creationTasks', [])):
                     if prior.get('id') == task['id']:
                         node['creationTasks'][index] = copy.deepcopy(task)
-                if media and node.get('creationId') == task.get('creationId') and stable(recipe(node)) == task.get('creationSignature'):
+                if media and node.get('creationId') == task.get('creationId') and recipe_signature_matches(node, task.get('creationSignature')):
                     versions = node.setdefault('resultVersions', ([copy.deepcopy(node)] if node.get('images') else []))
                     version = copy.deepcopy(task)
                     version.update(type=task['creationType'], outputKind=media[0].get('kind', 'file'))
@@ -934,8 +941,8 @@ class StudioAppExecution:
             if not media:
                 raise ValueError('接口没有返回可保存的结果')
             await self._transition(canvas_id, task, 'succeeded', media=media)
-        except asyncio.CancelledError:
-            await self._transition(canvas_id, task, 'cancelled', error='已取消本地任务；已提交的上游请求可能仍在运行')
+        except asyncio.CancelledError as exc:
+            await self._transition(canvas_id, task, 'cancelled', error=str(exc) or '已取消本地任务；已提交的上游请求可能仍在运行')
         except Exception as exc:
             await self._transition(canvas_id, task, 'failed', error=str(getattr(exc, 'detail', None) or exc))
 

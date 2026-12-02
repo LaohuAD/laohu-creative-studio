@@ -7,18 +7,18 @@
     <script>
         (function(){
             try {
-                var preferenceKey='studio_theme_preference_v1';
-                var knownThemeIds=['studio-violet','sunlit','vermilion','forest','classic'];
-                var saved=localStorage.getItem(preferenceKey), preference=null;
+                var preferenceKey='studio_theme_selection_v1';
+                var knownThemeIds=['lamplit-bindery','tidal-atlas','crimson-court','peapod-garden'];
+                var saved=localStorage.getItem(preferenceKey)??localStorage.getItem('studio_theme_preference_v1'), preference=null;
                 try { preference=saved?JSON.parse(saved):null; } catch(e) {}
                 var valid=preference && preference.version===1 && ['light','dark','system'].includes(preference.appearance);
                 if(!valid) {
                     var old=localStorage.getItem('studio_theme'), legacy=localStorage.getItem('canvas_theme');
                     var appearance=old==='dark'||old==='light'?old:legacy==='dark'||legacy==='light'?legacy:'light';
-                    preference={version:1,themeId:'studio-violet',appearance:appearance};
+                    preference={version:1,themeId:'lamplit-bindery',appearance:appearance};
                     if(saved===null) { try { localStorage.setItem(preferenceKey,JSON.stringify(preference)); } catch(e) {} }
                 }
-                var themeId=knownThemeIds.includes(preference.themeId)?preference.themeId:'studio-violet';
+                var themeId=knownThemeIds.includes(preference.themeId)?preference.themeId:'lamplit-bindery';
                 var mode=['light','dark','system'].includes(preference.appearance)?preference.appearance:'light';
                 var theme=mode==='system'?(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):mode;
                 var root=document.documentElement;
@@ -31,13 +31,13 @@
     </script>
     <script src="/static/vendor/js/tailwindcss-cdn.js?v=2026.08.17.1786430759"></script>
     <script src="/static/vendor/js/lucide.js?v=2026.08.17.1786430759"></script>
-    <script src="/static/js/theme.js?v=2026.10.04.theme-1"></script>
+    <script src="/static/js/theme.js?v=2026.11.19.garden"></script>
     <link rel="stylesheet" href="/static/css/theme.css?v=2026.08.17.1786430759">
     <link rel="stylesheet" href="/static/css/api-settings.css?v=2026.10.28.10">
     <link rel="stylesheet" href="/static/css/studio-ui-polish.css?v=2026.08.17.1787804426">
     <link rel="stylesheet" href="/static/css/hypit-settings.css?v=2026.09.23.1">
     <link rel="stylesheet" href="/static/css/model-config-control.css?v=2026.09.23.1">
-    <link rel="stylesheet" href="/static/css/studio-theme-palettes.css?v=2026.10.04.theme-1">
+    <link rel="stylesheet" href="/static/css/studio-theme-palettes.css?v=2026.11.19.garden">
 </head>
 <body>
     <div class="page">
@@ -45,6 +45,7 @@
             <header class="page-head">
                 <div>
                     <div class="title" data-i18n="api.title">API 设置</div>
+                    <small id="interfaceUpdateNotice" data-i18n="common.interfaceUpdateNotice" hidden>界面已更新，完成编辑后可刷新页面。</small>
                 </div>
                 <div id="status" class="status"></div>
             </header>
@@ -70,11 +71,20 @@
                             </span>
                         </button>
                     </div>
+                    <div id="motionSettingsSubnav" class="hypit-subnav article-settings-subnav motion-settings-subnav">
+                        <button id="motionSettingsNav" class="provider-card hypit-subnav-item" type="button" onclick="openMotionSettings()" aria-current="false">
+                            <span class="provider-mark"><i data-lucide="film" class="w-3.5 h-3.5"></i></span>
+                            <span class="provider-info">
+                                <span class="provider-name" data-i18n="motionSettings.navLabel">动画制作</span>
+                                <span class="provider-meta" data-i18n="motionSettings.navMeta">动画生成配置</span>
+                            </span>
+                        </button>
+                    </div>
                     <div id="articleSettingsSubnav" class="hypit-subnav article-settings-subnav">
                         <button id="articleSettingsNav" class="provider-card hypit-subnav-item" type="button" onclick="openArticleSettings()" aria-current="false">
                             <span class="provider-mark"><i data-lucide="notebook-pen" class="w-3.5 h-3.5"></i></span>
                             <span class="provider-info">
-                                <span class="provider-name" data-i18n="articleSettings.navLabel">公众号文章</span>
+                                <span class="provider-name" data-i18n="articleSettings.navLabel">文章创作</span>
                                 <span class="provider-meta" data-i18n="articleSettings.navMeta">文章生成配置</span>
                             </span>
                         </button>
@@ -92,7 +102,7 @@
                         <button id="scriptSettingsNav" class="provider-card hypit-subnav-item" type="button" onclick="openScriptSettings()" aria-current="false">
                             <span class="provider-mark"><i data-lucide="clapperboard" class="w-3.5 h-3.5"></i></span>
                             <span class="provider-info">
-                                <span class="provider-name" data-i18n="scriptSettings.navLabel">剧本创作</span>
+                                <span class="provider-name" data-i18n="scriptSettings.navLabel">短剧创作</span>
                                 <span class="provider-meta" data-i18n="scriptSettings.navMeta">文本优化配置</span>
                             </span>
                         </button>
@@ -209,6 +219,7 @@
                                 <a id="laohuAccountSignIn" href="https://api.lao-hu.com/sign-in" target="_blank" rel="noopener noreferrer" data-i18n="api.laohuExternalSignIn">登录 laohu</a>
                                 <a id="laohuAccountSignUp" href="https://api.lao-hu.com/sign-up?aff=460d" target="_blank" rel="noopener noreferrer" data-i18n="api.laohuExternalSignUp">注册 laohu</a>
                             </span>
+                            <a href="https://api.lao-hu.com/pricing" target="_blank" rel="noopener noreferrer" data-i18n="api.laohuPricing">模型价目</a>
                             <a id="laohuAccountUsage" href="https://api.lao-hu.com/usage-logs" target="_blank" rel="noopener noreferrer" data-i18n="api.laohuAccountUsage">消费记录</a>
                         </div>
                         <div class="laohu-manual-key-section">
@@ -309,7 +320,7 @@
                                             </div>
                                         </div>
                                     </div>
-                                    <span class="hint" data-i18n="api.rhRegionHint">两个站点可以分别启用和配置。</span>
+                                    <span class="hint" data-i18n="api.rhRegionHint">启用你使用的站点，在该站点下填写对应的 Key。国内站和国际站分别保存。</span>
                                 </div>
                             </div>
                             <span id="apiKeyFieldAnchor" hidden></span>
@@ -568,6 +579,24 @@
                         <div id="novelSettingsStatus" class="hypit-settings-status" role="status" aria-live="polite"></div>
                         <iframe id="novelSettingsCanvasFrame" class="hypit-settings-canvas" title="小说文本优化配置画布" data-i18n-title="novelSettings.canvasFrameTitle" loading="eager" hidden></iframe>
                     </section>
+                    <section id="motionSettingsBlock" class="hypit-settings-block motion-settings-block" hidden>
+                        <div class="hypit-settings-toolbar">
+                            <div class="hypit-settings-heading">
+                                <div class="block-title" data-i18n="motionSettings.canvasTitle">动画生成配置</div>
+                                <div class="block-desc" data-i18n="motionSettings.canvasDescription">连接动画制作使用的图片、视频、配音、音效、音乐或文本模型。</div>
+                            </div>
+                            <div class="hypit-settings-toolbar-actions">
+                                <button id="motionSettingsReset" class="action-btn" type="button" data-i18n-title="motionSettings.canvasResetTitle" title="重置配置">
+                                    <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i><span data-i18n="motionSettings.canvasReset">重置配置</span>
+                                </button>
+                                <button id="motionSettingsNewTab" class="action-btn" type="button" data-i18n-title="motionSettings.canvasNewTabTitle" title="打开画布编辑">
+                                    <i data-lucide="external-link" class="w-3.5 h-3.5"></i><span data-i18n="motionSettings.canvasNewTab">打开画布编辑</span>
+                                </button>
+                            </div>
+                        </div>
+                        <div id="motionSettingsStatus" class="hypit-settings-status" role="status" aria-live="polite"></div>
+                        <iframe id="motionSettingsCanvasFrame" class="hypit-settings-canvas" title="动画生成配置画布" data-i18n-title="motionSettings.canvasFrameTitle" loading="eager" hidden></iframe>
+                    </section>
 
                     <section id="comfyuiSettingsBlock" class="comfyui-settings-block" hidden>
                         <section id="comfyuiLocalSection" class="comfyui-local-embed">
@@ -583,7 +612,7 @@
                             <div class="block-head">
                                 <div>
                                     <div class="block-title" data-i18n="api.runningHubAppsTitle">AI 应用</div>
-                                    <div class="block-desc" data-i18n="api.runningHubAppsDesc">按站点添加或同步 AI 应用。</div>
+                                    <div class="block-desc" data-i18n="api.runningHubAppsDesc">在应用所属站点的输入框粘贴 AI 应用 ID，再点“添加并同步”读取应用名称和参数。</div>
                                 </div>
                             </div>
                             <div class="rh-app-region-grid">
@@ -733,8 +762,8 @@
                         <div class="canvas-settings-toolbar">
                             <div class="canvas-settings-heading">
                                 <div class="block-desc canvas-settings-description">
-                                    <span class="canvas-settings-description-zh">在共享画布中选择并配置模型。启用状态决定普通画布候选，节点仍可单独试跑。</span>
-                                    <span class="canvas-settings-description-en">Choose and configure models on the shared canvas. Enablement controls regular canvas candidates; nodes can still be tested individually.</span>
+                                    <span class="canvas-settings-description-zh">启用模型后，将节点连到对应用途的输出端口。Agent 在任一画布创作时会默认使用该节点的配置。</span>
+                                    <span class="canvas-settings-description-en">Enable a model and connect its node to a purpose output. Agents use that configuration by default in every Canvas project.</span>
                                 </div>
                             </div>
                             <div class="canvas-settings-toolbar-actions">

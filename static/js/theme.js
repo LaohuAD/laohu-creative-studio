@@ -1,15 +1,17 @@
 (function(){
     const KEY = 'studio_theme';
     const LEGACY_KEY = 'canvas_theme';
-    const PREFERENCE_KEY = 'studio_theme_preference_v1';
-    const DEFAULT_THEME_ID = 'studio-violet';
+    // Older open pages rewrite unfamiliar theme IDs in their own preference slot.
+    const PREFERENCE_KEY = 'studio_theme_selection_v1';
+    const PREVIOUS_PREFERENCE_KEY = 'studio_theme_preference_v1';
+    const RETIRED_THEME_IDS = new Set(['studio-violet', 'paper-window', 'sunlit', 'vermilion', 'forest', 'classic']);
+    const DEFAULT_THEME_ID = 'lamplit-bindery';
     const APPEARANCES = ['light', 'dark', 'system'];
     const THEMES = [
-        { id:'studio-violet', name:{zh:'紫色画室', en:'Violet Atelier'}, palette:{zh:'薰衣草紫 · 暖纸白 · 明黄', en:'Lavender · warm paper · marigold'} },
-        { id:'sunlit', name:{zh:'日光画坊', en:'Sunlit Atelier'}, palette:{zh:'燕麦米 · 莳萝绿 · 奶油黄', en:'Oat · dill green · butter'} },
-        { id:'vermilion', name:{zh:'朱砂创作', en:'Vermilion Studio'}, palette:{zh:'陶土红 · 玫瑰纸 · 麦芽金', en:'Terracotta · rose paper · malt gold'} },
-        { id:'forest', name:{zh:'森林工坊', en:'Forest Workshop'}, palette:{zh:'鼠尾草 · 深林绿 · 麦穗金', en:'Sage · forest green · wheat'} },
-        { id:'classic', name:{zh:'经典暖白', en:'Classic Warm'}, palette:{zh:'矿物灰 · 蓝绿石色 · 羊皮纸', en:'Mineral gray · blue teal · parchment'} }
+        { id:'lamplit-bindery', name:{zh:'灯下书卷', en:'Lamplit Pages'}, palette:{zh:'紫檀墨 · 暖笺 · 灯金', en:'Plum ink · parchment · lamplight'} },
+        { id:'tidal-atlas', name:{zh:'潮汐海图', en:'Tidal Atlas'}, palette:{zh:'海蓝墨 · 象牙纸 · 航标橘', en:'Marine ink · ivory · beacon orange'} },
+        { id:'crimson-court', name:{zh:'赤焰球场', en:'Crimson Court'}, palette:{zh:'球衣红 · 暖白 · 炭黑', en:'Jersey red · warm white · charcoal'} },
+        { id:'peapod-garden', name:{zh:'豌豆庭院', en:'Peapod Garden'}, palette:{zh:'豌豆绿 · 葵花金 · 奶油白', en:'Pea green · sunflower gold · cream'} },
     ];
     const THEME_IDS = new Set(THEMES.map(theme => theme.id));
     const SCALE_KEY = 'studio_ui_scale_mode';
@@ -139,6 +141,7 @@
             }
             .studio-dialog-actions {
                 display: flex;
+                flex-wrap: wrap;
                 justify-content: flex-end;
                 gap: 9px;
                 margin-top: 18px;
@@ -172,6 +175,12 @@
             @keyframes studio-dialog-panel-in { from { opacity: 0; transform: translateY(8px) scale(.985); } to { opacity: 1; transform: none; } }
             @media (prefers-reduced-motion: reduce) {
                 .studio-dialog-overlay, .studio-dialog-panel { animation: none; }
+            }
+            @media (max-width: 420px) {
+                .studio-dialog-overlay { padding: 12px; }
+                .studio-dialog-panel { width: min(100%, 440px); padding: 16px; }
+                .studio-dialog-actions { justify-content: flex-start; gap: 8px; }
+                .studio-dialog-actions .studio-dialog-btn { flex: 1 1 118px; min-width: 0; }
             }
         `;
         document.head.appendChild(style);
@@ -233,7 +242,7 @@
             settle(value);
         }
         function cancel(){
-            close(request.kind === 'confirm' ? false : request.kind === 'prompt' ? null : undefined);
+            close(request.kind === 'choose' || request.kind === 'prompt' ? null : request.kind === 'confirm' ? false : undefined);
         }
         function confirm(){
             close(request.kind === 'confirm' ? true : request.kind === 'prompt' ? input.value : undefined);
@@ -245,6 +254,14 @@
                 return;
             }
             if(event.key === 'Enter' && !event.isComposing){
+                if(request.kind === 'choose'){
+                    const activeButton = document.activeElement?.closest?.('button');
+                    if(activeButton && panel.contains(activeButton)){
+                        event.preventDefault();
+                        activeButton.click();
+                    }
+                    return;
+                }
                 event.preventDefault();
                 confirm();
                 return;
@@ -259,20 +276,36 @@
             }
         }
 
+        let cancelButton = null;
         if(request.kind !== 'alert'){
-            const cancelButton = document.createElement('button');
+            cancelButton = document.createElement('button');
             cancelButton.type = 'button';
             cancelButton.className = 'studio-dialog-btn';
             cancelButton.textContent = String(request.cancelText || studioDialogText('cancel'));
             cancelButton.addEventListener('click', cancel);
             actions.appendChild(cancelButton);
         }
-        const confirmButton = document.createElement('button');
-        confirmButton.type = 'button';
-        confirmButton.className = `studio-dialog-btn ${type === 'danger' ? 'danger' : 'primary'}`;
-        confirmButton.textContent = String(request.confirmText || studioDialogText('confirm'));
-        confirmButton.addEventListener('click', confirm);
-        actions.appendChild(confirmButton);
+        let confirmButton = null;
+        if(request.kind === 'choose'){
+            const choices = Array.isArray(request.choices) ? request.choices : [];
+            choices.forEach(choice => {
+                if(!choice || typeof choice.value !== 'string') return;
+                const button = document.createElement('button');
+                const variant = ['primary', 'danger', 'secondary'].includes(choice.variant) ? choice.variant : 'secondary';
+                button.type = 'button';
+                button.className = `studio-dialog-btn ${variant}`;
+                button.textContent = String(choice.text ?? '');
+                button.addEventListener('click', () => close(choice.value));
+                actions.appendChild(button);
+            });
+        } else {
+            confirmButton = document.createElement('button');
+            confirmButton.type = 'button';
+            confirmButton.className = `studio-dialog-btn ${type === 'danger' ? 'danger' : 'primary'}`;
+            confirmButton.textContent = String(request.confirmText || studioDialogText('confirm'));
+            confirmButton.addEventListener('click', confirm);
+            actions.appendChild(confirmButton);
+        }
         panel.appendChild(actions);
         overlay.appendChild(panel);
         overlay.addEventListener('pointerdown', event => {
@@ -280,7 +313,8 @@
         });
         document.documentElement.appendChild(overlay);
         document.addEventListener('keydown', onKeyDown, true);
-        requestAnimationFrame(() => (input || confirmButton).focus());
+        const initialFocus = request.kind === 'choose' ? cancelButton : input || confirmButton;
+        requestAnimationFrame(() => initialFocus?.focus?.());
         return overlay;
     }
 
@@ -311,6 +345,9 @@
         },
         prompt(message, options={}) {
             return enqueueStudioDialog({kind:'prompt', message, ...options});
+        },
+        choose(message, options={}) {
+            return enqueueStudioDialog({kind:'choose', message, ...options});
         }
     };
 
@@ -351,11 +388,21 @@
     }
 
     function readPreference(){
-        const saved = safeStorageGet(PREFERENCE_KEY);
+        const current = safeStorageGet(PREFERENCE_KEY);
+        const saved = current ?? safeStorageGet(PREVIOUS_PREFERENCE_KEY);
         if(saved !== null){
             try {
-                const normalized = normalizeStoredPreference(JSON.parse(saved));
-                if(normalized) return normalized;
+                const stored = JSON.parse(saved);
+                const normalized = normalizeStoredPreference(stored);
+                if(normalized){
+                    if(RETIRED_THEME_IDS.has(stored.themeId)){
+                        safeStorageSet(PREFERENCE_KEY, JSON.stringify(normalized));
+                    } else if(current === null){
+                        // Keep unfamiliar IDs intact when importing a preference from another version.
+                        safeStorageSet(PREFERENCE_KEY, saved);
+                    }
+                    return normalized;
+                }
             } catch(e) {}
             return { version:1, themeId:DEFAULT_THEME_ID, appearance:legacyAppearance() };
         }

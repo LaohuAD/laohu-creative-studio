@@ -61,6 +61,12 @@ IDENTITY_RULES: List[Dict[str, Any]] = [
 MODEL_ID_RULES: List[Dict[str, Any]] = [
     {"family": "series-image-seedream", "label": {"zh": "Seedream", "en": "Seedream"}, "tokens": ["/jimeng-", "dreamina-"], "node_types": ["image_generation"]},
     {"family": "series-image-nano-banana", "label": {"zh": "Nano Banana", "en": "Nano Banana"}, "tokens": ["nano-banana", "nanobanana"], "node_types": ["image_generation"]},
+    {"family": "series-image-nano-banana", "label": {"zh": "Nano Banana", "en": "Nano Banana"}, "model_ids": [
+        "laohu-image-nb-2.1", "laohu-image-nb-2.1-lowprice", "laohu-image-nb-pro-lowprice",
+    ], "node_types": ["image_generation"], "source_ref": "laohu 能力档案的 Nano Banana 2.1 与 Pro 目录"},
+    {"family": "series-video-topaz", "label": {"zh": "Topaz", "en": "Topaz"}, "model_ids": [
+        "Topaz-Upscale-LowPirce",
+    ], "node_types": ["video_generation"], "source_ref": "laohu 能力档案标注的 Topaz 视频超分型号"},
     {"family": "series-image-gpt-image", "label": {"zh": "GPT Image", "en": "GPT Image"}, "model_ids": [
         "laohu-image-g-v2-lowprice",
         "laohu-image-g-v2.6-flare",
@@ -72,7 +78,8 @@ MODEL_ID_RULES: List[Dict[str, Any]] = [
         "laohu-image-g2-i2i",
         "laohu-image-g2-t2i",
     ], "node_types": ["image_generation"], "source_ref": "现有 laohu 静态与动态能力档案为这些精确 ID 建立 GPT Image 输入/用途映射；未据 g 前缀外推"},
-    {"family": "series-image-grok-image", "label": {"zh": "Grok Image", "en": "Grok Image"}, "tokens": ["grok-image", "grok-imagine-image", "grok-3-image", "grok-4-image", "laohu-image-gk-"], "node_types": ["image_generation"]},
+    {"family": "series-image-gpt-image", "label": {"zh": "GPT Image", "en": "GPT Image"}, "tokens": ["gpt-image-1.5/"], "node_types": ["image_generation"]},
+    {"family": "series-image-grok-image", "label": {"zh": "Grok Image", "en": "Grok Image"}, "tokens": ["grok-image", "grok-imagine-image", "xai/grok-imagine-2.0/", "grok-3-image", "grok-4-image", "laohu-image-gk-"], "node_types": ["image_generation"]},
     {"family": "series-image-midjourney", "label": {"zh": "Midjourney", "en": "Midjourney"}, "tokens": ["midjourney"], "node_types": ["image_generation"]},
     {"family": "series-image-qwen-image", "label": {"zh": "Qwen Image", "en": "Qwen Image"}, "tokens": ["qwen-image", "qwen/image"], "node_types": ["image_generation"]},
     {"family": "series-image-seedream", "label": {"zh": "Seedream", "en": "Seedream"}, "tokens": ["seedream"], "node_types": ["image_generation"]},
@@ -81,7 +88,17 @@ MODEL_ID_RULES: List[Dict[str, Any]] = [
     {"family": "series-video-sora", "label": {"zh": "Sora", "en": "Sora"}, "tokens": ["sora", "omni-video-s"], "node_types": ["video_generation"]},
     {"family": "series-video-minimax", "label": {"zh": "MiniMax", "en": "MiniMax"}, "tokens": ["hailuo", "minimax-h3"], "node_types": ["video_generation"]},
     {"family": "series-video-happyhorse", "label": {"zh": "HappyHorse", "en": "HappyHorse"}, "tokens": ["happyhorse", "happy-horse"], "node_types": ["video_generation"]},
+    {"family": "series-video-gemini-omni", "label": {"zh": "Gemini Omni", "en": "Gemini Omni"}, "tokens": ["gemini-omni-"], "node_types": ["video_generation"]},
+    {"family": "series-video-flashvsr", "label": {"zh": "FlashVSR", "en": "FlashVSR"}, "model_ids": [
+        "FlashVSR_video_upscale", "FashVSR_video_upscale", "FashVSR-video-upscale",
+    ], "node_types": ["video_generation"], "source_ref": "laohu 新旧 480P→1080P 超分能力档案使用相同输入约束、映射与接口"},
     {"family": "series-music-suno", "label": {"zh": "Suno", "en": "Suno"}, "tokens": ["suno"], "node_types": ["music_generation"]},
+    {"family": "series-music-flowmusic", "label": {"zh": "FlowMusic", "en": "FlowMusic"}, "tokens": ["flowmusic-"], "node_types": ["music_generation"]},
+    {"family": "series-text-claude", "label": {"zh": "Claude", "en": "Claude"}, "tokens": ["anthropic/claude-"],
+        "model_ids": ["laohu-op-5.5"], "node_types": ["text_generation"], "source_ref": "RunningHub Anthropic 模型目录与 laohu Claude Opus 5.5 能力档案"},
+    {"family": "series-text-kling", "label": {"zh": "Kling", "en": "Kling"}, "model_ids": [
+        "kling-elements-advanced", "kling-lip-sync-identify-face", "kling-v4-custom-element", "kling-v4-custom-voice",
+    ], "node_types": ["text_generation"], "source_ref": "laohu 可灵素材制作与识别能力档案"},
 ]
 
 
@@ -154,48 +171,58 @@ def extract_version(model_id: str) -> Tuple[str, str]:
     return version, edition
 
 
+class IdentityIndex:
+    """Bindings for one catalog snapshot, in the same priority order as the identity document."""
+
+    def __init__(self, document):
+        self.bindings = {}
+        self.labels = {_norm(item.get("id")): item.get("label") or {}
+                       for item in document.get("families") or []}
+        for binding in sorted(document.get("bindings") or [],
+                              key=lambda item: bool((item.get("match") or {}).get("operation")),
+                              reverse=True):
+            match = binding.get("match") or {}
+            key = tuple(_norm(match.get(field)) for field in ("capability_provider_id", "model_id", "node_type"))
+            self.bindings.setdefault(key, []).append((_norm(match.get("operation")), binding))
+
+    def matching(self, provider, model, node_type, operation):
+        candidates = self.bindings.get((_norm(provider), _norm(model), _norm(node_type)), ())
+        return next((binding for op, binding in candidates if not op or op == _norm(operation)), None)
+
+
 def resolve_identity(
     *, capability_provider_id: str, adapter_id: str, model_id: str, family_id: str, node_type: str,
-    identity_document: Optional[Dict[str, Any]] = None, operation: str = ""
+    identity_document: Dict[str, Any] | IdentityIndex | None = None, operation: str = ""
 ) -> Dict[str, Any]:
     """解析单条记录的规范化身份。"""
     id_rule = match_identity_rule(
         capability_provider_id=capability_provider_id, model_id=model_id,
         family_id="", node_type=node_type,
     )
-    identity_bindings = (identity_document or {}).get("bindings") or []
-    identity_bindings = sorted(identity_bindings, key=lambda binding: bool((binding.get("match") or {}).get("operation")), reverse=True)
-    for binding in identity_bindings:
-        match = binding.get("match") or {}
-        if (
-            _norm(match.get("capability_provider_id")) == _norm(capability_provider_id)
-            and _norm(match.get("model_id")) == _norm(model_id)
-            and _norm(match.get("node_type")) == _norm(node_type)
-            and (not _norm(match.get("operation")) or _norm(match.get("operation")) == _norm(operation))
-        ):
-            families = {
-                _norm(item.get("id")): item.get("label") or {}
-                for item in (identity_document or {}).get("families") or []
-            }
-            family_key = _norm(binding.get("canonical_family_id"))
-            if id_rule and id_rule["family"] != family_key:
-                family_key = id_rule["family"]
-                family_label = dict(id_rule["label"])
-                evidence = {"status": "reviewed", "source_ref": id_rule["source_ref"], "matched_token": model_id}
-            else:
-                family_label = dict(families.get(family_key) or binding.get("canonical_family_label") or {})
-                evidence = binding.get("evidence") or {"status": "reviewed", "source_ref": "model-identities.json", "matched_token": model_id}
-            return {
-                "canonical_family_id": family_key,
-                "canonical_family_label": family_label,
-                "identity_mapping_status": "mapped",
-                "identity_evidence": evidence,
-                "model_version": _norm(binding.get("model_version")),
-                "model_version_origin": "reviewed" if binding.get("model_version") else "",
-                "edition_id": _norm(binding.get("edition_id")),
-                "edition_origin": "reviewed" if binding.get("edition_id") else "",
-                "display_mode": _norm(binding.get("display_mode")),
-            }
+    if identity_document is not None and not isinstance(identity_document, IdentityIndex):
+        identity_document = IdentityIndex(identity_document)
+    binding = identity_document.matching(capability_provider_id, model_id, node_type, operation) if identity_document else None
+    if binding is not None:
+        family_key = _norm(binding.get("canonical_family_id"))
+        if id_rule and id_rule["family"] != family_key:
+            family_key = id_rule["family"]
+            family_label = dict(id_rule["label"])
+            evidence = {"status": "reviewed", "source_ref": id_rule["source_ref"], "matched_token": model_id}
+        else:
+            family_label = dict(identity_document.labels.get(family_key) or binding.get("canonical_family_label") or {})
+            evidence = binding.get("evidence") or {"status": "reviewed", "source_ref": "model-identities.json", "matched_token": model_id}
+        return {
+            "canonical_family_id": family_key,
+            "canonical_family_label": family_label,
+            "identity_mapping_status": "mapped",
+            "identity_evidence": evidence,
+            "model_version": _norm(binding.get("model_version")),
+            "model_version_origin": "reviewed" if binding.get("model_version") else "",
+            "edition_id": _norm(binding.get("edition_id")),
+            "edition_origin": "reviewed" if binding.get("edition_id") else "",
+            "display_mode": _norm(binding.get("display_mode")),
+            "display_mode_en": _norm(binding.get("display_mode_en")),
+        }
     rule = match_identity_rule(
         capability_provider_id=capability_provider_id,
         model_id=model_id,
@@ -218,6 +245,7 @@ def resolve_identity(
             "edition_id": edition,
             "edition_origin": "id_token" if edition else "",
             "display_mode": "",
+            "display_mode_en": "",
         }
     return {
         "canonical_family_id": provider_local_family(adapter_id, family_id, model_id),
@@ -229,6 +257,7 @@ def resolve_identity(
         "edition_id": edition,
         "edition_origin": "id_token" if edition else "",
         "display_mode": "",
+        "display_mode_en": "",
     }
 
 
@@ -323,6 +352,8 @@ _IMAGE_OPERATION_LABELS = {
     "text_to_image_or_image_to_image": ("文生图 / 图生图", "Text or Image to Image"),
     "text_or_image_to_image": ("文生图 / 图生图", "Text or Image to Image"),
     "text_or_reference_to_image": ("文生图 / 图生图", "Text or Image to Image"),
+    "layer_decomposition": ("图层拆分", "Layer Decomposition"),
+    "image_layer_decomposition": ("图层拆分", "Layer Decomposition"),
 }
 
 _MODE_LABELS = {
@@ -338,6 +369,9 @@ _MODE_LABELS = {
     "局部编辑": ("regional_editing", "局部编辑", "Regional Editing"),
     "image segmentation": ("image_segmentation", "图像分割", "Image Segmentation"),
     "图像分割": ("image_segmentation", "图像分割", "Image Segmentation"),
+    "layer decomposition": ("layer_decomposition", "图层拆分", "Layer Decomposition"),
+    "layer-decomposition": ("layer_decomposition", "图层拆分", "Layer Decomposition"),
+    "图层拆分": ("layer_decomposition", "图层拆分", "Layer Decomposition"),
     "low-price channel": ("low_price_channel", "低价渠道版", "Low-price Channel"),
     "low price channel": ("low_price_channel", "低价渠道版", "Low-price Channel"),
     "低价渠道": ("low_price_channel", "低价渠道版", "Low-price Channel"),
@@ -388,6 +422,7 @@ def _image_option_display_label(option: Dict[str, Any]) -> Tuple[str, str]:
     model_id = _norm(option.get("catalog_model_id"))
     model_id_lower = model_id.lower()
     reviewed_parts = _mode_parts(option.get("display_mode"))
+    reviewed_en_parts = _mode_parts(option.get("display_mode_en"))
     variant_parts = _mode_parts(option.get("variant_name"))
     variant_en_parts = _mode_parts(option.get("variant_name_en"))
     reviewed_version = _mode_numeric_version(reviewed_parts)
@@ -409,7 +444,10 @@ def _image_option_display_label(option: Dict[str, Any]) -> Tuple[str, str]:
 
     reviewed_entries = [(part, _mode_label_entry(part)) for part in reviewed_parts]
     reviewed_purpose = next((entry for _, entry in reviewed_entries
-                             if entry and entry[0] in {"image_editing", "regional_editing", "image_segmentation"}), None)
+                             if entry and entry[0] in {
+                                 "image_editing", "regional_editing", "image_segmentation",
+                                 "layer_decomposition",
+                             }), None)
 
     operation = _norm(option.get("operation"))
     purpose = reviewed_purpose
@@ -449,8 +487,12 @@ def _image_option_display_label(option: Dict[str, Any]) -> Tuple[str, str]:
         # 保留档案中的未映射变体名称，并使用同位置英文名称；不推断其质量或渠道含义。
         descriptor_entries.append(("label:" + cleaned.casefold(), cleaned, counterpart))
 
-    for part in reviewed_parts:
-        add_descriptor(part)
+    if len(reviewed_parts) == len(reviewed_en_parts):
+        for zh_part, en_part in zip(reviewed_parts, reviewed_en_parts):
+            add_descriptor(zh_part, en_part)
+    else:
+        for part in reviewed_parts:
+            add_descriptor(part)
     if len(variant_parts) == len(variant_en_parts):
         for zh_part, en_part in zip(variant_parts, variant_en_parts):
             add_descriptor(zh_part, en_part)
@@ -571,6 +613,8 @@ def build_identity_document(options: Iterable[Dict[str, Any]]) -> Dict[str, Any]
             "canonical_family_id": family_id,
             "model_version": option.get("model_version", ""),
             "edition_id": option.get("edition_id", ""),
+            "display_mode": option.get("display_mode", ""),
+            "display_mode_en": option.get("display_mode_en", ""),
             "evidence": option.get("identity_evidence") or {},
         })
     bindings.sort(key=lambda item: (
@@ -619,6 +663,30 @@ def _model_region_entries(model: Dict[str, Any]) -> List[Tuple[str, Dict[str, An
     return entries
 
 
+def attach_catalog_option_ids(catalog: Dict[str, Any], options: Iterable[Dict[str, Any]]) -> None:
+    """让画布读取的能力档案与精确选项引用同一个服务器身份。"""
+    def key(connection_id, region, node_type, model_id, endpoint_id, operation):
+        return tuple(map(_norm, (connection_id, region, node_type, model_id, endpoint_id, operation)))
+
+    option_ids = {
+        key(option["connection_id"], option["region_id"], option["node_type"],
+            option["catalog_model_id"], option["endpoint_id"], option["operation"]): option["option_id"]
+        for option in options
+    }
+    for provider in catalog.get("providers") or []:
+        for model in provider.get("models") or []:
+            entries = _model_region_entries(model)
+            for region, scoped in entries:
+                option_id = option_ids.get(key(
+                    provider.get("id"), region, scoped.get("node_type") or model.get("node_type"),
+                    model.get("model_id"), scoped.get("endpoint_id"), scoped.get("operation") or model.get("operation"),
+                ))
+                if option_id:
+                    scoped["option_id"] = option_id
+                    if len(entries) == 1:
+                        model["option_id"] = option_id
+
+
 def generation_capability_tags(profile: Dict[str, Any]) -> Tuple[List[str], List[str]]:
     """标签只来自操作与已声明输入，不从营销名称猜能力。"""
     names = {
@@ -657,7 +725,7 @@ def generation_capability_tags(profile: Dict[str, Any]) -> Tuple[List[str], List
 
 
 def compile_catalog_options(catalog: Dict[str, Any], *, adapter_id: str = "",
-                            identity_document: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+                            identity_document: Dict[str, Any] | IdentityIndex | None = None) -> List[Dict[str, Any]]:
     """把 ModelCapabilityRegistry.build_catalog 的结果编译为扁平可执行选项。
 
     前端不再自行计算 option_id，避免前后端各算一套标识（§13.5）。
@@ -666,6 +734,8 @@ def compile_catalog_options(catalog: Dict[str, Any], *, adapter_id: str = "",
     compiled: Dict[str, Dict[str, Any]] = {}
     if identity_document is None:
         identity_document = load_identity_document(Path(__file__).resolve().parent)
+    if not isinstance(identity_document, IdentityIndex):
+        identity_document = IdentityIndex(identity_document)
     for provider in (catalog or {}).get("providers") or []:
         if not isinstance(provider, dict):
             continue
@@ -698,8 +768,14 @@ def compile_catalog_options(catalog: Dict[str, Any], *, adapter_id: str = "",
                 from model_capabilities import generation_visibility_issue
                 visibility_issue = generation_visibility_issue({**model, **scoped})
                 tags_zh, tags_en = generation_capability_tags({**model, **scoped})
-                use_image_mode_label = node_type == "image_generation"
-                if use_image_mode_label:
+                reviewed_mode_zh = _norm(identity.get("display_mode"))
+                reviewed_mode_en = _norm(identity.get("display_mode_en"))
+                if reviewed_mode_zh and reviewed_mode_en:
+                    # An explicitly reviewed bilingual binding is the authoritative
+                    # leaf label for these exact IDs; registry normalization may
+                    # otherwise replace it with a generic operation name.
+                    display_label = {"zh": reviewed_mode_zh, "en": reviewed_mode_en}
+                elif node_type == "image_generation":
                     display = option_display_label({
                         "canonical_family_label": identity["canonical_family_label"],
                         "catalog_model_id": model_id,
@@ -739,6 +815,7 @@ def compile_catalog_options(catalog: Dict[str, Any], *, adapter_id: str = "",
                     "model_version": identity["model_version"],
                     "edition_id": identity["edition_id"],
                     "display_mode": identity.get("display_mode", ""),
+                    "display_mode_en": identity.get("display_mode_en", ""),
                     "display_label": display_label,
                     # Hypit 通过模型 variant 字段读取同一份投影名称。
                     "variant_name": display_label["zh"],

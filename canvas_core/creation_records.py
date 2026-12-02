@@ -7,14 +7,14 @@ _FIELDS = ('type', 'title', 'creationId', 'creationOwnerNodeId', 'creationDetail
            'runInputRefs', 'runPromptRefs', 'runPrompt', 'runModelPrompt', 'outputKind')
 _SECRET = re.compile(r'^(?:api[_-]?key|access[_-]?key|private[_-]?key|key|.*token|.*secret|password|authorization|cookie|credentials?)$', re.I)
 
-def creation_record(node):
+def creation_record(node, *, fields=None):
     def clean(value):
         if isinstance(value, dict):
             return {k: clean(v) for k, v in value.items() if not _SECRET.search(k)}
         if isinstance(value, list):
             return [clean(v) for v in value]
         return deepcopy(value)
-    return clean({k: node[k] for k in _FIELDS if k in node})
+    return clean({k: node[k] for k in _FIELDS if k in node and (fields is None or k in fields)})
 
 
 def records_for_nodes(nodes):

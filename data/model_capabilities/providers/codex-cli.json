@@ -4,8 +4,9 @@
   "provider_name": "GPT CLI",
   "protocol": "codex",
   "status": "maintained",
-  "updated_at": "2026-08-27",
+  "updated_at": "2026-11-24",
   "sources": [
+    {"path": "codex app-server generate-ts: ImageGenerationItem", "kind": "runtime_verified", "checked_at": "2026-11-24"},
     {"path": "main.py", "kind": "runtime_verified", "checked_at": "2026-08-12"},
     {"path": "CLI/macos/openai/install_openai_codex_cli.command", "kind": "project_installer", "checked_at": "2026-08-12"},
     {"path": "CLI/windows/openai/install_openai_codex_cli.ps1", "kind": "project_installer", "checked_at": "2026-08-12"}
@@ -59,11 +60,27 @@
       "request_mapping": {"prompt": "stdin", "system_prompt": "prompt_prefix", "reference_image": "--image", "model": "--model"},
       "output": {"media_type": "text", "min": 1, "max": 1, "async": false},
       "platform": {"transport": "local_cli", "command": "codex"}
+    },
+    {
+      "model_id": "native-image",
+      "family_id": "codex-native-image",
+      "family_name": "GPT Image",
+      "variant_id": "native_image",
+      "node_type": "image_generation",
+      "operation": "text_or_image_to_image",
+      "status": "confirmed",
+      "readiness": "ready",
+      "version": 1,
+      "evidence_level": "runtime_verified",
+      "inputs": {
+        "prompt": {"media_type": "text", "min": 1, "max": 1, "role": "prompt"},
+        "reference": {"media_type": "image", "min": 0, "max": 10, "role": "reference"}
+      },
+      "parameters": {},
+      "request_mapping": {"prompt": "turn/start", "reference": "localImage"},
+      "output": {"media_type": "image", "min": 1, "max": 1, "async": false},
+      "platform": {"transport": "local_cli", "command": "codex app-server"}
     }
   ],
-  "unsupported": ["image_generation", "video_generation", "audio_generation", "ai_application"],
-  "rules": {
-    "image_input_is_context_only": true,
-    "media_generation_is_disabled": true
-  }
+  "unsupported": ["video_generation", "audio_generation", "music_generation", "ai_application"]
 }

@@ -13,19 +13,22 @@ const {chromium}=require('playwright');const assert=require('node:assert/strict'
  let node=page.locator(`.image-node[data-id="${id}"]`);
  assert.equal(await node.locator('.node-delete').count(),1);assert.equal(await node.locator('.image-delete,.floating-node-actions').count(),0);
  const header=await node.locator('.node-head').boundingBox(),del=await node.locator('.node-delete').boundingBox();assert.ok(del.y+del.height<header.y);
- const railInfo=async()=>page.evaluate(id=>{const n=document.querySelector(`.image-node[data-id="${id}"]`),r=n.getBoundingClientRect(),bs=[...n.querySelectorAll('[data-result-version]')].map(b=>b.getBoundingClientRect());return {right:r.right,firstX:bs[0].x,rows:bs.filter(b=>Math.abs(b.x-bs[0].x)<1).length,columns:new Set(bs.map(b=>Math.round(b.x))).size};},id);
- const before=await railInfo();assert.ok(before.firstX>before.right);assert.ok(before.columns>=2);
- const rail=node.locator('.result-version-switcher');assert.ok(await rail.isVisible());
- const style=await rail.evaluate(el=>{const active=el.querySelector('button.active'),other=el.querySelector('button:not(.active)');return {radius:getComputedStyle(el).borderRadius,active:getComputedStyle(active).backgroundColor,other:getComputedStyle(other).backgroundColor};});assert.notEqual(style.active,style.other);assert.equal(style.radius,'12px');
- await page.evaluate(()=>{clearSelection();render();});assert.equal(await rail.isVisible(),false);await node.hover();assert.equal(await rail.isVisible(),false);
- await node.locator('.node-body').click({position:{x:10,y:15}});assert.ok(await rail.isVisible());
-
- await node.locator('[data-creation-title]').dblclick();let input=node.locator('[data-node-title-input]');await input.fill('E01_S01_P01_主动交剑');await input.press('Enter');assert.equal(await node.locator('[data-creation-title]').textContent(),'E01_S01_P01_主动交剑');
- await node.locator('[data-result-version="1"]').click();assert.equal(await node.locator('[data-creation-title]').textContent(),'E01_S01_P01_主动交剑');
- await node.locator('[data-creation-title]').dblclick();await input.fill('取消的名字');await input.press('Escape');assert.equal(await node.locator('[data-creation-title]').textContent(),'E01_S01_P01_主动交剑');
- await node.locator('[data-creation-title]').dblclick();await input.fill('重绘中的草稿');await input.evaluate(el=>{el.selectionStart=el.selectionEnd=3;});await page.evaluate(()=>render());assert.equal(await input.inputValue(),'重绘中的草稿');assert.equal(await input.evaluate(el=>el.selectionStart),3);await input.press('Escape');
+ const history=node.locator('[data-smart-node-action="run-history"]');
+ assert.equal(await node.locator('.result-version-switcher').count(),0);
+ await history.click();
+ const dialog=page.locator('#nodeHistoryDialog');
+ assert.equal(await dialog.locator('tbody tr').count(),25);
+ assert.equal(await dialog.locator('th[scope=col]').count(),5);
+ assert.equal(await dialog.locator('tbody tr [data-history-add]').count(),25);
+ await dialog.locator('summary').last().click();
+ assert.match(await dialog.locator('details[open] pre').textContent(),/版本 1/);
+ await page.keyboard.press('Escape');
+ assert.equal(await dialog.isVisible(),false);
+ await node.locator('[data-smart-node-action="rename"]').click();let input=node.locator('[data-node-title-input]');await input.fill('E01_S01_P01_主动交剑');await input.press('Enter');assert.equal(await node.locator('[data-creation-title]').textContent(),'E01_S01_P01_主动交剑');
+ await node.locator('[data-smart-node-action="rename"]').click();await input.fill('取消的名字');await input.press('Escape');assert.equal(await node.locator('[data-creation-title]').textContent(),'E01_S01_P01_主动交剑');
+ await node.locator('[data-smart-node-action="rename"]').click();await input.fill('重绘中的草稿');await input.evaluate(el=>{el.selectionStart=el.selectionEnd=3;});await page.evaluate(()=>render());assert.equal(await input.inputValue(),'重绘中的草稿');assert.equal(await input.evaluate(el=>el.selectionStart),3);await input.press('Escape');
  const grip=await node.locator('.node-resize-handle').boundingBox();await page.mouse.move(grip.x+grip.width/2,grip.y+grip.height/2);await page.mouse.down();await page.mouse.move(grip.x+grip.width/2,grip.y+grip.height/2+150,{steps:8});await page.mouse.up();
- const after=await railInfo();assert.ok(after.rows>before.rows,JSON.stringify({before,after}));assert.ok(after.firstX>after.right);
+ assert.equal(await node.locator('.result-version-switcher').count(),0);
  assert.equal(await node.locator('details.node-tools-menu').count(),0);assert.ok(await node.locator('[data-smart-node-action="template"]').isVisible());
  await page.evaluate(()=>StudioTheme.apply('dark'));await page.waitForTimeout(400);await page.screenshot({path:path.join(output,'node-presentation-text.png')});
  const imageId=await page.evaluate(()=>{const n=createExecutionNode(140,150,'smart-image-generator',{select:false});n.title='林澈_妆造_正常';n.w=620;n.h=350;n.images=[{kind:'image',url:'/static/images/logo.png',name:'林澈.png'}];nodes=nodes.filter(x=>x.id===n.id);selectedId='';selectedIds=[];const task=CanvasCreation.begin(nodes,n);task.runStatus='running';task.pending=1;render();return n.id;});
@@ -87,6 +90,6 @@ const {chromium}=require('playwright');const assert=require('node:assert/strict'
  // 文本生成的真实请求也读取无连线输入的交换顺序。
  await page.evaluate(()=>{nodes=[];canvas.connections=[];const n=createExecutionNode(400,140,'smart-text-generator',{select:false});n.promptDraftText='总结';n.manualInputRefs=[{kind:'text',text:'甲'},{kind:'text',text:'乙'}];selectedId=n.id;selectedIds=[];render();});await page.locator('#inputThumbsRow .input-thumb').nth(0).dragTo(page.locator('#inputThumbsRow .input-thumb').nth(1));assert.deepEqual(await page.evaluate(()=>textGenerationMediaForNode(selectedNode()).texts),['乙','甲']);
  const swapSaved=await page.evaluate(async()=>{await saveCanvas();return {id:selectedNode().id,order:selectedNode().inputRefOrder};});await page.reload();await page.waitForFunction(id=>typeof canvas!=='undefined'&&canvas&&nodes.some(n=>n.id===id),swapSaved.id);assert.deepEqual(await page.evaluate(id=>textGenerationMediaForNode(nodes.find(n=>n.id===id)).texts,swapSaved.id),['乙','甲']);
- assert.deepEqual(errors,[]);console.log('通过：唯一头部删除、版本右侧分列和真实拖拽重排、原位改名/取消/重绘光标、展开工具栏、任务动效跨点选/拖动/缩放/重绘连续、取消清理/减少动效、输入位于下方、参数行长名称/明暗/窄屏对齐、范围选项/默认整行、四类无连线引用交换/实际请求/保存重开、混合引用和Shift全局交换。');
+ assert.deepEqual(errors,[]);console.log('通过：唯一头部删除、节点运行历史弹窗及结果预览、原位改名/取消/重绘光标、展开工具栏、任务动效跨点选/拖动/缩放/重绘连续、取消清理/减少动效、输入位于下方、参数行长名称/明暗/窄屏对齐、范围选项/默认整行、四类无连线引用交换/实际请求/保存重开、混合引用和Shift全局交换。');
  }finally{await browser.close();await api(`/api/canvases/${cid}/purge`,null,'DELETE');}
 })().catch(e=>{console.error(e);process.exitCode=1});

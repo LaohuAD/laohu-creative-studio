@@ -29,6 +29,37 @@ class SiteDialogTests(unittest.TestCase):
         self.assertIn("html.studio-theme-dark > .studio-dialog-overlay", source)
         self.assertIn("--studio-dialog-panel", source)
 
+    def test_choose_dialog_returns_explicit_values_and_null_for_dismissal(self):
+        source = (ROOT / "static/js/theme.js").read_text(encoding="utf-8")
+
+        self.assertIn("choose(message, options={})", source)
+        self.assertIn("enqueueStudioDialog({kind:'choose', message, ...options})", source)
+        self.assertIn("request.kind === 'choose' || request.kind === 'prompt' ? null", source)
+        self.assertIn("typeof choice.value !== 'string'", source)
+        self.assertIn("button.textContent = String(choice.text ?? '')", source)
+        self.assertIn("close(choice.value)", source)
+        self.assertIn("if(event.target === overlay) cancel()", source)
+        self.assertIn("event.key === 'Escape'", source)
+        self.assertIn("request.kind === 'confirm' ? false", source)
+        self.assertIn("request.kind === 'confirm' ? true", source)
+        self.assertIn("request.kind === 'prompt' ? input.value", source)
+
+    def test_choose_is_cancel_focused_and_enter_activates_only_focused_button(self):
+        source = (ROOT / "static/js/theme.js").read_text(encoding="utf-8")
+
+        self.assertIn("request.kind === 'choose' ? cancelButton", source)
+        self.assertIn("activeButton.click()", source)
+        self.assertIn("request.kind === 'choose'", source)
+        self.assertIn("event.key === 'Tab'", source)
+        self.assertIn("previousFocus", source)
+        self.assertIn("studioDialogQueue", source)
+
+    def test_dialog_choices_wrap_on_narrow_screens(self):
+        source = (ROOT / "static/js/theme.js").read_text(encoding="utf-8")
+
+        self.assertRegex(source, r"\.studio-dialog-actions\s*\{[^}]*flex-wrap:\s*wrap")
+        self.assertIn("@media (max-width: 420px)", source)
+
     def test_current_product_has_no_browser_native_dialog_calls(self):
         pattern = re.compile(r"(?<![\w.])(alert|confirm|prompt)\s*\(")
         for relative in self.CURRENT_PRODUCT_FILES:

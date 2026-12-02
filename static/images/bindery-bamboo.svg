@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 178" fill="none">
+  <defs>
+    <path id="leaf" d="M0 0Q11 -8 34 -6Q15 -1 0 0Z"/>
+    <g id="sprig">
+      <path d="M0 0Q16 -10 38 -18" stroke="#65465c" stroke-width="1.2"/>
+      <use href="#leaf" transform="translate(8 -5) rotate(-63)"/>
+      <use href="#leaf" transform="translate(14 -8) rotate(38) scale(.94)"/>
+      <use href="#leaf" transform="translate(21 -12) rotate(-43) scale(.86)"/>
+      <use href="#leaf" transform="translate(28 -15) rotate(24) scale(.91)"/>
+      <use href="#leaf" transform="translate(35 -17) rotate(-13) scale(.78)"/>
+    </g>
+  </defs>
+  <g stroke="#6e5262" stroke-linecap="round">
+    <path d="M169 -6Q142 36 109 59T53 124Q40 147 32 173" stroke-width="2.1"/>
+    <path d="M136 35Q108 32 76 40M110 58Q113 83 100 104M80 89Q53 85 32 93M59 116Q65 134 58 151"/>
+  </g>
+  <g fill="#64495d">
+    <use href="#sprig" transform="translate(81 39) rotate(169) scale(.85)"/>
+    <use href="#sprig" transform="translate(109 59) rotate(111)"/>
+    <use href="#sprig" transform="translate(139 34) rotate(86) scale(.8)"/>
+    <use href="#sprig" transform="translate(62 86) rotate(166) scale(.83)"/>
+    <use href="#sprig" transform="translate(59 116) rotate(113) scale(.68)"/>
+    <use href="#sprig" transform="translate(44 141) rotate(159) scale(.52)"/>
+  </g>
+</svg>

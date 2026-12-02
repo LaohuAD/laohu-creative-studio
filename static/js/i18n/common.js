@@ -1,11 +1,13 @@
 (function(){
     if(!window.StudioI18n) return;
     window.StudioI18n.register({
+        "social.accounts": { zh: "老胡的账号", en: "Laohu’s social accounts" },
         "social.xiaohongshu": { zh: "跳转小红书", en: "Open Xiaohongshu" },
         "social.douyin": { zh: "跳转抖音", en: "Open Douyin" },
         "social.bilibili": { zh: "跳转B站", en: "Open Bilibili" },
         "social.youtube": { zh: "跳转YouTube", en: "Open YouTube" },
         "common.apiSettings": { zh: "API 设置", en: "API Settings" },
+        "common.interfaceUpdateNotice": { zh: "界面已更新，完成编辑后可刷新页面。", en: "The interface has been updated. Refresh when you finish editing." },
         "common.comfyuiSettings": { zh: "工作流设置", en: "Workflow Settings" },
         "common.darkMode": { zh: "黑夜模式", en: "Dark Mode" },
         "common.lightMode": { zh: "白天模式", en: "Light Mode" },
@@ -61,7 +63,7 @@
         "studio.productName": { zh: "老胡画梦枋", en: "Laohu Creative Studio" },
         "nav.assetManager": { zh: "素材库", en: "Assets" },
         "nav.hypit": { zh: "视频克隆", en: "Video Cloning" },
-        "nav.article": { zh: "公众号文章", en: "Articles" },
+        "nav.article": { zh: "文章创作", en: "Article Writing" },
         "nav.music": { zh: "音乐创作", en: "Music Creation" },
         "bulk.manage": { zh: "管理", en: "Manage" },
         "bulk.selectAll": { zh: "全选", en: "Select All" },

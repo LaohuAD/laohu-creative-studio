@@ -121,7 +121,8 @@ class AiMoneyAdapterTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTest
             },
         )
 
-        self.assertEqual(body["seconds"], 6)
+        self.assertEqual(body["seconds"], "6")
+        self.assertIsInstance(body["seconds"], str)
         self.assertEqual(body["metadata"], {"ratio": "16:9", "resolution": "1080p"})
 
     def test_fashvsr_request_body_uses_uploaded_video_metadata_field(self):
@@ -727,6 +728,68 @@ class AiMoneyAdapterTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTest
             "laohu-video-v31-fast": "laohu Video V3.1 Fast",
         })
         self.assertTrue(main.is_ai_money_provider({"id": "custom", "base_url": "https://api.lao-hu.com"}))
+
+    def test_audio_transport_errors_with_empty_messages_identify_stage_safely(self):
+        cases = [
+            ("POST", "/v1/files/upload", main.httpx.WriteTimeout, "上传参考素材", "尚未提交"),
+            ("POST", "/v1/audio/generations", main.httpx.ReadTimeout, "提交生成请求", "未取得受理回执"),
+            ("GET", "/v1/audio/generations/task_42", main.httpx.ReadError, "查询任务状态", "原任务 task_42"),
+        ]
+        for method, path, error_type, stage, advice in cases:
+            with self.subTest(stage=stage):
+                request = main.httpx.Request(method, "https://provider.example" + path + "?key=private")
+                detail = main.generation_http_failure(error_type("", request=request), "音频", "ai-money").detail
+                for expected in (stage, advice, error_type.__name__):
+                    self.assertIn(expected, detail)
+                self.assertNotIn("private", detail)
+                self.assertNotIn("provider.example", detail)
+        self.assertIn("ConnectError", main.generation_http_failure(main.httpx.ConnectError(""), "音频", "ai-money").detail)
+
+    async def test_audio_endpoint_preserves_http_evidence_without_request_content(self):
+        request = main.httpx.Request("POST", "https://private.example/v1/audio/generations?token=private",
+                                     headers={"Authorization": "Bearer secret"})
+        response = main.httpx.Response(422, request=request, headers={"x-request-id": "req_91"},
+                                       json={"error": {"code": "invalid_voice", "param": "speaker", "message": "private prompt"}})
+        provider = {"id": "ai-money", "audio_models": ["doubao-seed-audio-1.0"]}
+        payload = main.CanvasAudioRequest(prompt="private prompt", provider_id="ai-money", model="doubao-seed-audio-1.0")
+        with patch.object(main, "get_api_provider", return_value=provider), patch.object(
+            main, "generate_ai_money_audio", side_effect=main.httpx.HTTPStatusError("private response", request=request, response=response)
+        ) as generate, self.assertRaises(HTTPException) as caught:
+            await main.canvas_audio(payload)
+        generate.assert_awaited_once()
+        self.assertEqual(caught.exception.status_code, 422)
+        for value in ("提交生成请求", "受理状态：本次提交收到拒绝响应", "HTTP 422", "错误码：invalid_voice", "字段：speaker",
+                      "平台请求编号：req_91", "POST /v1/audio/generations", "诊断编号：diag_", payload.model):
+            self.assertIn(value, caught.exception.detail)
+        for value in ("private", "secret", "Bearer", "Authorization"):
+            self.assertNotIn(value, caught.exception.detail)
+
+    def test_poll_and_missing_output_preserve_task_identity(self):
+        request = main.httpx.Request("GET", "https://test.example/v1/video/generations/task_42?secret=yes")
+        response = main.httpx.Response(429, request=request, headers={"Retry-After": "12"})
+        failure = main.generation_http_failure(main.httpx.HTTPStatusError("", request=request, response=response),
+                                               "视频", "ai-money", "model")
+        for value in ("查询任务状态", "上游任务编号：task_42", "平台要求等待：12 秒"):
+            self.assertIn(value, failure.detail)
+        self.assertEqual(failure.upstream_task_id, "task_42")
+        self.assertNotIn("secret", failure.detail)
+        for error, stage in ((main.poll_deadline("音频", "ai-money", "task_42"), "尚未确认平台终态"),
+                             (main.missing_output("音频", "ai-money", "model", "task_42", "音频地址"), "收集生成结果")):
+            self.assertIn(stage, error.detail)
+            self.assertEqual(error.upstream_task_id, "task_42")
+
+    def test_audio_invalid_receipt_and_explicit_provider_terminal_status(self):
+        responses = [(main.httpx.Response(200, text="<html>private</html>"), "INVALID_RECEIPT"),
+                     (main.httpx.Response(200, json={"status": "cancelled", "task_id": "task_21"}), "CANCELLED"),
+                     (main.httpx.Response(200, json={"data": {"status": "failed", "error": {"code": "invalid_voice_id",
+                       "message": "private prompt"}}}), "平台不识别该音色编号")]
+        for response, expected in responses:
+            with self.subTest(expected=expected), self.assertRaises(HTTPException) as caught:
+                main.audio_platform_receipt(response, "音频", "ai-money", "model")
+            self.assertIn(expected, caught.exception.detail)
+            self.assertNotIn("private", caught.exception.detail)
+            if expected == "CANCELLED":
+                self.assertIn("上游任务编号：task_21", caught.exception.detail)
 
     async def test_generate_seed_audio_downloads_and_returns_local_result(self):
         provider = {

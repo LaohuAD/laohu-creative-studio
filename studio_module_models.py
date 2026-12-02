@@ -149,13 +149,13 @@ def manuscript_slot_descriptors(module_id: str) -> List[Dict[str, Any]]:
     ]
 
 
-def article_slot_descriptors() -> List[Dict[str, Any]]:
+def article_slot_descriptors(module_id: str = "article") -> List[Dict[str, Any]]:
     """为文章设置图声明实际画布执行类型；只按共享模型目录的输出契约筛选。"""
     descriptors = []
     for slot, node_type in _ARTICLE_SLOT_NODE_TYPES.items():
         descriptors.append({
             "id": slot,
-            "module_id": "article",
+            "module_id": module_id,
             "selection_policy": "fixed",
             "node_type": node_type,
             "capability_name": node_type.replace("_", "-"),
@@ -249,6 +249,14 @@ def module_descriptors() -> Dict[str, Dict[str, Any]]:
                 }
                 for item in _hypit_unsupported()
             ],
+        },
+        "motion": {
+            "schema_version": MODULE_SCHEMA_VERSION,
+            "module_id": "motion",
+            "label": studio_module_label("motion"),
+            "selection_policy": "fixed",
+            "executor_id": "motion-settings-canvas-execution",
+            "slots": article_slot_descriptors("motion"),
         },
         "article": {
             "schema_version": MODULE_SCHEMA_VERSION,

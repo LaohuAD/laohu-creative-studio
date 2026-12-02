@@ -4,7 +4,7 @@
   "provider_name": "即梦 CLI",
   "protocol": "jimeng",
   "status": "maintained",
-  "updated_at": "2026-09-24",
+  "updated_at": "2026-11-13",
   "sources": [
     {
       "path": "dreamina text2image --help / dreamina image2image --help",
@@ -47,6 +47,18 @@
       "kind": "runtime_verified",
       "checked_at": "2026-09-24",
       "note": "核对全部图片版本的八个固定比例及分辨率；5.0Pro 继续以 2026-09-12 服务端证据保留 1.5k/2k/4k，不向模型提交生成任务。"
+    },
+    {
+      "path": "https://lf3-static.bytednsdoc.com/obj/eden-cn/psj_hupthlyk/ljhwZthlaukjlkulzlp/version.json; official dreamina_cli_darwin_arm64 v1.4.22 CLI help",
+      "kind": "runtime_verified",
+      "checked_at": "2026-11-13",
+      "note": "Official 1.4.22 CLI help confirms 5.0Pro 1.5k/2k/4k; Seedance 2.5 480p/720p/1080p; image2video/frames2video allow independent ratio for Seedance 2.0 models but reject an explicit ratio for Seedance 2.5 and infer from the first frame. No real generation task was submitted."
+    },
+    {
+      "path": "https://jimeng.jianying.com/cli",
+      "kind": "official_documented",
+      "checked_at": "2026-11-24",
+      "note": "官方 arm64 下载与本机 dreamina 1.4.22 的 SHA-256 相同（85ba083d85e3a37a40edaac482ec832b9e6e8372e35c9e41159ce49b57a5fcb6）。命令帮助当前列出的最高图片版本为 5.0Pro、视频版本为 seedance2.5。"
     }
   ],
   "models": [
@@ -317,7 +329,8 @@
           "type": "enum",
           "options": [
             "480p",
-            "720p"
+            "720p",
+            "1080p"
           ],
           "default": "720p",
           "source_field": "video_resolution"

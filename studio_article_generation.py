@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from fastapi import HTTPException
+from canvas_core.hypit_config import plan_hypit_slot
 from studio_hypit_flow import AsyncOperationLockRegistry
 
 
@@ -45,6 +46,9 @@ class StudioArticleGenerationBridge:
             raise HTTPException(status_code=400, detail="文章生成缺少有效文章修订号")
         if len(source_hash) != 64 or any(char not in "0123456789abcdef" for char in source_hash):
             raise HTTPException(status_code=400, detail="文章生成缺少有效文章来源指纹")
+        ratio = payload.get("spoken_cover_ratio")
+        if ratio is not None and (purpose != "cover" or ratio not in ("3:4", "4:3", "16:9")):
+            raise HTTPException(status_code=400, detail="口播封面尺寸仅适用于口播图片封面。")
         return {
             "module_id": "article",
             "project_id": str(project_id),
@@ -53,6 +57,7 @@ class StudioArticleGenerationBridge:
             "accepted_revision": revision,
             "source_hash": source_hash,
             "client_operation_id": operation_id,
+            **({"spoken_cover_ratio": ratio} if ratio else {}),
         }
 
     def _prior_context(self, operation_id: str) -> tuple[dict[str, Any] | None, Mapping[str, Any] | None]:
@@ -81,18 +86,18 @@ class StudioArticleGenerationBridge:
         async with self._operation_locks.hold(operation_id):
             return await self._submit_locked(project_id, payload, accepted)
 
-    async def _submit_locked(self, project_id: str, payload: Mapping[str, Any], accepted: Mapping[str, Any]) -> dict[str, Any]:
+    async def _submit_locked(self, project_id: str, payload: Mapping[str, Any], accepted: Mapping[str, Any], *, quote_canvas=None, quote_node=None) -> dict[str, Any]:
         """校验文章与配置图快照后，只通过共享 runner 提交一次任务。"""
         if not isinstance(payload, Mapping) or not isinstance(accepted, Mapping):
             raise HTTPException(status_code=400, detail="文章生成请求格式无效")
         article = self.article_store.get(project_id)
         candidate_context = self._trusted_context(project_id, payload, accepted)
         requested_revision = accepted.get("requested_revision")
-        prior_context, prior_run = self._prior_context(candidate_context["client_operation_id"])
+        prior_context, prior_run = (None, None) if quote_node else self._prior_context(candidate_context["client_operation_id"])
         if prior_context is not None:
             same_request_identity = all(
                 prior_context.get(key) == candidate_context.get(key)
-                for key in ("module_id", "project_id", "purpose", "slot", "client_operation_id")
+                for key in ("module_id", "project_id", "purpose", "slot", "client_operation_id", "spoken_cover_ratio")
             )
             if not same_request_identity:
                 raise HTTPException(status_code=409, detail="此 client_operation_id 已绑定到其他文章、用途或输出槽")
@@ -112,11 +117,35 @@ class StudioArticleGenerationBridge:
                     or str(article.get("source_sha256") or "") != context["source_hash"]):
                 raise HTTPException(status_code=409, detail="文章内容已更新，请重新读取后再生成。")
         request = payload.get("request") if isinstance(payload.get("request"), Mapping) else {}
-        canvas = self.settings_service.ensure_canvas()
+        canvas = quote_canvas if quote_node else self.settings_service.ensure_canvas()
+        request = copy.deepcopy(dict(request))
+        if context["purpose"] == "cover":
+            params = request.get("parameters", {})
+            if not isinstance(params, dict):
+                raise HTTPException(status_code=400, detail="封面参数须为对象")
+            ratio = context.get("spoken_cover_ratio")
+            if ratio and any(params.get(key) not in (None, "", ratio) for key in ("aspect_ratio", "ratio", "aspectRatio")):
+                raise HTTPException(status_code=400, detail="生图宽高比与口播封面尺寸不一致")
+            if prior_context is None and canvas.get("nodes") and not any(key in params for key in
+                    ("aspect_ratio", "aspectRatio", "ratio", "size", "width", "height", "image_size")):
+                try:
+                    plan = plan_hypit_slot(canvas, "image", str(payload.get("output_node_id") or ""),
+                                           canvas_id="article-settings", module_id="article")
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                target = next((node for node in reversed(plan["nodes"]) if node.get("type") in
+                               {"smart-image-generator", "smart-ai-app", "smart-comfy-workflow"}), {})
+                if target.get("type") == "smart-image-generator":
+                    context["cover_default_ratio"] = ratio or "21:9"
+            if context.get("cover_default_ratio"):
+                request.setdefault("parameters", {}).setdefault("aspect_ratio", context["cover_default_ratio"])
         runner_payload = {
-            "request": copy.deepcopy(dict(request)),
+            "request": request,
             "base_revision": max(1, int(canvas.get("revision") or 1)),
         }
+        if quote_node:
+            return await self.runner.estimate(canvas, context["slot"], str(payload.get("output_node_id") or ""),
+                                              runner_payload, quote_node)
         value = await self._await(self.runner.submit(
             context["slot"],
             str(payload.get("output_node_id") or ""),
@@ -169,6 +198,7 @@ class StudioArticleGenerationBridge:
                 slot=str(context.get("slot") or ""),
                 accepted_revision=int(context.get("accepted_revision") or 0),
                 source_hash=str(context.get("source_hash") or ""),
+                **({"spoken_cover_ratio": context["spoken_cover_ratio"]} if context.get("spoken_cover_ratio") else {}),
             )
         except Exception:
             self._save_association_state(run_id, True)

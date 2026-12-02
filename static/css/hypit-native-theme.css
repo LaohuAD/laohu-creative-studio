@@ -195,6 +195,17 @@ select {
   font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif);
 }
 
+/* 原生作品只消费共享主题的外观令牌，不修改时间线与编辑行为。 */
+:root[data-laohu-theme-id] :is(.artifact-card, .task-card, .property-group, .parameter-group) {
+  border-radius: var(--studio-radius-panel);
+  box-shadow: var(--studio-panel-rule), var(--studio-panel-shadow);
+}
+:root[data-laohu-theme-id] :is(.project-title, .pane-title, .stage-title) {
+  font-family: var(--studio-heading-font);
+  font-weight: var(--studio-heading-weight);
+  letter-spacing: var(--studio-heading-spacing);
+}
+
 .topbar,
 .pane-heading,
 .stage-heading,
@@ -452,4 +463,13 @@ select:focus-visible {
     animation-duration: .01ms !important;
     animation-iteration-count: 1 !important;
   }
+}
+
+:root:is([data-laohu-theme-id="lamplit-bindery"],[data-laohu-theme-id="tidal-atlas"],[data-laohu-theme-id="crimson-court"],[data-laohu-theme-id="peapod-garden"]) :is(.topbar,.pane-heading,.stage-heading,.inspector-domain-tabs) {
+  background:var(--studio-material) !important;
+  border-color:var(--studio-ornament) !important;
+  box-shadow:inset 0 -1px var(--studio-line);
+}
+:root:is([data-laohu-theme-id="lamplit-bindery"],[data-laohu-theme-id="tidal-atlas"],[data-laohu-theme-id="crimson-court"],[data-laohu-theme-id="peapod-garden"]) :is(.pane-heading,.stage-heading) {
+  font-family:var(--studio-heading-font);
 }

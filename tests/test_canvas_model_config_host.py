@@ -265,23 +265,49 @@ class RunBlockWiringTests(unittest.TestCase):
 
     SOURCE = CANVAS.read_text(encoding="utf-8")
 
+    @classmethod
+    def function_body(cls, start_marker, end_marker):
+        start = cls.SOURCE.index(start_marker)
+        end = cls.SOURCE.index(end_marker, start)
+        return cls.SOURCE[start:end]
+
     def test_three_generation_paths_block_on_parameter_issues(self):
-        for marker in (
-            "async function runApiGeneration(",
-            "async function runApiVideoGeneration(",
-        ):
-            self.assertIn(marker, self.SOURCE)
-        self.assertEqual(
-            self.SOURCE.count("assertCapabilityRunParameters(profile, capabilityParameterSubmissionValues("), 3,
-            "图片、视频、音频/音乐三条运行路径都必须先做参数校验",
+        paths = (
+            ("async function runApiGeneration(", "function smartCompactJson("),
+            ("async function runApiVideoGeneration(", "async function runApiAudioMediaGeneration("),
+            ("async function runApiAudioMediaGeneration(", "async function runApiAudioGeneration("),
         )
+        for start_marker, end_marker in paths:
+            with self.subTest(path=start_marker):
+                body = self.function_body(start_marker, end_marker)
+                self.assertIn("assertSelectedCapabilityRunParameters", body,
+                              "每条 API 生成路径都须先运行共享参数与输入预校验")
+                self.assertLess(
+                    body.index("assertSelectedCapabilityRunParameters"),
+                    body.index("resolveCapabilityForRun"),
+                    "预校验必须发生在模型候选解析与提交之前",
+                )
+                if start_marker == "async function runApiVideoGeneration(":
+                    self.assertIn("assertCapabilityRunParameters(profile, capabilityVideoParameterSubmissionValues(profile, runSettings, executionMode)", body,
+                                  "视频 profile 按实际执行模式核验最终参数快照")
+                else:
+                    self.assertIn("assertCapabilityRunParameters(profile, capabilityParameterSubmissionValues(", body,
+                                  "选定精确 profile 后仍须核验其最终参数快照")
 
     def test_block_uses_shared_parameter_rules(self):
-        start = self.SOURCE.index("function assertCapabilityRunParameters(")
-        body = self.SOURCE[start:start + 900]
-        self.assertIn("parameterIssues", body, "必须复用 P3 的共享参数规则，不能另写一套")
+        shared_rules = self.function_body(
+            "function capabilityParameterIssuesForRun(",
+            "function assertCapabilityRunParameters(",
+        )
+        body = self.function_body(
+            "function assertCapabilityRunParameters(",
+            "function assertSelectedCapabilityRunParameters(",
+        )
+        self.assertIn("window.SmartModelCapabilities?.parameterIssues?.(profile, rawValues, inputCounts, inputRoles)",
+                      shared_rules, "必须复用 P3 的共享参数规则，不能另写一套")
+        self.assertIn("capabilityParameterIssuesForRun(profile, rawValues, inputCounts, inputRoles)", body)
         self.assertIn("canvasParameterBlocked", body, "阻断错误必须可被调用方识别")
-        self.assertIn("parameterIssues", body)
+        self.assertIn("error.parameterIssues = issues", body, "阻断错误须保留字段级问题")
 
     def test_independent_execution_paths_are_not_wired(self):
         for name in ("async function runRunningHubGeneration(", "async function runComfyGeneration("):

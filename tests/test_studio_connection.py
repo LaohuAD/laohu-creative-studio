@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from studio_connection import create_connection_router
+from studio_projects import StudioProjectNotFound
 from studio_articles import validate_article_html
 
 
@@ -87,9 +88,7 @@ class StudioArticleConnectionTests(unittest.TestCase):
                 self.assertEqual(prompt["module"], "article")
                 self.assertIn("article-1", prompt["text"])
                 self.assertIn(prompt["document_url"], prompt["text"])
-                self.assertLess(len(prompt["text"]), 420)
-                self.assertIn("不自动创作" if lang == "zh" else "do not create content", prompt["text"])
-                self.assertIn("关联当前文章" if lang == "zh" else "connect this article", prompt["text"])
+                self.assertIn("保留原文的文章", prompt["text"])
 
                 response = self.client.get(prompt["document_url"])
                 self.assertEqual(response.status_code, 200)
@@ -122,9 +121,13 @@ class StudioArticleConnectionTests(unittest.TestCase):
                 self.assertIn("purpose", response.text)
                 self.assertIn("run_id", response.text)
                 self.assertIn("标题和正文 HTML 不会由文本/媒体任务自动改写" if lang == "zh" else "Text generation does not rewrite the title", response.text)
-                self.assertIn("不自动用新 ID 重发" if lang == "zh" else "do not automatically resubmit with a new ID", response.text)
+                self.assertIn("POST 受理不确定时先查原任务" if lang == "zh" else "If POST acceptance is uncertain, query the original task", response.text)
                 self.assertIn("缺少有效版本时" if lang == "zh" else "If no valid version exists", response.text)
-                self.assertIn("也不发布" if lang == "zh" else "does not publish", response.text)
+                prep_path = f"/api/studio/modules/article/preparation.md?lang={lang}"
+                self.assertIn(prep_path, response.text)
+                prep = self.client.get(prep_path).text
+                for term in ("/laohu-update", "tools/install.py", "laohu-htmlshow-gzh", "不直接发布" if lang == "zh" else "does not publish"):
+                    self.assertIn(term, prep)
                 self.assertNotIn("仍在实现" if lang == "zh" else "still being integrated", response.text)
                 self.assertIn("text/markdown", response.headers["content-type"])
 
@@ -141,15 +144,18 @@ class StudioArticleConnectionTests(unittest.TestCase):
                     "/api/studio/articles/article-1/versions",
                     '/versions/body/{version_id}/restore',
                     'body_view:"preview"', "expected_revision", "409",
+                    "spoken_title", "spoken_text", "spoken_voice_text", "↗ ↘ ↑ ↓",
+                    "body_version_id", "spoken_cover_variants", "selected_spoken_covers",
+                    "spoken_cover_ratio", "21:9", "3:4", "4:3", "16:9",
                 ):
                     self.assertIn(fragment, text)
                 if lang == "zh":
-                    for fragment in ("不展示 Markdown 原文", "内部创作源稿", "过程稿", "相同 HTML", "一次", "对比只 GET", "回执不确定"):
+                    for fragment in ("不展示 Markdown 原文", "内部创作源稿", "过程稿", "相同 HTML", "一次", "读取或选择历史时，正文对比只 GET", "双击已有文字叶片编辑", "versions/body/{version_id}", "保持原版本 ID/V", "回执不确定"):
                         self.assertIn(fragment, text)
                     self.assertNotIn("任一改变都会让旧排版版本过期", text)
                     self.assertNotIn("且 source_sha256 匹配当前文章的版本才能复制", text)
                 else:
-                    for fragment in ("no Markdown source", "internal authoring input", "process drafts", "identical HTML", "one expected_revision-protected PUT", "Comparison only GETs", "uncertain PUT"):
+                    for fragment in ("no Markdown source", "internal authoring input", "process drafts", "identical HTML", "one expected_revision-protected PUT", "When reading or selecting history, comparison only GETs", "double-clicks an existing text leaf to edit", "/versions/body/{version_id}", "Keep the existing version ID/V", "Recover an uncertain receipt"):
                         self.assertIn(fragment, text)
                     self.assertNotIn("either changing makes an old layout stale", text)
                     self.assertNotIn("only valid=true with a source_sha256 matching", text)
@@ -317,9 +323,71 @@ class StudioConnectionTests(unittest.TestCase):
         self.app.include_router(create_connection_router(get_project))
         self.client = TestClient(self.app, base_url="http://studio.test:8123", client=("127.0.0.1", 42001))
 
+    def test_screenplay_production_workflow_is_available_in_both_languages(self):
+        for lang in ("zh", "en"):
+            for module, expected in {
+                "canvas": ("duplicate_node", "group_nodes", "group_id", "positions", "bounds", "expected_canvas_revision",
+                           "State assets" if lang == "en" else "状态资产",
+                           "Layout alone does not create video nodes" if lang == "en" else "仅整理布局时不创建视频节点"),
+                "script": ("set_production_parts", "source_spans", "laohu-video-planning", "laohu-script", "scope=creative-notes", "set_creative_notes"),
+            }.items():
+                guide = self.client.get(f"/api/studio/projects/work/connection.md?module={module}&lang={lang}")
+                guide.raise_for_status()
+                for token in expected:
+                    self.assertIn(token, guide.text)
+                if module == "script":
+                    policy = ("at most 30 seconds per part without asking" if lang == "en"
+                              else "未指定时直接按每段最多 30 秒规划，无需追问")
+                    self.assertIn(policy, guide.text)
+                    self.assertIn("update_node", guide.text)
+                    self.assertIn("To edit the text in an imported node" if lang == "en" else "在已导入的节点内改正文", guide.text)
+
+    def test_each_module_connects_with_read_only_project_specific_evidence(self):
+        reads = {
+            "canvas": ("/api/agent/canvases/work/nodes", "canvas_revision"),
+            "hypit": ("/api/studio/hypit/projects/work/files", "files"),
+            "article": ("/api/studio/articles/work/versions", "streams"),
+            "music": ("/api/studio/music/work", "audio_variants"),
+            "script": ("/api/studio/scripts/work", "statistics.episodes"),
+            "novel": ("/api/studio/novels/work/manifest", "inventory.chapters"),
+        }
+        for module, (read_path, field) in reads.items():
+            for lang in ("zh", "en"):
+                with self.subTest(module=module, lang=lang):
+                    response = self.client.get(f"/api/studio/projects/work/connection?module={module}&lang={lang}")
+                    response.raise_for_status()
+                    prompt = response.json()
+                    self.assertLess(len(prompt["text"]), 420)
+                    self.assertIn(prompt["document_url"], prompt["text"])
+                    document = self.client.get(prompt["document_url"]).text
+                    heading = "## Working on the project after connection" if lang == "en" else "## 接入后的作品操作"
+                    intake, later = document.split(heading, 1)
+                    base = "GET http://studio.test:8123"
+                    self.assertIn(base + f"/api/studio/projects/work?module={module}", intake)
+                    self.assertIn(base + read_path, intake)
+                    self.assertIn(field, intake)
+                    self.assertNotRegex(intake, r"\b(POST|PUT|PATCH|DELETE)\b")
+                    if module == "canvas":
+                        guard = later.split("## Protecting saved canvas edits" if lang == "en" else "## 保护已保存的画布修改")[1]
+                        self.assertIn("/canvases/work/nodes", guard)
+                        self.assertNotIn("/canvases/canvas-settings/nodes", guard)
+                        self.assertIn("commands/{command_id}", later)
+
+    def test_missing_project_has_no_connection_instructions(self):
+        def missing(project_id, module):
+            raise StudioProjectNotFound("项目不存在")
+
+        app = FastAPI()
+        app.include_router(create_connection_router(missing))
+        with TestClient(app) as client:
+            for suffix in ("connection", "connection.md"):
+                response = client.get(f"/api/studio/projects/missing/{suffix}?module=canvas")
+                self.assertEqual(response.status_code, 404)
+                self.assertNotIn("document_url", response.json())
+
     def test_all_project_guides_resolve_capabilities_without_changing_project_scope(self):
         scopes = {
-            "canvas": ("canvas-work", ("text", "image", "video", "voice", "audio", "music")),
+            "canvas": ("canvas-settings", ("text", "image", "video", "voice", "audio", "music")),
             "hypit": ("hypit-settings", ("text", "image", "video", "audio", "music", "voice")),
             "article": ("article-settings", ("text", "image", "video", "audio", "music", "voice")),
             "music": ("music-settings", ("music", "image")),
@@ -352,7 +420,7 @@ class StudioConnectionTests(unittest.TestCase):
                                   "shared results" if lang == "en" else "共享结果", usage)
                     self.assertIn("locked materials" if lang == "en" else "锁定素材", usage)
                     self.assertIn("never generate" if lang == "en" else "均不生成", usage)
-                    if module in {"article", "music", "script", "novel"}:
+                    if module in {"article", "music", "novel"}:
                         collection = {"article": "articles", "music": "music", "script": "scripts", "novel": "novels"}[module]
                         self.assertIn(f"/api/studio/{collection}/{module}-work/generations", usage)
                     if module == "hypit":
@@ -360,9 +428,119 @@ class StudioConnectionTests(unittest.TestCase):
                         self.assertIn("/api/hypit/settings-canvas", document.text)
                         self.assertNotIn("不要把工作流当作模型", document.text)
 
+    def test_connection_links_to_full_retry_contract_for_all_modules(self):
+        for module in ("canvas", "hypit", "article", "music", "script", "novel"):
+            project_id = f"{module}-retry"
+            for lang in ("zh", "en"):
+                with self.subTest(module=module, lang=lang):
+                    prompt = self.client.get(
+                        f"/api/studio/projects/{project_id}/connection?module={module}&lang={lang}"
+                    )
+                    self.assertEqual(prompt.status_code, 200)
+                    short_text = prompt.json()["text"]
+                    document = self.client.get(prompt.json()["document_url"])
+                    self.assertEqual(document.status_code, 200)
+                    long_text = document.text
+                    if lang == "zh":
+                        long_fragments = (
+                            "最多 3 次", "第二次前等待 2 秒", "第三次前等待 5 秒", "Retry-After", "60 秒", "询问用户下一步",
+                            "前两次可恢复失败自动继续，不逐次询问", "显式授权生成的真实任务确认终态 failed（不含 cancelled）",
+                            "必须在同一剩余预算内自动用新 operation ID 重试", "新 ID 不重置预算", "保留并复用原请求值",
+                            "只核对模块契约实际提供且适用的请求身份字段", "不要求缺失字段", "若无法保留/识别原请求，或可用字段显示变化/冲突",
+                            "cancelled 或用户取消不自动重试",
+                            "唯一预算覆盖模型接入与配置读取、无副作用预检、提交受理恢复、原任务轮询、受管结果收集/关联", "成功查询返回 queued/running 是正常轮询，不计失败", "状态查询网络/超时/临时HTTP失败计入预算", "不取消仍运行的任务",
+                            "取消即停", "权限、余额、Schema、缺少输入", "原 ID/载荷恢复",
+                            "提交受理恢复", "受管结果收集/关联", "收集/关联失败只恢复原任务，不重跑供应商", "真实接口保证幂等", "只查询核验",
+                            "原 ID/载荷恢复", "queued/running", "模块/项目/节点", "平台/精确模型/模式",
+                            "事实/推断", "不含密钥或私有载荷", "第三次仍失败时停止", "本次逻辑操作成功即结束恢复", "不自动进入第 4 次", "预算耗尽后请用户决定", "连接/查看/读取不生成",
+                        )
+                    else:
+                        long_fragments = (
+                            "capped at 3 total", "initial attempt and all prior recovery attempts", "one shared Agent-wide retry budget", "2 seconds before the second attempt", "5 seconds before the third", "Retry-After", "60 seconds",
+                            "Automatically continue after the first two recoverable failures", "confirmed terminal `failed` (not `cancelled`)",
+                            "within the same remaining budget", "a new ID does not reset or expand the budget", "Retain and reuse the original authorized request values",
+                            "identity fields applicable and available under the module’s actual contract", "do not require absent fields",
+                            "original request cannot be retained/identified or available applicable evidence shows a change/conflict", "`cancelled` and user cancellation are not retryable failures",
+                            "If the third total attempt also fails, stop without a fourth", "Successful completion of the logical operation ends recovery",
+                            "submit-acceptance recovery", "managed-result collection/association recovery", "never reruns the supplier",
+                            "Successful queued/running status is normal polling", "failed status-query calls consume this budget", "cancel an already-running task", "Stop immediately on user stop", "Permission, balance, Schema, missing-input",
+                            "when the endpoint guarantees idempotency", "otherwise query/check only", "Never infer that an operation was not accepted", "queued/running", "module/project/node",
+                            "platform, exact model ID/mode", "Separate facts from inference", "never include keys, tokens, credentials", "private payloads",
+                            "without a fourth", "concrete next step", "after exhaustion, not between attempts",
+                            "Connection, listing, and reading never generate",
+                        )
+                    for fragment in long_fragments:
+                        self.assertIn(fragment, long_text)
+                    self.assertIn(prompt.json()["document_url"], short_text)
+                    self.assertIn(f"{project_id}", short_text)
+                    self.assertIn(f"{project_id}", long_text)
+                    self.assertNotIn("/generations", short_text)
+                    self.assertNotIn("/api/canvas-runs", short_text)
+                    self.assertNotIn("client_operation_id", short_text)
+                    if module in ("article", "music"):
+                        if lang == "zh":
+                            if module == "article":
+                                self.assertIn("按文章契约核对实际可用的 article revision/source_sha256 与原请求/配置身份", long_text)
+                                self.assertIn("原 generation 明确终态 failed（cancelled 不算）后，在同一剩余三次总预算内自动用新 operation ID 重试", long_text)
+                                self.assertNotIn("原 generation 明确终态 failed 且用户明确要求重试", long_text)
+                            else:
+                                self.assertIn("按音乐契约核对实际可用的歌曲 revision/source 摘要与原请求/配置身份", long_text)
+                                self.assertIn("原 generation 明确终态 failed 后，在同一剩余三次总预算内自动用新 operation ID 重试", long_text)
+                                self.assertNotIn("原 generation 明确终态 failed 且用户明确要求重试", long_text)
+                        else:
+                            if module == "article":
+                                self.assertIn("Compare only article revision/source_sha256 and request/configuration identity fields available and applicable under the real contract", long_text)
+                                self.assertIn("automatically starts a fresh-ID retry within the same remaining three-attempt budget", long_text)
+                            else:
+                                self.assertIn("Compare only source revision/hash, settings revision and request/config identity fields applicable and available under the module contract", long_text)
+                                self.assertIn("automatically retries a confirmed terminal `failed` task with a fresh operation ID within the same remaining three-attempt budget", long_text)
+                            self.assertNotIn("and an explicit user request", long_text)
+
+    def test_all_module_guides_explain_saved_state_conflict_checks_and_canvas_cas(self):
+        for module in ("canvas", "hypit", "article", "music", "script", "novel"):
+            project_id = f"{module}-write-protection"
+            for lang in ("zh", "en"):
+                with self.subTest(module=module, lang=lang):
+                    response = self.client.get(
+                        f"/api/studio/projects/{project_id}/connection?module={module}&lang={lang}"
+                    )
+                    self.assertEqual(response.status_code, 200)
+                    short_text = response.json()["text"]
+                    long_response = self.client.get(response.json()["document_url"])
+                    self.assertEqual(long_response.status_code, 200)
+                    long_text = long_response.text
+                    if lang == "zh":
+                        long_required = (
+                            "先读取 GET http://studio.test:8123/api/agent/capabilities", "content_write_guard.server_enforced",
+                            "写入内容前，先读取当前目标", "待改字段", "配对生成拟写载荷时读取的同一快照", "不能把新 revision 贴到旧载荷上", "args.expected_canvas_revision",
+                            "update_node.args.expected_revision", "公开当前 `canvas_revision`", "同一把锁内完成检查、修改和保存",
+                            "执行器以冲突状态 409 报告过期 guard", "POST 通常返回 HTTP 200 的 queued/running 命令回执",
+                            "error_status:409", "POST 已受理不等于写入成功", "相同 `request_id` 与相同载荷",
+                            "不同载荷要用新的 `request_id`", "回执不确定时先查询原命令",
+                            "无关字段或节点变化", "目标已删除", "停止受影响的写入", "实际当前值",
+                            "覆盖或重建的后果", "询问用户如何处理", "兼容旧调用可省略 guard",
+                            "浏览器尚未提交的草稿", "作品对象继续使用各自 OpenAPI 规定的真实 `expected_revision`",
+                        )
+                    else:
+                        long_required = (
+                            "First read GET http://studio.test:8123/api/agent/capabilities", "content_write_guard.server_enforced",
+                            "Before a content write, read the current target", "affected field", "Pair a revision with the exact snapshot used to derive its payload", "never attach a newer revision to stale content", "args.expected_canvas_revision",
+                            "update_node.args.expected_revision", "expose the current `canvas_revision`",
+                            "checks, mutates, and saves under one lock", "conflict status 409",
+                            "HTTP 200 queued/running command receipt", "error_status:409", "POST acceptance is not a successful write",
+                            "same `request_id` and payload", "changed payload after a confirmed conflict uses a new `request_id`",
+                            "query the original command for uncertain acceptance", "unrelated field/node changes", "target was deleted",
+                            "stop the affected write", "actual current value", "consequence of overwriting or recreating",
+                            "ask the user what to do", "Older calls may omit the guard", "unsaved browser drafts",
+                            "other project objects keep their own real OpenAPI `expected_revision`",
+                        )
+                    for term in long_required:
+                        self.assertIn(term, long_text)
+                    self.assertNotIn("expected_canvas_revision", short_text)
+
     def test_script_and_novel_preparation_and_connection_docs_use_the_requested_module_and_origin(self):
         for module, route, title in (
-            ("script", "scripts", "剧本"),
+            ("script", "scripts", "短剧创作"),
             ("novel", "novels", "小说"),
         ):
             project_id = f"{module}-actual-id"
@@ -377,7 +555,8 @@ class StudioConnectionTests(unittest.TestCase):
                     self.assertIn("Read the preparation guide" if lang == "en" else "技能准备文档", prep.json()["text"])
                     prep_text = prep.json()["text"].lower() if lang == "en" else prep.json()["text"]
                     self.assertIn("do not call a model" if lang == "en" else "不自动调用模型", prep_text)
-                    self.assertIn("explicit request to optimize" if lang == "en" else "明确要求优化", prep_text)
+                    if module == "novel":
+                        self.assertIn("explicit request to optimize" if lang == "en" else "明确要求优化", prep_text)
 
                     prep_doc = self.client.get(f"/api/studio/modules/{module}/preparation.md?lang={lang}")
                     self.assertEqual(prep_doc.status_code, 200, prep_doc.text)
@@ -396,7 +575,7 @@ class StudioConnectionTests(unittest.TestCase):
                     self.assertEqual(connected.json()["document_url"], expected_doc)
                     self.assertIn(project_id, connected.json()["text"])
                     if lang == "en":
-                        self.assertIn("script projects" if module == "script" else "novel projects", connected.json()["text"])
+                        self.assertIn(f"({module})", connected.json()["text"])
                         self.assertNotIn("music", connected.json()["text"].lower())
                     else:
                         self.assertIn(title, connected.json()["text"])
@@ -405,6 +584,17 @@ class StudioConnectionTests(unittest.TestCase):
                     connection_doc = self.client.get(expected_doc)
                     self.assertEqual(connection_doc.status_code, 200, connection_doc.text)
                     self.assertIn(f"http://studio.test:8123/api/studio/{route}/{project_id}", connection_doc.text)
+                    if module == "script":
+                        self.assertIn("/view?scope=creative-notes", connection_doc.text)
+                        self.assertIn("set_creative_notes", connection_doc.text)
+                        for contract in ("production-assets", "save_asset_prompt", "set_video_prompt", "episode_id", "part_id"):
+                            self.assertIn(contract, connection_doc.text)
+                        self.assertIn("import_script_segments", connection_doc.text)
+                        self.assertIn("history/{content_sha256}", connection_doc.text)
+                        self.assertIn("restore_draft", connection_doc.text)
+                        self.assertNotIn("set_episode_outline", connection_doc.text)
+                        self.assertNotIn(f"/api/studio/{route}/{project_id}/generations", connection_doc.text)
+                        continue
                     self.assertIn(f"/api/studio/{route}/{project_id}/generations", connection_doc.text)
                     self.assertIn("Only after an explicit request to optimize non-empty saved text" if lang == "en" else "只有用户明确要求优化非空的已保存文本后", connection_doc.text)
                     self.assertIn("non-empty saved text" if lang == "en" else "非空的已保存文本", connection_doc.text)

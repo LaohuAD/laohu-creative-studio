@@ -275,6 +275,154 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
             time.sleep(0.05)
         return False
 
+    def test_group_title_drag_and_background_pan(self):
+        group = {"id":"group", "type":"smart-group", "title":"人物资产", "x":200, "y":150,
+                 "w":640, "h":460, "items":["one","two"]}
+        def member(name, x, kind="smart-material"):
+            return {"id":name, "type":kind, "title":name, "x":x, "y":300,
+                    "w":130, "h":100, "images":[]}
+        with self.canvas_lock:
+            original = copy.deepcopy(self.state["canvas"])
+            self.state["canvas"].update(nodes=[group,member("one",260),member("two",520,"smart-image-generator"),member("outside",900)],
+                                       viewport={"x":180,"y":160,"scale":0.24}, connections=[])
+
+        def pointer_gesture(selector, offset, expected_target=None, delta=(40,24)):
+            point = self.evaluate(f"""(() => {{
+                const el=document.querySelector({json.dumps(selector)});
+                const rect=el.getBoundingClientRect();
+                const x=rect.left+rect.width/2, y=rect.top+rect.height*{offset};
+                const target=document.elementFromPoint(x,y);
+                const expected={json.dumps(expected_target)};
+                return {{x,y,hit:expected ? !!target?.closest(expected) : el.contains(target),
+                         actual:target?.outerHTML.slice(0,200)}};
+            }})()""")
+            self.assertTrue(point["hit"], (selector, point))
+            x, y = point["x"], point["y"]
+            for kind, dx, dy, buttons in (("mousePressed",0,0,1),("mouseMoved",*delta,1),("mouseReleased",*delta,0)):
+                self.cdp("Input.dispatchMouseEvent", {"type":kind,"x":x+dx,"y":y+dy,
+                         "button":"left","buttons":buttons,"clickCount":1})
+
+        def state():
+            return self.evaluate("({positions:Object.fromEntries(nodes.map(n=>[n.id,[n.x,n.y]])),"
+                                 "viewport:[viewport.x,viewport.y],scale:viewport.scale,selected:selectedId})")
+        try:
+            self.cdp("Page.navigate", {"url":f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id={CANVAS_ID}"})
+            self.assertTrue(self.wait_for_canvas_ready_sync()["ok"])
+            before = state()
+            pointer_gesture(".smart-group-card", 0.83)
+            panned = state()
+            self.assertEqual(panned["positions"], before["positions"])
+            self.assertEqual(panned["selected"], before["selected"])
+            for i, delta in enumerate((40,24)):
+                self.assertAlmostEqual(panned["viewport"][i]-before["viewport"][i], delta)
+            pointer_gesture('[data-creation-title="one"]', 0.5, ".smart-group-drag-bar")
+            moved = state()
+            self.assertEqual(moved["viewport"], panned["viewport"])
+            self.assertEqual(moved["positions"]["outside"], before["positions"]["outside"])
+            for nid in ("group","one","two"):
+                for i, delta in enumerate((40,24)):
+                    self.assertAlmostEqual(moved["positions"][nid][i]-before["positions"][nid][i], delta/moved["scale"])
+            pointer_gesture('[data-creation-title="outside"]', 0.5, "#shell")
+            self.assertEqual(state()["positions"], moved["positions"])
+            for i, delta in enumerate((40,24)):
+                self.assertAlmostEqual(state()["viewport"][i]-moved["viewport"][i], delta)
+            before_single = state()
+            pointer_gesture('.image-node[data-id="two"]', 0.5)
+            single = state()
+            self.assertEqual(single["viewport"], before_single["viewport"])
+            for nid in ("group","one","outside"):
+                self.assertEqual(single["positions"][nid], before_single["positions"][nid])
+            for i, delta in enumerate((40,24)):
+                self.assertAlmostEqual(single["positions"]["two"][i]-before_single["positions"]["two"][i], delta/single["scale"])
+            self.evaluate("new Promise(resolve=>setTimeout(()=>resolve(true), Math.max(0,suppressNodeClickUntil-Date.now()+1)))")
+            if single["selected"] != "two":
+                pointer_gesture('.image-node[data-id="two"]', 0.5, delta=(0,0))
+            pointer_gesture('[data-node-id="two"][data-smart-node-action="rename"]', 0.5, delta=(0,0))
+            self.assertEqual(self.evaluate("document.activeElement.dataset.nodeTitleInput"), "two")
+            self.cdp("Input.insertText", {"text":"场景图"})
+            self.cdp("Input.dispatchKeyEvent", {"type":"keyDown","key":"Enter","code":"Enter","windowsVirtualKeyCode":13})
+            self.assertEqual(self.evaluate("nodes.find(n=>n.id==='two').title"), "场景图")
+        finally:
+            self.cdp("Page.navigate", {"url":"about:blank"})
+            with self.canvas_lock:
+                self.state["canvas"] = original
+
+    def test_grouped_references_draw_and_disconnect_at_the_actual_node(self):
+        def card(node_id, kind, x, y):
+            return dict(id=node_id, title=node_id, type=kind, x=x, y=y, w=140, h=110, images=[])
+        group = dict(id="assets", title="场景资产", type="smart-group", x=180, y=100,
+                     w=650, h=440, items=["ref","image1","image2"])
+        fixture = [group, card("ref","smart-material",220,190),
+                   card("image1","smart-image-generator",610,190),
+                   card("image2","smart-image-generator",610,360),
+                   card("external","smart-material",10,560),
+                   card("video","smart-video-generator",950,260)]
+        pairs = [("ref","image1"), ("external","image1"), ("external","image2"),
+                 ("image1","video"), ("image2","video")]
+        edges = [{"from":start, "to":end, "kind":"input"} for start,end in pairs]
+        edges += [{"from":"external","to":end,"kind":"story"} for end in ("image1","image2")]
+        edges.append({"from":"ref","to":"assets","kind":"story"})
+        with self.canvas_lock:
+            original = copy.deepcopy(self.state["canvas"])
+            self.state["canvas"].update(nodes=fixture, connections=edges, viewport={"x":40,"y":40,"scale":0.8})
+        try:
+            self.cdp("Page.navigate", {"url":f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id={CANVAS_ID}"})
+            self.assertTrue(self.wait_for_canvas_ready_sync()["ok"])
+            result = self.evaluate("""(() => {
+                const lines=[...world.querySelectorAll('.conn-line')];
+                const endpoints=lines.map(line=>{
+                    const indices=line.dataset.connIndex.split(',').map(Number);
+                    const edge=canvas.connections[indices[0]];
+                    const rect=nodeRect(nodes.find(n=>n.id===(edge.kind==='story'?'assets':edge.to)));
+                    const end=line.getPointAtLength(line.getTotalLength());
+                    return [indices,Math.hypot(end.x-rect.x,end.y-rect.y-rect.height/2)<0.1];
+                });
+                const inside=lines.find(line=>line.dataset.connIndex==='0');
+                const middle=inside.getPointAtLength(inside.getTotalLength()/2).matrixTransform(inside.getScreenCTM());
+                const hit=document.elementFromPoint(middle.x,middle.y)?.closest('[data-conn-index]');
+                return {endpoints,insideHit:hit?.dataset.connIndex};
+            })()""")
+            self.assertEqual(result["endpoints"], [[[i], True] for i in range(5)] + [[[5,6], True], [[7], True]])
+            self.assertEqual(result.get("insideHit"), "0")
+            remaining = self.evaluate("""(() => {
+                world.querySelector('.conn-cut[data-conn-index="1"]').dispatchEvent(new MouseEvent('click',{bubbles:true}));
+                return canvas.connections.filter(e=>e.kind==='input').map(e=>[e.from,e.to]);
+            })()""")
+            self.assertEqual(remaining, [list(pair) for i,pair in enumerate(pairs) if i != 1])
+        finally:
+            self.cdp("Page.navigate", {"url":"about:blank"})
+            with self.canvas_lock:
+                self.state["canvas"] = original
+
+    def test_opening_agent_image_nodes_preserves_shared_identity(self):
+        from studio_execution import recipe
+        master = {"id":"master", "displayNumber":1, "type":"smart-image-generator", "title":"母图",
+                  "x":80, "y":80, "w":316, "h":194, "images":[], "outputKind":"image",
+                  "creationId":"shared-image", "creationOwnerNodeId":"master", "creationInputBinding":[],
+                  "runSettings":{"engine":"api", "apiKind":"image", "capabilityParameters":{},
+                                 "provider_id":"", "model":"", "imageFamilyId":"", "count":1}}
+        master["creationSignature"] = json.dumps(recipe(master), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        sibling = {**copy.deepcopy(master), "id":"other-part", "displayNumber":2, "x":480}
+        with self.canvas_lock:
+            original = copy.deepcopy(self.state["canvas"])
+            self.state["canvas"].update(nodes=[master,sibling], connections=[])
+        try:
+            self.cdp("Page.navigate", {"url":f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id={CANVAS_ID}"})
+            result = self.evaluate("""(async()=>{
+                const until=performance.now()+15000;
+                while(performance.now()<until){
+                    const shared=document.querySelector('.image-node[data-id="other-part"]');
+                    if(shared)return [!!shared.querySelector('[data-production-master]'),nodes.find(n=>n.id==='other-part').creationId];
+                    await new Promise(resolve=>setTimeout(resolve,80));
+                }
+                return [];
+            })()""")
+            self.assertEqual(result, [False,"shared-image"])
+        finally:
+            self.cdp("Page.navigate", {"url":"about:blank"})
+            with self.canvas_lock:
+                self.state["canvas"] = original
+
     def test_source_reference_survives_canvas_save_reload_and_workflow_export(self):
         url = f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id={CANVAS_ID}"
         self.cdp("Page.navigate", {"url": url})

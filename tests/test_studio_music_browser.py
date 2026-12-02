@@ -307,7 +307,7 @@ class StudioMusicBrowserTests(unittest.TestCase):
         ready = f"http://127.0.0.1:{self.port}/fixture/reset.html"
         browser.cdp("Page.navigate", {"url": ready})
         browser.wait_for_document(ready)
-        browser.evaluate("localStorage.setItem('studio_theme_preference_v1', JSON.stringify({version:1,themeId:'studio-violet',appearance:'light'}));")
+        browser.evaluate("localStorage.setItem('studio_theme_selection_v1', JSON.stringify({version:1,themeId:'studio-violet',appearance:'light'}));")
         url = f"http://127.0.0.1:{self.port}/static/music.html?id={PROJECT_ID}"
         browser.cdp("Page.navigate", {"url": url})
         browser.wait_for_document(url)
@@ -323,7 +323,7 @@ class StudioMusicBrowserTests(unittest.TestCase):
         ready = f"http://127.0.0.1:{self.port}/fixture/reset.html"
         browser.cdp("Page.navigate", {"url": ready})
         browser.wait_for_document(ready)
-        browser.evaluate("localStorage.setItem('studio_theme_preference_v1', JSON.stringify({version:1,themeId:'studio-violet',appearance:'light'}));localStorage.setItem('studio_lang','zh');")
+        browser.evaluate("localStorage.setItem('studio_theme_selection_v1', JSON.stringify({version:1,themeId:'studio-violet',appearance:'light'}));localStorage.setItem('studio_lang','zh');")
         url = f"http://127.0.0.1:{self.port}/static/{module}-list.html"
         browser.cdp("Page.navigate", {"url": url})
         browser.wait_for_document(url)

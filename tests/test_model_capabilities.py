@@ -772,7 +772,7 @@ class ModelCapabilityTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTes
         self.assertEqual(seedance_25["inputs"]["source_video"]["max"], 10)
         self.assertEqual(seedance_25["inputs"]["reference_audio"]["max"], 10)
         self.assertEqual(seedance_25["parameters"]["duration"]["max"], 30)
-        self.assertEqual(seedance_25["parameters"]["resolution"]["options"], ["480p", "720p"])
+        self.assertEqual(seedance_25["parameters"]["resolution"]["options"], ["480p", "720p", "1080p"])
         self.assertEqual(
             seedance_25["platform"]["prompt_modes"],
             {
@@ -992,7 +992,7 @@ class ModelCapabilityTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTes
         self.assertIn("--video_resolution=720p", args)
         self.assertEqual(result["videos"], ["/api/results/mock-video.mp4"])
 
-    async def test_canvas_jimeng_ratio_mismatch_promotes_single_image_to_multimodal_without_network(self):
+    async def test_canvas_jimeng_ratio_mismatch_keeps_seedance20_image_mode_without_network(self):
         provider = {
             "id": "jimeng", "name": "即梦 CLI", "protocol": "jimeng", "enabled": True,
             "image_models": [], "chat_models": [], "video_models": ["seedance2.0mini"], "audio_models": [],
@@ -1013,7 +1013,7 @@ class ModelCapabilityTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTes
             await main.canvas_video(payload)
 
         args = cli_mock.await_args.args[0]
-        self.assertEqual(args[0], "multimodal2video")
+        self.assertEqual(args[0], "image2video")
         self.assertIn("--ratio=3:4", args)
 
     async def test_canvas_jimeng_matching_ratio_keeps_single_image_mode_without_network(self):
@@ -1038,7 +1038,7 @@ class ModelCapabilityTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTes
 
         args = cli_mock.await_args.args[0]
         self.assertEqual(args[0], "image2video")
-        self.assertNotIn("--ratio=1:1", args)
+        self.assertIn("--ratio=1:1", args)
 
     async def test_canvas_jimeng_two_images_use_explicit_first_last_frame_order_without_network(self):
         provider = {
@@ -1238,7 +1238,7 @@ class ModelCapabilityTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTes
             {field: codex.get(field, []) for field in ("chat_models", "image_models", "video_models", "audio_models")},
             codex.get("rh_region", "global"),
         )
-        self.assertEqual(codex_report["total"], len(codex.get("chat_models") or []))
+        self.assertEqual(codex_report["total"], len(codex["chat_models"]) + len(codex["image_models"]))
         self.assertEqual(codex_report["ready"], codex_report["total"])
 
     def test_runtime_catalog_generates_profiles_for_enabled_official_models(self):
@@ -3196,10 +3196,34 @@ console.log(JSON.stringify(c.modelSupportsInputs(model,{text:1,image:1},{prompt:
             {(model["model_id"], model["node_type"]) for model in provider["models"] if model["runnable"]},
             {("auto", "text_generation"), ("auto", "image_generation")},
         )
+        option = next(o for o in catalog["options"] if o["node_type"] == "text_generation")
+        self.assertEqual(option["canonical_family_label"]["zh"], "Gemini")
+        self.assertEqual(option["platform_label"], "Antigravity CLI")
+        self.assertEqual(option["display_mode"], "跟随本机 CLI 配置")
+        self.assertTrue(option["selectable"])
         self.assertEqual(
             {(family["family_id"], family["node_type"]) for family in provider["families"]},
             {("gemini-cli-auto", "text_generation"), ("gemini-cli-auto", "image_generation")},
         )
+
+    async def test_antigravity_text_node_uses_local_cli_default_and_preserves_json_answer(self):
+        provider = {"id": "gemini-cli", "name": "Antigravity CLI", "protocol": "gemini-cli",
+                    "enabled": True, "chat_models": ["auto"]}
+        answer = '{"message":"答复","items":[1,2]}'
+        proc = AsyncMock()
+        proc.returncode = 0
+        proc.communicate.return_value = (answer.encode(), b"")
+        with patch.object(main, "get_api_provider", return_value=provider), \
+             patch.object(main, "gemini_cli_executable", return_value="agy"), \
+             patch.object(asyncio, "create_subprocess_exec", new_callable=AsyncMock, return_value=proc) as spawn:
+            result = await main.canvas_llm(main.CanvasLLMRequest(
+                provider="gemini-cli", model="auto", message="用 JSON 回答",
+            ))
+        args = spawn.await_args.args
+        self.assertEqual(args[0], "agy")
+        self.assertNotIn("--model", args)
+        self.assertIn("用 JSON 回答", args[args.index("-p") + 1])
+        self.assertEqual(result["text"], answer)
 
     async def test_agnes_video_uses_capability_parameters_in_submit_body(self):
         class FakeResponse:

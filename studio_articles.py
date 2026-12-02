@@ -11,9 +11,12 @@ import os
 import re
 import tempfile
 import time
+from bisect import bisect_right
+from difflib import SequenceMatcher
 from functools import lru_cache
 from urllib.parse import quote
 from html.parser import HTMLParser
+from html import escape, unescape
 from pathlib import Path
 from typing import Any, Callable, Literal, Mapping, Optional
 from urllib.parse import urlsplit
@@ -44,7 +47,7 @@ ALLOWED_TAGS = {
 }
 VOID_TAGS = {"img", "br", "hr"}
 ALLOWED_ATTRIBUTES = {
-    "style", "leaf", "src", "alt", "href", "width", "height", "colspan", "rowspan", "scope", "title",
+    "style", "leaf", "src", "alt", "href", "width", "height", "colspan", "rowspan", "scope", "title", "data-article-kind",
 }
 ALLOWED_STYLE_PROPERTIES = {
     "align-items", "align-self", "background", "border", "border-bottom", "border-collapse", "border-left",
@@ -119,6 +122,8 @@ class ArticleHtmlGuard(HTMLParser):
                 self.errors.append(f"不支持的属性 {normalized}")
         if "leaf" in attr_map and tag != "span":
             self.errors.append("leaf 只能用于 span")
+        if "data-article-kind" in attr_map and (self.stack or tag != "section" or attr_map["data-article-kind"] != "spoken"):
+            self.errors.append('口播稿标记 data-article-kind="spoken" 只能用于最外层 section')
         if "style" in attr_map:
             style = str(attr_map.get("style") or "")
             if CSS_FORBIDDEN.search(style):
@@ -166,6 +171,65 @@ class ArticleHtmlGuard(HTMLParser):
         if self.root_tags != ["section"]:
             self.errors.append("公众号正文必须是单一顶层 section 片段")
         return self.errors
+
+
+class ArticleHtmlTextEditShape(HTMLParser):
+    """识别仅文字编辑：leaf 内文字和 br 可变，其余 HTML 结构必须一致。"""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.tokens: list[tuple[Any, ...]] = []
+        self.stack: list[tuple[str, bool]] = []
+
+    def _inside_leaf(self) -> bool:
+        return any(is_leaf for _tag, is_leaf in self.stack)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        tag = tag.lower()
+        attr_map = {name.lower(): value for name, value in attrs}
+        in_leaf = self._inside_leaf()
+        if not (tag == "br" and in_leaf):
+            canonical_attrs = tuple(sorted(
+                (name.lower(), "" if name.lower() == "leaf" and value is None else value)
+                for name, value in attrs
+            ))
+            self.tokens.append(("start", tag, canonical_attrs))
+        is_leaf = tag == "span" and "leaf" in attr_map
+        if tag not in VOID_TAGS:
+            self.stack.append((tag, is_leaf))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        self.handle_starttag(tag, attrs)
+        if tag.lower() not in VOID_TAGS:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        in_leaf = self._inside_leaf()
+        if not (tag == "br" and in_leaf):
+            self.tokens.append(("end", tag))
+        if self.stack and self.stack[-1][0] == tag:
+            self.stack.pop()
+
+    def handle_data(self, data: str) -> None:
+        if data.strip() and not self._inside_leaf():
+            self.tokens.append(("text", data))
+
+    def handle_comment(self, data: str) -> None:
+        self.tokens.append(("comment", data))
+
+    def handle_decl(self, decl: str) -> None:
+        self.tokens.append(("decl", decl))
+
+    def handle_pi(self, data: str) -> None:
+        self.tokens.append(("pi", data))
+
+
+def article_html_text_edit_shape(body_html: str) -> tuple[tuple[Any, ...], ...]:
+    parser = ArticleHtmlTextEditShape()
+    parser.feed(body_html)
+    parser.close()
+    return tuple(parser.tokens)
 
 
 class _ArticleImageSourceCollector(HTMLParser):
@@ -249,6 +313,342 @@ def validate_article_html(body_html: str) -> None:
         raise ArticleValidationError("；".join(dict.fromkeys(errors)))
 
 
+_SPOKEN_CUE = re.compile(
+    r"(?P<literal>\x60[^\x60\n]*\x60|(?:https?://|[A-Za-z]:[\\/]|(?<!\S)[\\/](?=[\w.]))[^\s，。！？；]+)"
+    r"|【(?P<stress>[^【】\r\n]+)】|(?<![a-zA-Z0-9_/\\])\[(?P<bracket>[^\[\]\r\n]+)\](?![\[(])"
+    r"|(?P<pause>(?<!\S)[/\\／＼]{1,2}(?!\S)|(?<=[，。！？；：、])[/\\／＼]{1,2}(?=\s|[\u3400-\u9fff【])|(?<=[\u3400-\u9fff】])[/\\／＼]{1,2}(?=[\u3400-\u9fff【]))"
+    r"|(?P<tone>[↗↘↑↓]\ufe0f?)",
+)
+
+
+def _spoken_parts(text: str):
+    """Yield (visible text, original text, cue type) in manuscript order."""
+    cursor = 0
+    for mark in _SPOKEN_CUE.finditer(text):
+        start, end = mark.span()
+        value = mark.group()
+        if mark.lastgroup in ("stress", "bracket"):
+            value = mark.group(mark.lastgroup)
+        elif mark.lastgroup in ("pause", "tone"):
+            while start > cursor and text[start - 1] in " \t\u00a0":
+                start -= 1
+            value = ""
+            if mark.lastgroup == "pause":
+                while end < len(text) and text[end] in " \t\u00a0":
+                    end += 1
+                left, right = text[start-1:start], text[end:end+1]
+                if left.isdigit() and right.isdigit():
+                    value = text[start:end]
+                elif left.isascii() and left.isalnum() and right.isascii() and right.isalnum():
+                    value = " "
+        yield text[cursor:start], text[cursor:start], None
+        yield value, text[start:end], mark.lastgroup
+        cursor = end
+    yield text[cursor:], text[cursor:], None
+
+
+def spoken_voice_text(text: str) -> str:
+    return "".join(visible for visible, _, _ in _spoken_parts(text))
+
+
+class _NarrationLayout(HTMLParser):
+    """Map visible words to text nodes without serializing styles, links or images."""
+
+    blocks = {"section", "p", "blockquote", "li", "tr", "td", "th", "pre",
+              "h1", "h2", "h3", "h4", "h5", "h6"}
+
+    def __init__(self, html):
+        super().__init__(convert_charrefs=False)
+        self.html = html
+        self.lines = [0, *(m.end() for m in re.finditer("\n", html))]
+        self.segments = []
+        self.stack = []
+        self.hidden_depth = 0
+        self.break_pending = False
+        self.inline_space = None
+        self.feed(html)
+        self.close()
+        self.text = "".join(text for _, _, text in self.segments)
+
+    def source_offset(self):
+        line, col = self.getpos()
+        return self.lines[line-1] + col
+
+    def add(self, text, size):
+        start = self.source_offset()
+        if self.break_pending and self.segments:
+            self.segments.append((start, start, "\n\n"))
+        elif self.inline_space and self.segments and not self.segments[-1][2][-1:].isspace() and not text[:1].isspace():
+            self.segments.append((*self.inline_space, " "))
+        self.inline_space = None
+        self.break_pending = False
+        self.segments.append((start, start+size, text))
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        hidden = bool(self.hidden_depth or re.search(r"(?:^|;)\s*display\s*:\s*none\b", attrs.get("style") or "", re.I))
+        if hidden:
+            if tag not in VOID_TAGS:
+                self.hidden_depth += 1
+                self.stack.append((tag, False))
+            return
+        if tag in self.blocks:
+            self.break_pending = True
+        if tag == "br":
+            self.add("\n", len(self.get_starttag_text()))
+        if tag not in VOID_TAGS:
+            self.stack.append((tag, tag == "span" and "leaf" in attrs))
+
+    def handle_endtag(self, tag):
+        if tag in VOID_TAGS:
+            return
+        if self.stack and self.stack[-1][0] == tag:
+            self.stack.pop()
+        if self.hidden_depth:
+            self.hidden_depth -= 1
+            return
+        if tag in self.blocks:
+            self.break_pending = True
+
+    def handle_data(self, data):
+        if not self.hidden_depth and any(leaf for _, leaf in self.stack):
+            self.add(data, len(data))
+        elif not self.hidden_depth and not data.strip() and not self.break_pending:
+            start = self.source_offset()
+            self.inline_space = (start, start+len(data))
+
+    def handle_entityref(self, name):
+        start = self.source_offset()
+        size = len(name)+1
+        size += self.html[start+size:start+size+1] == ";"
+        if not self.hidden_depth and any(leaf for _, leaf in self.stack):
+            self.add(unescape(self.html[start:start+size]), size)
+
+    def handle_charref(self, name):
+        self.handle_entityref("#"+name)
+
+    def with_words(self, target):
+        if self.text == target:
+            return self.html
+        if not self.segments:
+            close = self.html.lower().rindex("</section>")
+            return self.html[:close] + _spoken_paragraph(target) + self.html[close:]
+        # Distribute surviving text back to its original styled runs. A replacement
+        # inherits the first edited run's style. Synthetic paragraph gaps stay HTML.
+        ends = []
+        length = 0
+        for _, _, text in self.segments:
+            length += len(text)
+            ends.append(length)
+        pieces = [[] for _ in ends]
+        for a, b, c, d, equal in _spoken_edit_runs(self.text, target, None):
+            if c == d:
+                continue
+            index = min(bisect_right(ends, a), len(ends)-1)
+            if equal:
+                while a < b:
+                    stop = min(b, ends[index])
+                    pieces[index].append(target[c:c+stop-a])
+                    c += stop-a
+                    a = stop
+                    index += 1
+            else:
+                pieces[index].append(target[c:d])
+        output = []
+        cursor = 0
+        for (start, end, old), part in zip(self.segments, pieces):
+            changed = "".join(part)
+            output.append(self.html[cursor:start])
+            if changed == old:
+                output.append(self.html[start:end])
+            elif start == end:
+                if changed.strip("\r\n"):
+                    output.append('<span leaf="">' + _spoken_html_words(changed) + '</span>')
+            elif (self.html[start:start+3].lower() == "<br" or not self.html[start:end].strip()) and changed.strip("\r\n"):
+                output.append('<span leaf="">' + _spoken_html_words(changed) + '</span>')
+            else:
+                output.append(_spoken_html_words(changed))
+            cursor = end
+        return "".join(output) + self.html[cursor:]
+
+
+def _spoken_html_words(text):
+    return escape(text, quote=False).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
+
+
+def _spoken_paragraph(text):
+    return '<p><span leaf="">' + _spoken_html_words(text) + '</span></p>'
+
+
+def _initial_narration_layout(reading):
+    paragraphs = []
+    for paragraph in re.split(r"\n[ \t]*\n", reading.replace("\r\n", "\n").replace("\r", "\n")):
+        runs = []
+        for visible, _, kind in _spoken_parts(paragraph):
+            if visible:
+                run = '<span leaf="">' + _spoken_html_words(visible) + '</span>'
+                runs.append('<strong>' + run + '</strong>' if kind in ("bracket", "stress") else run)
+        if runs:
+            paragraphs.append('<p style="margin:0 0 16px;font-size:14px;line-height:1.9;">'
+                              + ''.join(runs) + '</p>')
+    return '<section style="max-width:677px;margin:0 auto;color:#374151;">' + ''.join(paragraphs) + '</section>'
+
+
+def _same_words(left, right):
+    return left.replace("\r", "").replace("\n", "") == right.replace("\r", "").replace("\n", "")
+
+
+def _version_reading(article, version_id, body_html):
+    visible = _NarrationLayout(body_html).text
+    annotated = article.get("spoken_versions", {}).get(version_id)
+    if annotated is None:
+        legacy = article.get("spoken_text", "")
+        return legacy if legacy and _same_words(spoken_voice_text(legacy), spoken_voice_text(visible)) else visible
+    clean = spoken_voice_text(visible)
+    if _same_words(spoken_voice_text(annotated), clean):
+        return annotated
+    return edit_spoken_voice_text(annotated, clean)
+
+
+def _spoken_edit_runs(old, new, edit_span):
+    """Align the changed wording; a textarea selection disambiguates repeated words."""
+    if edit_span is not None:
+        start, end = edit_span
+        tail = len(old) - end
+        if not (0 <= start <= end <= len(old) and start + tail <= len(new)
+                and new.startswith(old[:start]) and new.endswith(old[end:])):
+            raise ArticleValidationError("编辑范围与当前配音稿不一致，请重新核对。")
+    else:
+        start, tail = 0, 0
+    # Exclude unchanged ends before comparing, even for a multi-megabyte manuscript.
+    limit = min(len(old), len(new))
+    while start < limit-tail and old[start] == new[start]:
+        start += 1
+    selection_tail = tail
+    while tail < limit-start and old[-1-tail] == new[-1-tail]:
+        tail += 1
+    # Identical final punctuation alone does not identify the sentence. Let it
+    # match with its surrounding words when a later sentence has been deleted.
+    if tail > selection_tail and not any(ch.isalnum() for ch in old[len(old)-tail:len(old)-selection_tail]):
+        tail = selection_tail
+    end, new_end = len(old)-tail, len(new)-tail
+    runs = [(0, start, 0, start, True)]
+
+    def align(a, b, c, d):
+        if old[a:b] == new[c:d]:
+            runs.append((a, b, c, d, True))
+            return
+        if a == b or c == d:
+            runs.append((a, b, c, d, False))
+            return
+        if (b-a)*(d-c) <= 4_000_000:
+            matcher = SequenceMatcher(None, old[a:b], new[c:d], autojunk=False)
+            for tag, i, j, k, l in matcher.get_opcodes():
+                runs.append((a+i, a+j, c+k, c+l, tag == "equal"))
+            return
+        # Partition long rewrites at surviving phrases. Comparing a long single
+        # paragraph by lines would discard all its cues after two distant edits.
+        width = 32
+        if min(b-a, d-c) >= 2*width:
+            for fraction in (0.5, 0.25, 0.75, 0.125, 0.875):
+                i = a + int((b-a-width)*fraction)
+                phrase = old[i:i+width]
+                predicted = c + int((d-c-width)*fraction)
+                j = predicted if new.startswith(phrase, predicted) else new.find(phrase, c, d)
+                if j >= 0:
+                    align(a, i, c, j)
+                    runs.append((i, i+width, j, j+width, True))
+                    align(i+width, b, j+width, d)
+                    return
+        runs.append((a, b, c, d, False))
+
+    align(start, end, start, new_end)
+    runs.append((end, len(old), new_end, len(new), True))
+    return runs
+
+
+def edit_spoken_voice_text(raw: str, new: str, edit_span=None) -> str:
+    old = spoken_voice_text(raw)
+    if new == old:
+        return raw
+    if not new:
+        return ""
+    runs = [run for run in _spoken_edit_runs(old, new, edit_span) if run[0] < run[1]]
+    ends = [run[1] for run in runs]
+
+    def mapped_range(start, end):
+        """Keep surviving characters and complete word replacements inside an emphasis."""
+        left = right = None
+        index = bisect_right(ends, start)
+        while index < len(runs):
+            a, b, c, d, equal = runs[index]
+            if a >= end:
+                break
+            if equal or (start <= a and b <= end and c < d):
+                lo = c + max(0, start-a) if equal else c
+                hi = d - max(0, b-end) if equal else d
+                left = lo if left is None else left
+                right = hi
+            index += 1
+        return (left, right) if left is not None else None
+
+    def boundary(position, after):
+        index = bisect_right(ends, position-1 if after else position)
+        if index < len(runs):
+            a, b, c, d, equal = runs[index]
+            if equal:
+                return c + position-a
+            if c < d and position == (b if after else a):
+                return d if after else c
+        return None
+
+    cues = []
+    start = 0
+    for visible, source, kind in _spoken_parts(raw):
+        end = start + len(visible)
+        if kind in ("stress", "bracket"):
+            span = mapped_range(start, end)
+            if span:
+                lo, hi = span
+                cues.append((lo, hi, source[0]+new[lo:hi]+source[-1], kind))
+        elif kind in ("pause", "tone") and visible != source:
+            if visible:
+                span = mapped_range(start, end)
+                if span and new[slice(*span)] == visible:
+                    cues.append((*span, source, kind))
+            else:
+                left = boundary(start, True) if start else None
+                right = boundary(start, False) if start < len(old) else None
+                pos = left if start else right
+                if pos is not None and (kind == "tone" or right is not None or start == len(old)):
+                    cues.append((pos, pos, source, kind))
+        start = end
+
+    # A changed context may make a cue literal (e.g. inserting a paragraph inside
+    # brackets). Remove only cues that no longer parse at their intended position.
+    while True:
+        parts, expected = [], {}
+        cursor = offset = 0
+        for lo, hi, source, kind in cues:
+            parts.extend((new[cursor:lo], source))
+            offset += lo-cursor
+            expected[offset] = (source, kind, new[lo:hi])
+            offset += len(source)
+            cursor = hi
+        candidate = "".join(parts) + new[cursor:]
+        if spoken_voice_text(candidate) == new:
+            return candidate
+        valid = set()
+        offset = 0
+        for visible, source, kind in _spoken_parts(candidate):
+            if kind and expected.get(offset) == (source, kind, visible):
+                valid.add(offset)
+            offset += len(source)
+        if len(valid) == len(cues):
+            raise ArticleValidationError("配音稿含有朗读标注。请移除新增标注后保存，或在朗读模式中添加。")
+        cues = [cue for offset, cue in zip(expected, cues) if offset in valid]
+
+
 def article_source_sha256(title: str, source_markdown: str) -> str:
     content = json.dumps(
         {"title": title, "source_markdown": source_markdown},
@@ -282,6 +682,13 @@ class CoverVariantInput(BaseModel):
     source_sha256: Optional[str] = Field(default=None, min_length=64, max_length=64)
 
 
+SpokenCoverRatio = Literal["3:4", "4:3", "16:9"]
+
+
+class SpokenCoverInput(CoverVariantInput):
+    ratio: SpokenCoverRatio
+
+
 class MediaReferenceInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: Optional[str] = Field(default=None, min_length=1, max_length=128)
@@ -298,6 +705,12 @@ class ArticlePutRequest(BaseModel):
         description="内部创作源稿。它会保留在文章数据中，但不单独形成用户可见的 HTML 正文历史版本。",
     )
     title: Optional[str] = Field(default=None, max_length=240)
+    spoken_title: Optional[str] = Field(default=None, max_length=240)
+    spoken_cover_variants: Optional[list[SpokenCoverInput]] = None
+    selected_spoken_covers: Optional[dict[SpokenCoverRatio, Optional[str]]] = None
+    spoken_text: Optional[str] = Field(default=None, description="口播朗读模式的纯文本原稿，保留播音标注和段落。")
+    spoken_voice_text: Optional[str] = Field(default=None, description="编辑配音净稿，服务端将修改合入带标注原稿。与 spoken_text 二选一。")
+    spoken_edit_span: Optional[tuple[int, int]] = Field(default=None, description="配音净稿单处替换的可选原文范围，按 Unicode 码点计数，左闭右开。")
     selected_theme_id: Optional[str] = Field(default=None, max_length=81)
     title_variants: Optional[dict[str, TitleVariantInput]] = None
     selected_title_variant_id: Optional[str] = Field(default=None, max_length=128)
@@ -320,10 +733,20 @@ class ArticleVersionRestoreRequest(BaseModel):
     )
 
 
+class ArticleVersionTextEditRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(ge=1)
+    theme_id: str = Field(min_length=1, max_length=81)
+    expected_html_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    body_html: str = Field(min_length=1)
+    client_operation_id: str = Field(min_length=1, max_length=160)
+
+
 class ArticleGenerationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     slot: Literal["text", "image", "video", "audio", "music", "voice"] = "image"
     purpose: Literal["cover", "illustration", "knowledge"]
+    spoken_cover_ratio: Optional[SpokenCoverRatio] = None
     output_node_id: str = Field(min_length=1, max_length=160)
     client_operation_id: str = Field(min_length=1, max_length=160)
     base_revision: Optional[int] = Field(default=None, ge=1)
@@ -455,6 +878,9 @@ class StudioArticleStore:
                                        if isinstance(item, str)]
                     if isinstance(raw.get("embedded_media_ids"), list) else [],
                 "generated_at": StudioArticleStore._version_created_at(raw.get("generated_at")),
+                "content_revision": max(0, int(raw.get("content_revision") or 0)),
+                "manual_html_edit": copy.deepcopy(raw.get("manual_html_edit"))
+                    if isinstance(raw.get("manual_html_edit"), Mapping) else None,
             })
         return layouts
 
@@ -610,7 +1036,23 @@ class StudioArticleStore:
                 or requested_layout not in body_entries
                 or not self._body_layouts_match_current(body_entries[requested_layout], article)):
             requested_layout = layout_id
-        history["active_body"] = {"source": requested_source, "layout": requested_layout}
+        stable_active_id = self._visible_body_active_id(history, article)
+        stable_active_entry = self._visible_body_entry(history, stable_active_id) if stable_active_id else None
+        selected_theme = str(article.get("selected_theme_id") or "")
+        stable_layout = self._visible_entry_layout(stable_active_entry, selected_theme) if stable_active_entry else {}
+        stable_theme = selected_theme if stable_active_entry and selected_theme else (
+            str(stable_layout.get("theme_id") or "") if isinstance(stable_layout, Mapping) else ""
+        )
+        stable_raw_id = (
+            str(stable_active_entry.get("_raw_id") or stable_active_entry["id"])
+            if stable_active_entry else None
+        )
+        history["active_body"] = {
+            "source": requested_source,
+            "layout": stable_raw_id or requested_layout,
+            "layout_version_id": stable_active_id,
+            "layout_theme_id": stable_theme or None,
+        }
         return history
 
     @staticmethod
@@ -632,8 +1074,52 @@ class StudioArticleStore:
                         # immutable source fingerprint and stable version ID.
                         return entry
         if reuse_matching:
+            pin_state = history.get("body_edit_pins") if kind == "body" else None
+            pinned_raw_layouts: dict[str, dict[str, str]] = {}
+            cutoff = 0
+            if pin_state is not None:
+                if not isinstance(pin_state, Mapping) or not isinstance(pin_state.get("entries"), list):
+                    raise DataFileError("文章正文版本身份绑定损坏，原文件已保留。")
+                try:
+                    cutoff = int(pin_state.get("raw_event_count") or 0)
+                except (TypeError, ValueError):
+                    raise DataFileError("文章正文版本身份截止点损坏，原文件已保留。")
+                for pin in pin_state["entries"]:
+                    if not isinstance(pin, Mapping):
+                        raise DataFileError("文章正文版本身份条目损坏，原文件已保留。")
+                    raw_id = str(pin.get("raw_id") or "")
+                    pinned_layouts = pin.get("layouts")
+                    if isinstance(pinned_layouts, list):
+                        pinned_raw_layouts.setdefault(raw_id, {}).update({
+                            str(layout.get("theme_id") or ""): str(layout.get("html_sha256") or "")
+                            for layout in pinned_layouts if isinstance(layout, Mapping)
+                            and str(layout.get("theme_id") or "")
+                        })
+                    elif pin.get("theme_id"):
+                        pinned_raw_layouts.setdefault(raw_id, {})[str(pin.get("theme_id"))] = ""
             for entry in entries:
                 prior = entry.get("snapshot")
+                if pin_state is not None:
+                    try:
+                        raw_number = int(str(entry.get("id") or "").rsplit("_v", 1)[1])
+                    except (IndexError, TypeError, ValueError):
+                        raw_number = 0
+                    if raw_number <= cutoff:
+                        pinned_layout_by_theme = pinned_raw_layouts.get(str(entry.get("id") or ""), {})
+                        pinned_themes = set(pinned_layout_by_theme)
+                        prior_layouts = prior.get("layouts", []) if isinstance(prior, Mapping) else []
+                        prior_by_theme = {
+                            str(item.get("theme_id") or ""): str(item.get("html_sha256") or "")
+                            for item in prior_layouts if isinstance(item, Mapping)
+                        } if isinstance(prior_layouts, list) else {}
+                        prior_themes = set(prior_by_theme)
+                        # Do not let a pre-pin hidden history event capture a later
+                        # save through hash equality. Reuse only fully visible events
+                        # whose pinned layouts still match their original bytes.
+                        if (not pinned_themes or prior_themes != pinned_themes
+                                or any(pinned_layout_by_theme.get(theme) != digest
+                                       for theme, digest in prior_by_theme.items())):
+                            continue
                 if (prior == frozen
                         or (kind == "body" and isinstance(prior, Mapping)
                             and StudioArticleStore._body_snapshot_identity(prior)
@@ -666,10 +1152,85 @@ class StudioArticleStore:
 
     @classmethod
     def _visible_body_entries(cls, history: Mapping[str, Any]) -> list[dict[str, Any]]:
-        """Project immutable event snapshots into one visible entry per HTML hash."""
+        """Project body events, honoring stable identities pinned by a manual edit."""
         visible: list[dict[str, Any]] = []
         seen_html: set[str] = set()
-        for raw_entry in history["streams"]["body"]:
+        body_events = history["streams"]["body"]
+        pin_state = history.get("body_edit_pins")
+        start_index = 0
+        next_number = 1
+        if pin_state is not None:
+            if (not isinstance(pin_state, Mapping) or pin_state.get("schema_version") != 1
+                    or not isinstance(pin_state.get("entries"), list)):
+                raise DataFileError("文章正文版本身份绑定损坏，原文件已保留。")
+            try:
+                cutoff = int(pin_state.get("raw_event_count"))
+            except (TypeError, ValueError):
+                raise DataFileError("文章正文版本身份截止点损坏，原文件已保留。")
+            if cutoff < 0 or cutoff > len(body_events):
+                raise DataFileError("文章正文版本身份截止点与历史条目不匹配，原文件已保留。")
+            raw_by_id = {str(item.get("id") or ""): item for item in body_events if isinstance(item, Mapping)}
+            ids: set[str] = set()
+            numbers: set[int] = set()
+            for pin in pin_state["entries"]:
+                if not isinstance(pin, Mapping):
+                    raise DataFileError("文章正文版本身份条目损坏，原文件已保留。")
+                version_id = str(pin.get("id") or "")
+                raw_id = str(pin.get("raw_id") or "")
+                theme_id = str(pin.get("theme_id") or "")
+                try:
+                    number = int(pin.get("number"))
+                except (TypeError, ValueError):
+                    number = 0
+                raw_number_match = re.fullmatch(r"body_v([1-9][0-9]*)", raw_id)
+                if (not re.fullmatch(r"body_v[1-9][0-9]*(?:__[a-z0-9][a-z0-9_-]{0,80})?", version_id)
+                        or not TEMPLATE_ID_PATTERN.fullmatch(theme_id)
+                        or number < 1 or version_id in ids or number in numbers
+                        or not raw_number_match or int(raw_number_match.group(1)) > cutoff):
+                    raise DataFileError("文章正文版本身份条目格式不合法，原文件已保留。")
+                raw_entry = raw_by_id.get(raw_id)
+                snapshot = raw_entry.get("snapshot") if isinstance(raw_entry, Mapping) else None
+                raw_layouts = snapshot.get("layouts") if isinstance(snapshot, Mapping) else None
+                layouts = pin.get("layouts")
+                if not isinstance(layouts, list):
+                    # Backward compatibility for pins written before layout
+                    # snapshots were stored alongside their stable identity.
+                    raw_layout = next((item for item in raw_layouts if isinstance(item, Mapping)
+                                       and str(item.get("theme_id") or "") == theme_id), None) \
+                        if isinstance(raw_layouts, list) else None
+                    layouts = [copy.deepcopy(dict(raw_layout))] if raw_layout else []
+                normalized_layouts = [copy.deepcopy(dict(item)) for item in layouts
+                                      if isinstance(item, Mapping)]
+                if not any(str(item.get("theme_id") or "") == theme_id for item in normalized_layouts):
+                    raise DataFileError("文章正文版本身份所指排版不存在，原文件已保留。")
+                digests: set[str] = set()
+                layout_themes: set[str] = set()
+                for layout in normalized_layouts:
+                    layout_theme = str(layout.get("theme_id") or "")
+                    digest = str(layout.get("html_sha256") or "")
+                    if (not TEMPLATE_ID_PATTERN.fullmatch(layout_theme)
+                            or not re.fullmatch(r"[a-f0-9]{64}", digest)
+                            or layout_theme in layout_themes):
+                        raise DataFileError("文章正文版本身份内容哈希或主题无效，原文件已保留。")
+                    layout_themes.add(layout_theme)
+                    digests.add(digest)
+                projected = copy.deepcopy(dict(raw_entry))
+                projected["id"] = version_id
+                projected["number"] = number
+                projected["_raw_id"] = raw_id
+                projected["_layout_digest"] = next(iter(digests)) if len(digests) == 1 else ""
+                projected["_layout_digests"] = sorted(digests)
+                projected["_html_only"] = True
+                projected["snapshot"]["layouts"] = normalized_layouts
+                visible.append(projected)
+                seen_html.update(digests)
+                ids.add(version_id)
+                numbers.add(number)
+            visible.sort(key=lambda item: int(item["number"]))
+            next_number = max(numbers, default=0) + 1
+            start_index = cutoff
+
+        for raw_entry in body_events[start_index:]:
             snapshot = raw_entry.get("snapshot")
             layouts = snapshot.get("layouts") if isinstance(snapshot, Mapping) else None
             if not isinstance(layouts, list):
@@ -696,7 +1257,8 @@ class StudioArticleStore:
                               f"{raw_id}__{raw_layout['theme_id']}")
                 entry = copy.deepcopy(raw_entry)
                 entry["id"] = display_id
-                entry["number"] = len(visible) + 1
+                entry["number"] = next_number
+                next_number += 1
                 entry["_raw_id"] = raw_id
                 entry["_layout_digest"] = str(raw_layout["html_sha256"])
                 entry["_html_only"] = True
@@ -705,21 +1267,216 @@ class StudioArticleStore:
             seen_html.update(event_html)
         return visible
 
+    @staticmethod
+    def _visible_entry_layout(entry: Mapping[str, Any], theme_id: str | None = None) -> dict[str, Any] | None:
+        snapshot = entry.get("snapshot")
+        layouts = snapshot.get("layouts", []) if isinstance(snapshot, Mapping) else []
+        if not isinstance(layouts, list):
+            return None
+        if theme_id:
+            match = next((item for item in layouts if isinstance(item, Mapping)
+                          and str(item.get("theme_id") or "") == theme_id), None)
+            if match is not None:
+                return copy.deepcopy(dict(match))
+        match = next((item for item in layouts if isinstance(item, Mapping)), None)
+        return copy.deepcopy(dict(match)) if match is not None else None
+
     @classmethod
     def _visible_body_entry(cls, history: Mapping[str, Any], version_id: str) -> dict[str, Any] | None:
         return next((entry for entry in cls._visible_body_entries(history)
                      if entry["id"] == version_id), None)
 
     @classmethod
+    def _visible_entry_layout_for_article(
+        cls, history: Mapping[str, Any], article: Mapping[str, Any], entry: Mapping[str, Any],
+        theme_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        selected_theme = str(theme_id or article.get("selected_theme_id") or "")
+        layout = cls._visible_entry_layout(entry, selected_theme)
+        if layout and str(layout.get("theme_id") or "") == selected_theme:
+            return layout
+        active_id = cls._visible_body_active_id(history, article)
+        variants = article.get("variants", {})
+        current = variants.get(selected_theme) if selected_theme and isinstance(variants, Mapping) else None
+        current_digest = str(current.get("html_sha256") or "") if isinstance(current, Mapping) else ""
+        snapshot = entry.get("snapshot")
+        layouts = snapshot.get("layouts", []) if isinstance(snapshot, Mapping) else []
+        if (str(entry.get("id") or "") == str(active_id or "") and isinstance(current, Mapping)
+                and re.fullmatch(r"[a-f0-9]{64}", current_digest)
+                and isinstance(layouts, list)
+                and any(isinstance(item, Mapping)
+                        and str(item.get("html_sha256") or "") == current_digest for item in layouts)):
+            alias = cls._version_layout_snapshot({selected_theme: current})
+            return alias[0] if alias else None
+        return layout
+
+    @classmethod
     def _visible_body_active_id(cls, history: Mapping[str, Any], article: Mapping[str, Any]) -> str | None:
+        active = history.get("active_body")
+        stable_id = active.get("layout_version_id") if isinstance(active, Mapping) else None
+        stable_theme = active.get("layout_theme_id") if isinstance(active, Mapping) else None
+        selected_theme = str(article.get("selected_theme_id") or "")
+        variants = article.get("variants", {})
+        current = variants.get(selected_theme) if selected_theme and isinstance(variants, Mapping) else None
+        current_digest = str(current.get("html_sha256") or "") if isinstance(current, Mapping) else ""
+        if stable_id and stable_theme == selected_theme:
+            pinned = cls._visible_body_entry(history, str(stable_id))
+            layouts = pinned.get("snapshot", {}).get("layouts", []) if pinned else []
+            if (isinstance(layouts, list) and any(
+                    isinstance(item, Mapping)
+                    and str(item.get("theme_id") or "") == selected_theme
+                    and str(item.get("html_sha256") or "") == current_digest
+                    for item in layouts)):
+                return str(stable_id)
+        return cls._derive_visible_body_active_id(history, article)
+
+    @classmethod
+    def _derive_visible_body_active_id(cls, history: Mapping[str, Any], article: Mapping[str, Any]) -> str | None:
         selected_theme = str(article.get("selected_theme_id") or "")
         variants = article.get("variants", {})
         current = variants.get(selected_theme) if selected_theme and isinstance(variants, Mapping) else None
         digest = str(current.get("html_sha256") or "") if isinstance(current, Mapping) else ""
         if not re.fullmatch(r"[a-f0-9]{64}", digest):
             return None
-        return next((entry["id"] for entry in cls._visible_body_entries(history)
-                     if entry.get("_layout_digest") == digest), None)
+        entries = cls._visible_body_entries(history)
+        exact = [entry for entry in entries if any(
+            isinstance(layout, Mapping)
+            and str(layout.get("theme_id") or "") == selected_theme
+            and str(layout.get("html_sha256") or "") == digest
+            for layout in entry.get("snapshot", {}).get("layouts", [])
+            if isinstance(entry.get("snapshot"), Mapping)
+            and isinstance(entry.get("snapshot", {}).get("layouts"), list)
+        )]
+        if len(exact) == 1:
+            return str(exact[0]["id"])
+        # Before identities are pinned, HTML hash de-duplication can hide a
+        # second theme that has byte-identical HTML. The public version remains
+        # unique by HTML; bind the selected theme to that unique visible item.
+        by_hash = [entry for entry in entries if any(
+            isinstance(layout, Mapping) and str(layout.get("html_sha256") or "") == digest
+            for layout in entry.get("snapshot", {}).get("layouts", [])
+            if isinstance(entry.get("snapshot"), Mapping)
+            and isinstance(entry.get("snapshot", {}).get("layouts"), list)
+        )]
+        if len(by_hash) == 1:
+            return str(by_hash[0]["id"])
+        if by_hash and history.get("body_edit_pins") is not None:
+            # Once IDs are pinned, equal HTML can belong to multiple visible
+            # user-edited versions. If the stable adopted pointer is absent or
+            # no longer matches, choose the first visible representative
+            # deterministically instead of making the current layout uneditable.
+            return str(by_hash[0]["id"])
+        return None
+
+    @staticmethod
+    def _pin_visible_body_identities(history: dict[str, Any], article: Mapping[str, Any]) -> None:
+        prior_state = history.get("body_edit_pins")
+        prior_by_id: dict[str, dict[str, Any]] = {}
+        if prior_state is not None:
+            if (not isinstance(prior_state, Mapping) or prior_state.get("schema_version") != 1
+                    or not isinstance(prior_state.get("entries"), list)):
+                raise DataFileError("文章正文版本身份绑定损坏，原文件已保留。")
+            prior_by_id = {
+                str(item.get("id") or ""): copy.deepcopy(dict(item))
+                for item in prior_state["entries"] if isinstance(item, Mapping)
+            }
+        visible = StudioArticleStore._visible_body_entries(history)
+        if not visible:
+            raise HTTPException(status_code=409, detail="没有可编辑的可见正文版本")
+        pins: list[dict[str, Any]] = []
+        for entry in visible:
+            layouts = entry.get("snapshot", {}).get("layouts", [])
+            if not isinstance(layouts, list) or not layouts or not all(isinstance(item, Mapping) for item in layouts):
+                raise DataFileError("正文可见版本无法固定到其主题排版。")
+            version_id = str(entry["id"])
+            existing = prior_by_id.get(version_id)
+            pin = existing or {
+                "id": version_id,
+                "number": int(entry["number"]),
+                "raw_id": str(entry.get("_raw_id") or entry["id"]),
+                "theme_id": str(layouts[0].get("theme_id") or ""),
+                "raw_theme_ids": [],
+                "layouts": copy.deepcopy([dict(item) for item in layouts]),
+            }
+            raw_id = str(pin.get("raw_id") or entry.get("_raw_id") or entry["id"])
+            raw_entry = next((item for item in history["streams"]["body"]
+                              if str(item.get("id") or "") == raw_id), None)
+            raw_snapshot = raw_entry.get("snapshot") if isinstance(raw_entry, Mapping) else None
+            raw_layouts = raw_snapshot.get("layouts", []) if isinstance(raw_snapshot, Mapping) else []
+            raw_theme_ids = sorted({str(item.get("theme_id") or "") for item in raw_layouts
+                                    if isinstance(item, Mapping) and str(item.get("theme_id") or "")}) \
+                if isinstance(raw_layouts, list) else []
+            if not isinstance(pin.get("raw_theme_ids"), list) or not pin.get("raw_theme_ids"):
+                pin["raw_theme_ids"] = raw_theme_ids
+            if not isinstance(pin.get("layouts"), list):
+                pin["layouts"] = copy.deepcopy([dict(item) for item in layouts])
+            pins.append(pin)
+
+        selected_theme = str(article.get("selected_theme_id") or "")
+        variants = article.get("variants", {})
+        current = variants.get(selected_theme) if selected_theme and isinstance(variants, Mapping) else None
+        current_digest = str(current.get("html_sha256") or "") if isinstance(current, Mapping) else ""
+        active_id = StudioArticleStore._visible_body_active_id(history, article)
+        active_pin = next((pin for pin in pins if str(pin.get("id") or "") == str(active_id or "")), None)
+        if active_pin and isinstance(current, Mapping) and re.fullmatch(r"[a-f0-9]{64}", current_digest):
+            layouts = active_pin["layouts"]
+            if not any(isinstance(item, Mapping)
+                       and str(item.get("theme_id") or "") == selected_theme
+                       and str(item.get("html_sha256") or "") == current_digest for item in layouts):
+                alias = StudioArticleStore._version_layout_snapshot({selected_theme: current})
+                if alias:
+                    layouts.append(alias[0])
+        raw_event_count = len(history["streams"]["body"])
+        history["body_edit_pins"] = {
+            "schema_version": 1,
+            "raw_event_count": raw_event_count,
+            "entries": pins,
+        }
+        active = history.setdefault("active_body", {"source": None, "layout": None})
+        active_entry = StudioArticleStore._visible_body_entry(history, active_id) if active_id else None
+        layout = StudioArticleStore._visible_entry_layout(active_entry, selected_theme) if active_entry else {}
+        active["layout_version_id"] = active_id
+        active["layout_theme_id"] = selected_theme if active_entry and selected_theme else (
+            str(layout.get("theme_id") or "") if isinstance(layout, Mapping) else None
+        )
+        if active_entry:
+            active["layout"] = str(active_entry.get("_raw_id") or active_entry["id"])
+
+    @classmethod
+    def _bind_active_body_version(
+        cls, history: dict[str, Any], article: Mapping[str, Any], preferred_id: str | None = None,
+    ) -> str | None:
+        active = history.setdefault("active_body", {"source": None, "layout": None})
+        version_id = preferred_id or cls._visible_body_active_id(history, article)
+        entry = cls._visible_body_entry(history, version_id) if version_id else None
+        layouts = entry.get("snapshot", {}).get("layouts", []) if entry else []
+        selected_theme = str(article.get("selected_theme_id") or "")
+        variants = article.get("variants", {})
+        current = variants.get(selected_theme) if selected_theme and isinstance(variants, Mapping) else None
+        current_digest = str(current.get("html_sha256") or "") if isinstance(current, Mapping) else ""
+        layout = cls._visible_entry_layout(entry, selected_theme) if entry else None
+        if (not entry or not isinstance(layout, Mapping)
+                or str(layout.get("theme_id") or "") != selected_theme
+                or str(layout.get("html_sha256") or "") != current_digest):
+            # A unique HTML-only history item may represent identical bytes
+            # saved under the selected theme. The alias is made durable only
+            # when the next edit pins identities; GET remains read-only.
+            same_hash = (entry is not None and re.fullmatch(r"[a-f0-9]{64}", current_digest)
+                         and any(isinstance(item, Mapping)
+                                 and str(item.get("html_sha256") or "") == current_digest
+                                 for item in layouts if isinstance(layouts, list)))
+            if not same_hash:
+                active["layout_version_id"] = None
+                active["layout_theme_id"] = None
+                return None
+        if not entry:
+            active["layout_version_id"] = None
+            active["layout_theme_id"] = None
+            return None
+        active["layout_version_id"] = str(entry["id"])
+        active["layout_theme_id"] = selected_theme
+        active["layout"] = str(entry.get("_raw_id") or entry["id"])
+        return str(entry["id"])
 
     def _body_raw_entry(self, history: Mapping[str, Any], version_id: str) -> dict[str, Any]:
         # Derived IDs are valid only when they exactly match a visible
@@ -986,10 +1743,17 @@ class StudioArticleStore:
                     "availability": None,
                 }
                 if kind == "body":
+                    layout = self._visible_entry_layout_for_article(history, article, entry)
                     version.update({
                         "layout_active": entry["id"] == active_id,
                         "layout_available": self._body_layouts_available(snapshot),
                     })
+                    if layout:
+                        version.update({
+                            "theme_id": str(layout.get("theme_id") or ""),
+                            "html_sha256": str(layout.get("html_sha256") or ""),
+                            "content_revision": max(0, int(layout.get("content_revision") or 0)),
+                        })
                     version.update(self._body_manifest_preview(snapshot, article.get("selected_theme_id")))
                 elif kind == "cover":
                     try:
@@ -1009,7 +1773,24 @@ class StudioArticleStore:
                 "title": {"title": "标题", "cover": "封面", "body": "正文"}[kind],
                 "versions": versions,
             })
-        return {"project_id": project_id, "revision": revision, "streams": streams}
+        active_body_version = None
+        active_entry = self._visible_body_entry(history, active_id) if active_id else None
+        if active_entry:
+            layout = self._visible_entry_layout_for_article(history, article, active_entry)
+            if layout:
+                active_body_version = {
+                    "id": str(active_entry["id"]),
+                    "number": int(active_entry["number"]),
+                    "theme_id": str(layout.get("theme_id") or ""),
+                    "html_sha256": str(layout.get("html_sha256") or ""),
+                    "content_revision": max(0, int(layout.get("content_revision") or 0)),
+                }
+        return {
+            "project_id": project_id,
+            "revision": revision,
+            "streams": streams,
+            "active_body_version": active_body_version,
+        }
 
     def _version_entry(self, history: Mapping[str, Any], kind: str, version_id: str) -> dict[str, Any]:
         if kind not in ARTICLE_VERSION_KINDS:
@@ -1085,6 +1866,9 @@ class StudioArticleStore:
                     "source_sha256": source_sha,
                     "catalog_fingerprint": catalog_fingerprint,
                     "result_id": str(raw.get("result_id") or "") or None,
+                    "content_revision": max(0, int(raw.get("content_revision") or 0)),
+                    "manual_html_edit": copy.deepcopy(raw.get("manual_html_edit"))
+                        if isinstance(raw.get("manual_html_edit"), Mapping) else None,
                     "available": False,
                     "valid_for_current": False,
                     "source_matches": source_sha == current_hash,
@@ -1105,6 +1889,9 @@ class StudioArticleStore:
                         "valid_for_current": item["source_matches"] and item["catalog_matches"],
                         "body_html": body_html,
                     })
+                    if html_only:
+                        reading = _version_reading(article, str(entry["id"]), body_html)
+                        item.update(spoken_text=reading, spoken_voice_text=spoken_voice_text(reading))
                 except (OSError, UnicodeError, ArticleValidationError, DataFileError) as exc:
                     item["error"] = f"历史排版不可用：{exc}"
                 public_layouts.append(item)
@@ -1188,6 +1975,9 @@ class StudioArticleStore:
                                        if isinstance(item, str)]
                     if isinstance(raw.get("embedded_media_ids"), list) else [],
                 "generated_at": raw.get("generated_at") or 0,
+                "content_revision": max(0, int(raw.get("content_revision") or 0)),
+                "manual_html_edit": copy.deepcopy(raw.get("manual_html_edit"))
+                    if isinstance(raw.get("manual_html_edit"), Mapping) else None,
             }
         return restored
 
@@ -1256,6 +2046,25 @@ class StudioArticleStore:
                 "source_matches": source_hash == article_source_sha256(title, source),
             }
         return projected
+
+    def _add_spoken_cover(self, covers, cover: SpokenCoverInput, source_hash: str):
+        asset_id, result_id = cover.asset_id or "", cover.result_id or ""
+        self._resolve_cover(asset_id, result_id)
+        digest = cover.source_sha256 or source_hash
+        if not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise HTTPException(status_code=400, detail="口播封面来源指纹无效")
+        cover_id = cover.id or (self._cover_variant_id(digest, "asset" if asset_id else "result", asset_id or result_id)
+                                + "-" + cover.ratio.replace(":", "x"))
+        if not TEMPLATE_ID_PATTERN.fullmatch(cover_id):
+            raise HTTPException(status_code=400, detail="口播封面 ID 不合法")
+        item = {"id": cover_id, "asset_id": cover.asset_id, "result_id": cover.result_id,
+                "ratio": cover.ratio, "source_sha256": digest}
+        existing = next((entry for entry in covers if entry["id"] == cover_id), None)
+        if existing and any(existing.get(key) != value for key, value in item.items()):
+            raise HTTPException(status_code=409, detail="口播封面 ID 已指向其他素材或尺寸。")
+        if not existing:
+            covers.append({**item, "created_at": int(time.time()*1000)})
+        return cover_id
 
     def _project_cover_variants(self, raw: Any, source_hash: str) -> list[dict[str, Any]]:
         if not isinstance(raw, list):
@@ -1629,6 +2438,9 @@ class StudioArticleStore:
             "source_matches": source_matches,
             "catalog_matches": catalog_matches,
             "generated_at": int(raw.get("generated_at") or 0),
+            "content_revision": max(0, int(raw.get("content_revision") or 0)),
+            "manual_html_edit": copy.deepcopy(raw.get("manual_html_edit"))
+                if isinstance(raw.get("manual_html_edit"), Mapping) else None,
             "error": error,
         }
 
@@ -1659,9 +2471,30 @@ class StudioArticleStore:
         }:
             raise DataFileError("当前封面选择引用了不存在的历史版本，原文件已保留。")
         media_refs = self._project_media_refs(article.get("media_refs", []), current_hash)
+        active_layout = variants.get(article.get("selected_theme_id"), {})
+        version_id = None
+        reading = article.get("spoken_text", "")
+        if active_layout:
+            version_id = self._visible_body_active_id(self._version_history(article, record), article)
+            reading = _version_reading(article, version_id, active_layout["body_html"]) if active_layout.get("valid") else ""
+        elif variants:
+            reading = ""
+        spoken_covers = article.get("spoken_cover_variants", [])
+        public_spoken_covers = self._project_cover_variants(spoken_covers, current_hash)
+        for projected, stored in zip(public_spoken_covers, spoken_covers):
+            projected["ratio"] = stored["ratio"]
         return {
             "project_id": str(record.get("id") or ""),
             "title": article["title"],
+            "spoken_title": article.get("spoken_title", ""),
+            "body_version_id": version_id,
+            "spoken_text": reading,
+            "spoken_voice_text": spoken_voice_text(reading),
+            "spoken_title_history": article.get("spoken_title_history") or ([article["spoken_title"]] if article.get("spoken_title") else []),
+            "spoken_cover_variants": public_spoken_covers,
+            "selected_spoken_covers": article.get("selected_spoken_covers", {}),
+            "cover_default_ratios": {"wechat": ["21:9"], "spoken": ["3:4", "4:3", "16:9"]},
+            "legacy_spoken_text": article.get("spoken_text", "") if variants and article.get("spoken_text") != reading else "",
             "source_markdown": article["source_markdown"],
             "source_sha256": current_hash,
             "revision": max(1, int(record.get("revision") or 1)),
@@ -1684,6 +2517,20 @@ class StudioArticleStore:
             catalog = self._load_catalog()
             return self._public_article(record, catalog)
 
+    def migrate_standalone_spoken_projects(self):
+        """Give saved narration-only projects their first shared layout during upgrade."""
+        for project in self.project_store.list(module="article"):
+            with self.project_store.lock:
+                record = self.project_store.read_article_record(project["id"])
+                article = self._article_payload(record)
+                reading = article.get("spoken_text")
+                if not reading or article.get("variants") or article.get("spoken_versions"):
+                    continue
+                # Existing HTML history may mean a layout was deliberately removed.
+                if self._visible_body_entries(self._version_history(article, record)):
+                    continue
+                self.put(project["id"], ArticlePutRequest(expected_revision=record["revision"], spoken_text=reading))
+
     def get_versions(self, project_id: str) -> dict[str, Any]:
         project_id = _clean_project_id(project_id)
         with self.project_store.lock:
@@ -1702,6 +2549,303 @@ class StudioArticleStore:
             else:
                 entry = self._version_entry(history, kind, version_id)
             return self._version_detail(project_id, record, article, kind, entry, self._load_catalog())
+
+    def _body_edit_version_payload(
+        self, project_id: str, record: Mapping[str, Any], article: dict[str, Any],
+        history: Mapping[str, Any], version_id: str, catalog: Mapping[str, Any],
+        theme_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        entry = self._visible_body_entry(history, version_id)
+        if entry is None:
+            return None
+        layout = self._visible_entry_layout_for_article(history, article, entry, theme_id)
+        if not isinstance(layout, Mapping):
+            return None
+        digest = str(layout.get("html_sha256") or "")
+        if not re.fullmatch(r"[a-f0-9]{64}", digest):
+            return None
+        try:
+            stored_path = str(layout.get("path") or (ARTICLE_VARIANT_DIR / f"{digest}.html"))
+            html_path = self._article_html_path(stored_path, digest)
+            body_html = html_path.read_text(encoding="utf-8")
+            validate_article_html(body_html)
+        except (OSError, UnicodeError, ArticleValidationError, DataFileError):
+            return None
+        chosen_theme = str(layout.get("theme_id") or "")
+        return {
+            "id": str(entry["id"]),
+            "number": int(entry["number"]),
+            "theme_id": chosen_theme,
+            "html_sha256": digest,
+            "body_html": body_html,
+            "result_id": str(layout.get("result_id") or "") or None,
+            "result_url": str(layout.get("result_url") or "") or None,
+            "result_kind": str(layout.get("result_kind") or "") or None,
+            "result_mime": str(layout.get("result_mime") or "") or None,
+            "content_revision": max(0, int(layout.get("content_revision") or 0)),
+            "manual_html_edit": copy.deepcopy(layout.get("manual_html_edit")),
+            "source_sha256": str(layout.get("source_sha256") or ""),
+            "adopted": (
+                self._visible_body_active_id(history, article) == str(entry["id"])
+                and str(article.get("selected_theme_id") or "") == chosen_theme
+            ),
+        }
+
+    @staticmethod
+    def _body_edit_request_sha256(
+        project_id: str, version_id: str, payload: ArticleVersionTextEditRequest,
+    ) -> str:
+        body_sha = hashlib.sha256(payload.body_html.encode("utf-8")).hexdigest()
+        normalized = json.dumps({
+            "project_id": project_id,
+            "version_id": version_id,
+            "expected_revision": payload.expected_revision,
+            "theme_id": payload.theme_id,
+            "expected_html_sha256": payload.expected_html_sha256,
+            "body_html_sha256": body_sha,
+        }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(normalized).hexdigest()
+
+    def edit_body_version(
+        self, project_id: str, version_id: str, payload: ArticleVersionTextEditRequest,
+    ) -> dict[str, Any]:
+        project_id = _clean_project_id(project_id)
+        if not payload.client_operation_id.strip():
+            raise HTTPException(status_code=400, detail="client_operation_id 不能为空")
+        with self.project_store.lock:
+            record = self.project_store.read_article_record(project_id)
+            current_revision = max(1, int(record.get("revision") or 1))
+            catalog = self._load_catalog()
+            article = copy.deepcopy(self._article_payload(record))
+            history = self._version_history(article, record)
+            article["version_history"] = history
+            request_sha = self._body_edit_request_sha256(project_id, version_id, payload)
+            operations = article.get("body_edit_operations", {})
+            if not isinstance(operations, dict):
+                raise DataFileError("正文编辑回执记录损坏，原文件已保留。")
+
+            def current_version() -> dict[str, Any] | None:
+                return self._body_edit_version_payload(
+                    project_id, record, article, history, version_id, catalog, payload.theme_id,
+                )
+
+            def conflict(message: str, *, operation_conflict: bool = False) -> None:
+                raise HTTPException(status_code=409, detail={
+                    "message": message,
+                    "article": self._public_article(record, catalog),
+                    "revision": current_revision,
+                    "version": current_version(),
+                    "operation_id_conflict": operation_conflict,
+                })
+
+            prior_operation = operations.get(payload.client_operation_id)
+            if prior_operation is not None:
+                if (not isinstance(prior_operation, Mapping)
+                        or prior_operation.get("request_sha256") != request_sha):
+                    conflict("client_operation_id 已用于不同的正文编辑请求。", operation_conflict=True)
+                return {
+                    "article": self._public_article(record, catalog),
+                    "revision": current_revision,
+                    "adopted": bool(current_version() and current_version().get("adopted")),
+                    "version": current_version(),
+                    "operation": {
+                        "client_operation_id": payload.client_operation_id,
+                        "replayed": True,
+                        "committed_html_sha256": str(prior_operation.get("committed_html_sha256") or ""),
+                        "committed_revision": int(prior_operation.get("committed_revision") or current_revision),
+                        "committed_content_revision": int(prior_operation.get("committed_content_revision") or 0),
+                    },
+                }
+
+            if current_revision != payload.expected_revision:
+                conflict("文章已在其他页面更新；当前编辑草稿保留，请重新读取后确认。")
+            if payload.theme_id not in {str(item.get("id") or "") for item in catalog["templates"]}:
+                raise HTTPException(status_code=404, detail="正文版本主题不存在")
+            entry = self._visible_body_entry(history, version_id)
+            if entry is None:
+                raise HTTPException(status_code=404, detail="正文可见版本不存在")
+            target_layout = self._visible_entry_layout_for_article(history, article, entry, payload.theme_id)
+            if not isinstance(target_layout, Mapping):
+                raise HTTPException(status_code=404, detail="正文版本与主题不匹配")
+            if str(target_layout.get("theme_id") or "") != payload.theme_id:
+                raise HTTPException(status_code=404, detail="正文版本与主题不匹配")
+            old_digest = str(target_layout.get("html_sha256") or "")
+            if old_digest != payload.expected_html_sha256:
+                conflict("正文版本内容已变化；当前编辑草稿保留，请重新读取后确认。")
+
+            try:
+                stored_path = str(target_layout.get("path") or (ARTICLE_VARIANT_DIR / f"{old_digest}.html"))
+                old_path = self._article_html_path(stored_path, old_digest)
+                old_html = old_path.read_text(encoding="utf-8")
+                validate_article_html(old_html)
+                validate_article_html(payload.body_html)
+            except (OSError, UnicodeError, ArticleValidationError, DataFileError) as exc:
+                raise HTTPException(status_code=400, detail=f"正文版本或编辑内容未通过安全验证：{exc}") from exc
+
+            if article_html_text_edit_shape(old_html) != article_html_text_edit_shape(payload.body_html):
+                raise HTTPException(
+                    status_code=400,
+                    detail="正文文字编辑不能更改 HTML 结构、样式、链接或素材；只能编辑 leaf 文字并在其中换行。",
+                )
+            new_digest = hashlib.sha256(payload.body_html.encode("utf-8")).hexdigest()
+            if new_digest == old_digest:
+                content_revision = max(0, int(target_layout.get("content_revision") or 0))
+                receipt = {
+                    "request_sha256": request_sha,
+                    "version_id": version_id,
+                    "theme_id": payload.theme_id,
+                    "committed_html_sha256": old_digest,
+                    "committed_revision": current_revision,
+                    "committed_content_revision": content_revision,
+                }
+                operations[payload.client_operation_id] = receipt
+                article["body_edit_operations"] = operations
+                record["article"] = article
+                self.project_store.write_article_record(record)
+                latest_article = self._article_payload(record)
+                latest_history = self._version_history(latest_article, record)
+                version = self._body_edit_version_payload(
+                    project_id, record, latest_article, latest_history, version_id, catalog, payload.theme_id,
+                )
+                return {
+                    "article": self._public_article(record, catalog),
+                    "revision": current_revision,
+                    "adopted": bool(version and version.get("adopted")),
+                    "version": version,
+                    "operation": {
+                        "client_operation_id": payload.client_operation_id,
+                        "replayed": False,
+                        "committed_html_sha256": old_digest,
+                        "committed_revision": current_revision,
+                        "committed_content_revision": content_revision,
+                    },
+                }
+
+            self._pin_visible_body_identities(history, article)
+            pinned_target = next((item for item in history["body_edit_pins"]["entries"]
+                                  if item.get("id") == version_id), None)
+            if pinned_target is None:
+                raise HTTPException(status_code=404, detail="正文可见版本身份未能固定")
+            pinned_layouts = pinned_target.get("layouts", [])
+            if not isinstance(pinned_layouts, list):
+                raise DataFileError("正文版本排版身份索引损坏，原文件已保留。")
+            pinned_layout = next((item for item in pinned_layouts if isinstance(item, dict)
+                                  and str(item.get("theme_id") or "") == payload.theme_id), None)
+            if pinned_layout is None or str(pinned_layout.get("html_sha256") or "") != old_digest:
+                conflict("正文版本内容已被并发修改；当前编辑草稿保留，请重新读取后确认。")
+
+            selected_theme = str(article.get("selected_theme_id") or "")
+            variants = article.get("variants", {})
+            current_variant = variants.get(payload.theme_id) if isinstance(variants, Mapping) else None
+            adopted = (
+                self._visible_body_active_id(history, article) == version_id
+                and selected_theme == payload.theme_id
+                and isinstance(current_variant, Mapping)
+                and str(current_variant.get("html_sha256") or "") == old_digest
+            )
+            update_theme_reference = adopted
+            if (not adopted and payload.theme_id != selected_theme
+                    and isinstance(current_variant, Mapping)
+                    and str(current_variant.get("html_sha256") or "") == old_digest):
+                same_theme_matches = []
+                for visible_entry in self._visible_body_entries(history):
+                    visible_layout = self._visible_entry_layout(visible_entry, payload.theme_id)
+                    if (isinstance(visible_layout, Mapping)
+                            and str(visible_layout.get("theme_id") or "") == payload.theme_id
+                            and str(visible_layout.get("html_sha256") or "") == old_digest):
+                        same_theme_matches.append(str(visible_entry.get("id") or ""))
+                update_theme_reference = same_theme_matches == [version_id]
+            if update_theme_reference and not isinstance(current_variant, dict):
+                raise DataFileError("当前主题正文索引损坏，原文件已保留。")
+
+            try:
+                new_path = self._write_html(payload.body_html, new_digest)
+                shared = self._shared_html_variant(new_digest)
+                if shared:
+                    new_path, result_reference = shared
+                else:
+                    result_reference = self._register_html_result(new_digest, self._html_path(new_digest))
+                source_hash = str(target_layout.get("source_sha256") or article.get("source_sha256") or "")
+                embedded_ids, embedded_refs = self._register_embedded_images(payload.body_html, source_hash)
+            except (OSError, UnicodeError, ArticleValidationError, DataFileError, HTTPException) as exc:
+                raise HTTPException(status_code=503, detail=f"正文编辑内容暂不能登记到共享素材库：{exc}") from exc
+
+            now = int(time.time() * 1000)
+            prior_manual = pinned_layout.get("manual_html_edit")
+            original_digest = (
+                str(prior_manual.get("original_html_sha256") or old_digest)
+                if isinstance(prior_manual, Mapping) else old_digest
+            )
+            content_revision = max(0, int(pinned_layout.get("content_revision") or 0)) + 1
+            manual_edit = {
+                "kind": "manual_html_edit",
+                "original_html_sha256": original_digest,
+                "previous_html_sha256": old_digest,
+                "edited_at": now,
+            }
+            pinned_layout.update({
+                "path": new_path,
+                "html_sha256": new_digest,
+                **result_reference,
+                "embedded_media_ids": embedded_ids,
+                "content_revision": content_revision,
+                "manual_html_edit": manual_edit,
+            })
+            media_refs = article.get("media_refs") if isinstance(article.get("media_refs"), list) else []
+            self._merge_internal_media_refs(media_refs, embedded_refs)
+            article["media_refs"] = media_refs
+
+            if update_theme_reference:
+                if not isinstance(current_variant, dict):
+                    raise DataFileError("当前主题正文索引损坏，原文件已保留。")
+                for key in (
+                    "path", "html_sha256", "result_id", "result_url", "result_kind", "result_mime",
+                    "embedded_media_ids", "content_revision", "manual_html_edit",
+                ):
+                    if key in pinned_layout:
+                        current_variant[key] = copy.deepcopy(pinned_layout[key])
+            if adopted:
+                active = history.setdefault("active_body", {"source": None, "layout": None})
+                active["layout"] = str(pinned_target["raw_id"])
+                active["layout_version_id"] = version_id
+                active["layout_theme_id"] = payload.theme_id
+
+            article["version_history"] = history
+            if version_id in article.get("spoken_versions", {}):
+                article["spoken_versions"][version_id] = _version_reading(article, version_id, payload.body_html)
+            operations[payload.client_operation_id] = {
+                "request_sha256": request_sha,
+                "version_id": version_id,
+                "theme_id": payload.theme_id,
+                "committed_html_sha256": new_digest,
+                "committed_revision": current_revision + 1,
+                "committed_content_revision": content_revision,
+            }
+            article["body_edit_operations"] = operations
+            next_revision = current_revision + 1
+            record["article"] = article
+            record["updated_at"] = now
+            record["revision"] = next_revision
+            self.project_store.write_article_record(record)
+
+            latest_article = self._article_payload(record)
+            latest_history = self._version_history(latest_article, record)
+            version = self._body_edit_version_payload(
+                project_id, record, latest_article, latest_history, version_id, catalog, payload.theme_id,
+            )
+            return {
+                "article": self._public_article(record, catalog),
+                "revision": next_revision,
+                "adopted": bool(version and version.get("adopted")),
+                "version": version,
+                "operation": {
+                    "client_operation_id": payload.client_operation_id,
+                    "replayed": False,
+                    "committed_html_sha256": new_digest,
+                    "committed_revision": next_revision,
+                    "committed_content_revision": content_revision,
+                },
+            }
 
     def restore_version(
         self, project_id: str, kind: str, version_id: str, *, expected_revision: int,
@@ -1733,6 +2877,16 @@ class StudioArticleStore:
             snapshot = copy.deepcopy(entry["snapshot"])
             if kind != "body" and body_view is not None:
                 raise HTTPException(status_code=400, detail="body_view 只适用于正文历史")
+            if kind == "body" and body_view == "preview":
+                selected_theme = str(article.get("selected_theme_id") or "")
+                # A single public version may contain multiple pinned theme
+                # layouts after hash de-duplication. Choose the selected theme
+                # when present; otherwise keep the first real snapshot layout
+                # as the compatibility choice for a cross-theme history switch.
+                selected_layout = self._visible_entry_layout(entry, selected_theme)
+                if not isinstance(selected_layout, Mapping):
+                    raise HTTPException(status_code=404, detail="正文版本没有可恢复排版")
+                snapshot["layouts"] = [copy.deepcopy(dict(selected_layout))]
             if kind == "body" and body_view == "source":
                 active_source_id, _active_layout_id = self._active_body_channel_ids(history, article)
                 already_current = (
@@ -1873,10 +3027,15 @@ class StudioArticleStore:
                             validate_article_html(body_html)
                         except (OSError, UnicodeError, ArticleValidationError, DataFileError, KeyError, TypeError) as exc:
                             raise HTTPException(status_code=409, detail="历史主题排版缺失或损坏，无法恢复") from exc
-                self._append_version(
-                    history, "body", self._body_snapshot(article),
-                    source_revision=current_revision, origin="restore", created_at=now, reuse_matching=True,
-                )
+                # Manual edits replace the public version's content while
+                # keeping its identity. Do not create an extra visible version
+                # for the transient pre-restore current selection; the stable
+                # pinned identities already preserve the versions the user sees.
+                if history.get("body_edit_pins") is None:
+                    self._append_version(
+                        history, "body", self._body_snapshot(article),
+                        source_revision=current_revision, origin="restore", created_at=now, reuse_matching=True,
+                    )
                 if restore_source:
                     article["source_markdown"] = restored_source
                     source_hash = article_source_sha256(str(article.get("title") or ""), restored_source)
@@ -1914,6 +3073,9 @@ class StudioArticleStore:
                 else:
                     active_body["source"] = str(entry.get("_raw_id") or entry["id"])
                     active_body["layout"] = str(entry.get("_raw_id") or entry["id"])
+                self._bind_active_body_version(
+                    history, article, version_id if body_view == "preview" else None,
+                )
 
             article["version_history"] = history
             record["article"] = article
@@ -1952,12 +3114,48 @@ class StudioArticleStore:
                     "message": "公众号主题目录已更新，请重新读取模板后再保存。",
                     "catalog_fingerprint": catalog["catalog_fingerprint"],
                 })
+            fields_set = payload.model_fields_set
+            if {"spoken_voice_text", "spoken_text"} <= fields_set:
+                raise HTTPException(status_code=400, detail="一次保存只能指定一种口播正文。")
+            if payload.spoken_edit_span is not None and "spoken_voice_text" not in fields_set:
+                raise HTTPException(status_code=400, detail="编辑范围需要配音正文。")
             self._backfill_html_result_refs(record)
             article = copy.deepcopy(self._article_payload(record))
             history = self._version_history(article, record)
             article["version_history"] = history
             before = copy.deepcopy(article)
-            fields_set = payload.model_fields_set
+            if "spoken_title" in fields_set:
+                if payload.spoken_title is None or "\x00" in payload.spoken_title:
+                    raise HTTPException(status_code=400, detail="口播标题须为有效文本")
+                titles = article.setdefault("spoken_title_history", [])
+                known = {(entry["title"] if isinstance(entry, dict) else entry).strip() for entry in titles}
+                for title_value, created_at in ((article.get("spoken_title", ""), None),
+                                                (payload.spoken_title, int(time.time()*1000))):
+                    key = title_value.strip()
+                    if key and key not in known:
+                        titles.append({"title": title_value, "created_at": created_at})
+                        known.add(key)
+                article["spoken_title"] = payload.spoken_title
+
+            reading = None
+            current_body = None
+            if {"spoken_text", "spoken_voice_text"} & fields_set:
+                current_body = self._public_article(record, catalog)
+                reading = payload.spoken_voice_text if "spoken_voice_text" in fields_set else payload.spoken_text
+                if reading is None or "\x00" in reading:
+                    raise HTTPException(status_code=400, detail="口播稿字段须为有效文本")
+                if len(reading.encode("utf-8")) > MAX_SOURCE_BYTES:
+                    raise HTTPException(status_code=413, detail="口播稿超过大小限制")
+                if "spoken_voice_text" in fields_set:
+                    try:
+                        reading = edit_spoken_voice_text(current_body["spoken_text"], reading, payload.spoken_edit_span)
+                    except ArticleValidationError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+                if len(reading.encode("utf-8")) > MAX_SOURCE_BYTES:
+                    raise HTTPException(status_code=413, detail="带标注的口播稿超过大小限制")
+                if (reading == current_body["spoken_text"] and current_body["body_version_id"]
+                        and fields_set <= {"expected_revision", "spoken_text", "spoken_voice_text", "spoken_edit_span"}):
+                    return current_body
             title = payload.title if "title" in fields_set else article.get("title", "")
             source = payload.source_markdown if "source_markdown" in fields_set else article.get("source_markdown", "")
             previous_title = str(article.get("title") or "")
@@ -2003,7 +3201,9 @@ class StudioArticleStore:
 
             # 每次当前标题或正文进入新配方时都保留一个可追溯标题版本；不覆盖已有版本。
             current_title_id = self._title_variant_id(title, source_hash) if title else None
-            if current_title_id:
+            if current_title_id and ({"title", "source_markdown", "title_variants", "selected_title_variant_id"} & fields_set
+                                     or not fields_set.intersection({"spoken_text", "spoken_voice_text", "spoken_title",
+                                                                     "spoken_cover_variants", "selected_spoken_covers"})):
                 title_variants.setdefault(current_title_id, {
                     "title": title,
                     "source_sha256": source_hash,
@@ -2058,6 +3258,16 @@ class StudioArticleStore:
                 }:
                     raise HTTPException(status_code=400, detail="所选封面版本不存在")
 
+            if {"spoken_cover_variants", "selected_spoken_covers"} & fields_set:
+                covers = article.setdefault("spoken_cover_variants", [])
+                for cover in payload.spoken_cover_variants or []:
+                    self._add_spoken_cover(covers, cover, source_hash)
+                choices = article.setdefault("selected_spoken_covers", {})
+                for ratio, cover_id in (payload.selected_spoken_covers or {}).items():
+                    if cover_id is not None and not any(item["id"] == cover_id and item["ratio"] == ratio for item in covers):
+                        raise HTTPException(status_code=400, detail="所选口播封面不存在或尺寸不匹配")
+                    choices[ratio] = cover_id
+
             media_refs = article.get("media_refs") if isinstance(article.get("media_refs"), list) else []
             media_refs = copy.deepcopy(media_refs)
             if "media_refs" in fields_set and payload.media_refs is not None:
@@ -2092,9 +3302,35 @@ class StudioArticleStore:
 
             variants = article.get("variants") if isinstance(article.get("variants"), dict) else {}
             staged: dict[str, dict[str, Any]] = {}
-            if "variants" in fields_set and payload.variants is not None:
+            requested_layouts = dict(payload.variants or {})
+            if reading is not None:
+                theme = article.get("selected_theme_id") or "moyu-green"
+                clean = spoken_voice_text(reading)
+                if theme in requested_layouts:
+                    incoming = requested_layouts[theme].body_html
+                    if not _same_words(spoken_voice_text(_NarrationLayout(incoming).text), clean):
+                        raise HTTPException(status_code=400, detail="口播念词与同时提交的公众号 HTML 文字不同，请统一正文后保存。")
+                else:
+                    existing = current_body["variants"].get(theme)
+                    if existing and not existing.get("valid"):
+                        raise HTTPException(status_code=409, detail="当前公众号排版无法读取，口播稿未覆盖该版本。")
+                    if existing:
+                        layout = _NarrationLayout(existing["body_html"])
+                        if not _same_words(spoken_voice_text(layout.text), clean):
+                            try:
+                                updated_html = layout.with_words(clean)
+                            except ArticleValidationError as exc:
+                                raise HTTPException(status_code=400, detail=str(exc)) from exc
+                            if not _same_words(spoken_voice_text(_NarrationLayout(updated_html).text), clean):
+                                raise HTTPException(status_code=400, detail="无法保留当前排版并同步这些文字，请同时提交对应 HTML 和口播稿。")
+                            requested_layouts[theme] = VariantInput(body_html=updated_html)
+                    elif reading:
+                        requested_layouts[theme] = VariantInput(body_html=_initial_narration_layout(reading))
+                if requested_layouts or theme in variants:
+                    article["selected_theme_id"] = theme
+            if requested_layouts:
                 known_ids = {item["id"] for item in catalog["templates"]}
-                for theme_id, variant in payload.variants.items():
+                for theme_id, variant in requested_layouts.items():
                     if theme_id not in known_ids:
                         raise HTTPException(status_code=400, detail=f"排版主题不存在：{theme_id}")
                     if variant.source_sha256 and variant.source_sha256 != source_hash:
@@ -2199,6 +3435,18 @@ class StudioArticleStore:
                 )
                 active_body = history.setdefault("active_body", {"source": None, "layout": None})
                 active_body["layout"] = body_entry["id"]
+            body_id = self._bind_active_body_version(history, article)
+            if reading is not None and body_id:
+                article.setdefault("spoken_versions", {})[body_id] = reading
+            elif reading is not None and not variants:
+                article["spoken_text"] = reading
+            elif body_id and body_id not in article.get("spoken_versions", {}) and article.get("selected_theme_id") in requested_layouts:
+                previous_id = self._visible_body_active_id(before["version_history"], before)
+                if previous_id in before.get("spoken_versions", {}):
+                    new_html = requested_layouts[article["selected_theme_id"]].body_html
+                    visible = _NarrationLayout(new_html).text
+                    if spoken_voice_text(visible) == visible:
+                        article.setdefault("spoken_versions", {})[body_id] = _version_reading(before, previous_id, new_html)
             article["version_history"] = history
             record["article"] = article
             record["updated_at"] = now
@@ -2215,6 +3463,7 @@ class StudioArticleStore:
         slot: str,
         accepted_revision: int,
         source_hash: str,
+        spoken_cover_ratio: SpokenCoverRatio | None = None,
     ) -> dict[str, Any]:
         """把已完成任务引用追加到文章历史，不复制媒体也不覆盖较新的正文或选择。"""
         project_id = _clean_project_id(project_id)
@@ -2270,6 +3519,8 @@ class StudioArticleStore:
                 and current_hash == source_hash
             )
             selected_cover = article.get("selected_cover_variant_id")
+            spoken_covers = article.get("spoken_cover_variants", [])
+            spoken_choices = article.get("selected_spoken_covers", {})
             now = int(time.time() * 1000)
             for candidate in candidates:
                 asset_id = candidate["asset_id"]
@@ -2288,6 +3539,15 @@ class StudioArticleStore:
                 if purpose == "cover":
                     if slot != "image" or candidate["resolved"]["kind"] != "image":
                         raise HTTPException(status_code=409, detail="封面生成只能关联图片结果")
+                    if spoken_cover_ratio:
+                        count = len(spoken_covers)
+                        cover_id = self._add_spoken_cover(spoken_covers, SpokenCoverInput(
+                            asset_id=asset_id or None, result_id=result_id or None, ratio=spoken_cover_ratio), source_hash)
+                        changed = changed or count != len(spoken_covers)
+                        if accepted_current and spoken_choices.get(spoken_cover_ratio) != cover_id:
+                            spoken_choices[spoken_cover_ratio] = cover_id
+                            changed = True
+                        continue
                     cover_id = self._cover_variant_id(source_hash, ref_kind, ref_id)
                     cover = {
                         "id": cover_id, "asset_id": asset_id or None, "result_id": result_id or None,
@@ -2313,7 +3573,10 @@ class StudioArticleStore:
             article["media_refs"] = refs
             article["cover_variants"] = covers
             article["version_history"] = history
-            if accepted_current and purpose == "cover":
+            if spoken_cover_ratio:
+                article["spoken_cover_variants"] = spoken_covers
+                article["selected_spoken_covers"] = spoken_choices
+            elif accepted_current and purpose == "cover":
                 article["selected_cover_variant_id"] = selected_cover
             record["article"] = article
             record["updated_at"] = now
@@ -2424,6 +3687,22 @@ def create_studio_articles_router(
         except (DataFileError, ValueError) as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
+    @router.put(
+        "/{project_id}/versions/body/{version_id}",
+        dependencies=[Depends(_guard_local_write)],
+    )
+    async def edit_article_body_version(
+        project_id: str, version_id: str, payload: ArticleVersionTextEditRequest,
+    ):
+        try:
+            return store.edit_body_version(project_id, version_id, payload)
+        except StudioProjectNotFound as exc:
+            raise HTTPException(status_code=404, detail=exc.detail) from exc
+        except HTTPException:
+            raise
+        except (DataFileError, ValueError) as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
     @router.post(
         "/{project_id}/versions/{kind}/{version_id}/restore",
         dependencies=[Depends(_guard_local_write)],
@@ -2469,6 +3748,7 @@ def create_studio_articles_router(
 
 __all__ = [
     "ArticlePutRequest",
+    "ArticleVersionTextEditRequest",
     "StudioArticleStore",
     "article_source_sha256",
     "create_studio_articles_router",

@@ -1489,48 +1489,11 @@ class BrowserBehaviourTests(unittest.TestCase):
                 self.assertEqual(self._evaluate_at_viewport(width, height, "window.__demo.commits.length"), 0,
                                  "打开默认值选择器不得保存选择")
 
-    def test_node_defaults_fixture_tracks_production_seven_tabs(self):
-        """浏览器夹具的七个默认槽位必须与生产 canvas-agent.js 保持一致。"""
-        import re
-
-        source = (ROOT / "static" / "js" / "canvas-agent.js").read_text(encoding="utf-8")
-        match = re.search(r"const kindLabels = \(\) => \(\{(.*?)\}\);", source, flags=re.S)
-        self.assertIsNotNone(match, "生产默认槽位清单必须仍由 kindLabels 明确声明")
-        production_kinds = re.findall(r"\b(text|image|video|audio|music|app|comfy)\s*:", match.group(1))
-        expected_kinds = ["text", "image", "video", "audio", "music", "app", "comfy"]
-        self.assertEqual(production_kinds, expected_kinds)
-
-        self._prepare_node_defaults_dialog(390, 844)
-        self._open_node_defaults_picker()
-        result = self._run_viewport_scenario(390, 844, """
-          const before=await evaluate(`(()=>{
-            const tabs=document.querySelector('.agent-default-tabs');
-            return {width:innerWidth,kinds:[...tabs.querySelectorAll('[data-agent-kind]')].map(tab=>tab.dataset.agentKind),
-              scrollWidth:tabs.scrollWidth,clientWidth:tabs.clientWidth,scrollLeft:tabs.scrollLeft};
-          })()`);
-          const wheelResult=await wheel('.agent-default-tabs',{deltaX:700});
-          // CDP acknowledges dispatch before every platform has applied the
-          // renderer's wheel default action. Poll the actual scroller instead
-          // of treating the helper's short settling delay as completion.
-          for(let attempt=0;attempt<30&&wheelResult.after.left<=wheelResult.before.left;attempt+=1){
-            await delay(50);
-            wheelResult.after=await evaluate(`(()=>{const tabs=document.querySelector('.agent-default-tabs');return {top:tabs.scrollTop,left:tabs.scrollLeft};})()`);
-          }
-          const after=await evaluate(`(()=>{
-            const tabs=document.querySelector('.agent-default-tabs'),last=tabs.querySelector('[data-agent-kind="comfy"]');
-            const a=tabs.getBoundingClientRect(),b=last.getBoundingClientRect();
-            return {width:innerWidth,left:b.left,right:b.right,boxLeft:a.left,boxRight:a.right,scrollLeft:tabs.scrollLeft,
-              scrollWidth:tabs.scrollWidth,clientWidth:tabs.clientWidth};
-          })()`);
-          return {before,wheel:wheelResult,after};
-        """)
-        self.assertEqual(result["before"]["width"], 390, result)
-        self.assertEqual(result["before"]["kinds"], expected_kinds, "夹具必须实际呈现生产七个默认槽位")
-        self.assertGreater(result["before"]["scrollWidth"], result["before"]["clientWidth"], result)
-        self.assertGreater(result["wheel"]["after"]["left"], 0, f"真实横向滚轮应能浏览七槽末项: {result}")
-        self.assertGreater(result["after"]["scrollLeft"], 0, result)
-        self.assertGreaterEqual(result["after"]["left"], result["after"]["boxLeft"] - 1, result)
-        self.assertLessEqual(result["after"]["right"], result["after"]["boxRight"] + 1, result)
+    def test_canvas_uses_module_output_ports_instead_of_a_defaults_dialog(self):
+        shell = (ROOT / "static/smart-canvas.html").read_text(encoding="utf-8")
+        self.assertNotIn('id="canvasAgentToggle"', shell)
+        self.assertNotIn('id="canvasAgentDialog"', shell)
+        self.assertIn('id="hypitOutputDrawerToggle"', shell)
 
     def test_node_defaults_keyboard_reaches_scrolled_family_then_leaf_commits_once(self):
         width, height = 1280, 720

@@ -64,7 +64,7 @@ function writeLocalCaptionSettings(){
 }
 const savedLocalCaptionSettings = readLocalCaptionSettings();
 
-let activeTab = 'assets';
+let activeTab = new URLSearchParams(location.search).get('tab') === 'projects' ? 'projects' : 'assets';
 let activeInputScope = 'asset';
 let assetLibrary = {libraries:[], categories:[]};
 let promptLibrary = {libraries:[]};
@@ -934,7 +934,8 @@ function render(){
     const scrollState = [...document.querySelectorAll('.nav-scroll,.content-scroll,.detail-scroll')]
         .map((el, index) => ({index, top:el.scrollTop, left:el.scrollLeft}));
     document.querySelectorAll('[data-tab]').forEach(btn => btn.classList.toggle('active', btn.dataset.tab === activeTab));
-    if(activeTab === 'prompts') renderPromptManager();
+    if(activeTab === 'projects') projectMedia.draw();
+    else if(activeTab === 'prompts') renderPromptManager();
     else if(activeTab === 'workflows') renderWorkflowManager();
     else if(activeTab === 'results') renderCanvasAssetsManager();
     else renderInputMaterialsManager();
@@ -970,7 +971,7 @@ function renderUnifiedInputNavigation(){
         : '';
     return `<aside class="asset-panel asset-nav input-material-nav">
         <div class="panel-head">
-            <div class="panel-title"><strong>${escapeHtml(i18nText('asset.inputMaterials', '输入素材'))}</strong><span>${escapeHtml(i18nText('asset.inputNavigationHint', '选择分类后管理素材'))}</span></div>
+            <div class="panel-title"><strong>${escapeHtml(i18nText('asset.inputMaterials', '输入素材'))}</strong><span>${escapeHtml(i18nText('asset.inputNavigationHint', '选“资产素材”查看已归类的文件，或选“临时素材”查看临时上传的文件。'))}</span></div>
             <div class="panel-actions compact-actions">${actions}</div>
         </div>
         <div class="nav-scroll">
@@ -1039,7 +1040,7 @@ function renderCanvasAssetsManager(){
                 </div>
                 </section>
                 <section class="canvas-asset-filter-section canvas-asset-time-section">
-                    <div class="canvas-asset-filter-heading"><strong>${escapeHtml(i18nText('asset.filterByTime', '按时间筛选'))}</strong><span>${escapeHtml(i18nText('asset.timeRangeHint', '按生成时间滚动计算：24 小时 / 7 天 / 30 天'))}</span></div>
+                    <div class="canvas-asset-filter-heading"><strong>${escapeHtml(i18nText('asset.filterByTime', '按时间筛选'))}</strong><span>${escapeHtml(i18nText('asset.timeRangeHint', '按生成时间筛选最近 24 小时、7 天或 30 天的结果。'))}</span></div>
                     <div class="nav-tree canvas-asset-tree canvas-asset-time-tree">
                         ${canvasAssetTimeRanges().map(range => renderCanvasAssetTimeRange(range)).join('')}
                     </div>
@@ -1627,7 +1628,7 @@ function renderWorkflowUploadCard(cat){
 }
 function renderSortableTreeRow(rowHtml, {kind, collection, id, group, libraryId='', categoryType=''}={}){
     const attrs = `data-tree-sort-item data-sort-kind="${escapeAttr(kind || '')}" data-sort-collection="${escapeAttr(collection || '')}" data-sort-id="${escapeAttr(id || '')}" data-sort-group="${escapeAttr(group || '')}" data-sort-library-id="${escapeAttr(libraryId)}" data-sort-category-type="${escapeAttr(categoryType)}"`;
-    const hint = escapeAttr(i18nText('asset.reorderHint', '拖动或使用方向键调整同级顺序'));
+    const hint = escapeAttr(i18nText('asset.reorderHint', '拖动此手柄调整同一层级的顺序，也可以聚焦手柄后按上下方向键。'));
     return `<div class="tree-sort-item" ${attrs}><div class="tree-sort-line">${rowHtml}<button class="tree-sort-handle" type="button" draggable="true" data-tree-sort-handle aria-label="${hint}" title="${hint}" ${treeSortSaving ? 'disabled' : ''}><i data-lucide="grip-vertical"></i></button></div></div>`;
 }
 function treeSortGroupItems(group){
@@ -3392,14 +3393,14 @@ function openAssetItem(id){
 function materialOverlayHost(){
     return document.documentElement || document.body;
 }
-async function showDetailPreview(source, id){
-    const item = source === 'local'
+async function showDetailPreview(source, id, sharedItem=null){
+    const item = sharedItem || (source === 'local'
         ? findLocalItem(id)
         : source === 'localup'
             ? findLocalUpload(id)
             : source === 'canvas-asset'
                 ? findCanvasAssetItem(id)
-                : findAssetItem(id);
+                : findAssetItem(id));
     if(!item) return;
     const kind = source === 'local' ? (item.kind || localItemKind(item)) : assetKind(item);
     if(!['image','video','audio','text'].includes(kind)){
@@ -4416,8 +4417,19 @@ document.querySelectorAll('[data-tab]').forEach(btn => {
         render();
     });
 });
-refreshBtn?.addEventListener('click', () => loadAll().catch(err => setStatus(err.message || '加载失败')));
-document.addEventListener('DOMContentLoaded', () => loadAll().catch(err => setStatus(err.message || '加载失败')));
+refreshBtn?.addEventListener('click', () => (activeTab === 'projects' ? projectMedia.load() : loadAll()).catch(err => setStatus(err.message || '加载失败')));
+document.addEventListener('DOMContentLoaded', () => {
+    if(activeTab === 'projects') {
+        render();
+        const loadOtherTabs = event => {
+            const clicked = event.target.closest('[data-tab]');
+            if(!clicked || clicked.dataset.tab === 'projects') return;
+            document.removeEventListener('click', loadOtherTabs);
+            loadAll().catch(err => setStatus(err.message || '加载失败'));
+        };
+        document.addEventListener('click', loadOtherTabs);
+    } else loadAll().catch(err => setStatus(err.message || '加载失败'));
+});
 
 function renderSelectToggle(prefix, items, selected){
     const all = items.length > 0 && items.every(item=>selected.has(item.id));

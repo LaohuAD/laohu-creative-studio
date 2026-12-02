@@ -6,12 +6,15 @@
     if(!page) return;
 
     const params = new URLSearchParams(location.search);
-    const supportedModules = ['canvas','hypit','article','music','script','novel'];
+    const supportedModules = ['canvas','hypit','motion','article','music','script','novel'];
     const requestedModule = String(params.has('module') ? params.get('module') : (document.body?.dataset?.studioModule || 'canvas')).trim().toLowerCase();
     const moduleIsValid = supportedModules.includes(requestedModule);
     const module = moduleIsValid ? requestedModule : null;
     const focusedProjectId = params.get('id') || '';
-    const state = { projects: [], loading: true, query: '', blockedProject: null, trashCount: 0, loadError: '', templates: [], templatesLoading: true, templatesError: '', selectedTemplateId: '', dialogReturn: null };
+    const state = { projects: [], loading: true, query: '', articleFilter: 'all', blockedProject: null, trashCount: 0, loadError: '', templates: [], templatesLoading: true, templatesError: '', selectedTemplateId: '', dialogReturn: null };
+    const articleCategoryFilters = module === 'article' && document.body?.dataset?.studioModule === 'article'
+        ? document.getElementById('articleCategoryFilters') : null;
+    const articleCategoryTabs = articleCategoryFilters ? [...articleCategoryFilters.querySelectorAll('[data-article-filter]')] : [];
 
     const moduleCopy = {
         canvas: {
@@ -22,29 +25,33 @@
             zh: { title:'视频克隆', description:'管理视频克隆项目，连接外部 Agent，并查看制作内容与结果。', listTitle:'视频克隆项目', empty:'还没有视频克隆项目', emptyHint:'创建项目后，点击卡片上的“Agent 接入”复制指令，或点击“打开项目”查看作品。', newName:'新视频克隆项目', prepared:'准备创作技能', module:'视频克隆' },
             en: { title:'Video Cloning', description:'Manage video cloning projects, connect an external Agent and review the work.', listTitle:'Video Cloning projects', empty:'No Video Cloning projects yet', emptyHint:'Create a project, then choose Connect Agent to copy the instructions or Open project to review your work.', newName:'New Video Cloning project', prepared:'Prepare creative skills', module:'Video Cloning' }
         },
+        motion: {
+            zh: { title:'动画制作', description:'每个项目都有独立的动画工作台。导入录屏、画面和声音，检查片段与成片。', listTitle:'动画制作', empty:'还没有动画项目', emptyHint:'点“新建项目”为作品命名，然后打开工作台或让 Agent 接入。', newName:'新动画项目', prepared:'准备创作技能', module:'动画制作' },
+            en: { title:'Animation', description:'Each project has its own animation workbench for footage, artwork, sound and review.', listTitle:'Animation', empty:'No animation projects yet', emptyHint:'Create a project, then open its workbench or connect your Agent.', newName:'New animation', prepared:'Prepare creative skills', module:'Animation' }
+        },
         article: {
-            zh: { title:'公众号文章', description:'创建文章项目，接入外部 Agent，按需准备技能，再打开文章复制标题、封面和正文。', listTitle:'文章项目', empty:'还没有文章项目', emptyHint:'创建并命名文章项目后，接入 Agent；完成文章后点击“打开项目”预览和复制。', newName:'新文章项目', prepared:'准备创作技能', module:'文章', templateTitle:'排版示例', templateDescription:'了解正文的结构、色彩与排版；封面和标题在文章页单独管理。示例不等于已为当前文章生成排版。', templateLoading:'正在读取版式示例…', templateFailed:'版式示例读取失败', templateEmpty:'暂时没有可用的版式示例', templateRetry:'重试读取示例', templatePreview:'当前示例预览', templateExample:'示例', templateDirectory:'正文版式', templateUnavailable:'预览暂不可用' },
-            en: { title:'Articles', description:'Create an article project, connect an external Agent, prepare skills if needed, then open the article to copy its title, cover and body.', listTitle:'Article projects', empty:'No article projects yet', emptyHint:'Create and name a project, connect an Agent, then choose Open project to review and copy the article.', newName:'New article project', prepared:'Prepare creative skills', module:'Articles', templateTitle:'Layout examples', templateDescription:'Explore body structure, color and layout. Titles and covers are managed separately on the article page. Examples are not layouts generated for your article.', templateLoading:'Loading layout examples…', templateFailed:'Could not load layout examples', templateEmpty:'No layout examples are available yet', templateRetry:'Retry loading examples', templatePreview:'Selected example', templateExample:'Example', templateDirectory:'Body layouts', templateUnavailable:'Preview unavailable' }
+            zh: { title:'文章创作', description:'在同一项目中创作公众号文章和口播稿子。', listTitle:'文章创作', empty:'还没有文章项目', emptyHint:'点“新建项目”为文章命名。创建后，在项目卡片上点“Agent 接入”获取写稿用的指令。', newName:'新文章项目', prepared:'准备创作技能', module:'文章', templateTitle:'排版示例', templateDescription:'了解正文的结构、色彩与排版；封面和标题在文章页单独管理。示例不等于已为当前文章生成排版。', templateLoading:'正在读取版式示例…', templateFailed:'版式示例读取失败', templateEmpty:'暂时没有可用的版式示例', templateRetry:'重试读取示例', templatePreview:'当前示例预览', templateExample:'示例', templateDirectory:'正文版式', templateUnavailable:'预览暂不可用' },
+            en: { title:'Article Writing', description:'Write a WeChat article and its narration script in one project.', listTitle:'Article Writing', empty:'No article projects yet', emptyHint:'Choose New project and name the article. On its card, choose Connect Agent to get the instructions for your writing session.', newName:'New article project', prepared:'Prepare creative skills', module:'Articles', templateTitle:'Layout examples', templateDescription:'Explore body structure, color and layout. Titles and covers are managed separately on the article page. Examples are not layouts generated for your article.', templateLoading:'Loading layout examples…', templateFailed:'Could not load layout examples', templateEmpty:'No layout examples are available yet', templateRetry:'Retry loading examples', templatePreview:'Selected example', templateExample:'Example', templateDirectory:'Body layouts', templateUnavailable:'Preview unavailable' }
         },
         music: {
             zh: { title:'音乐创作', description:'管理歌曲作品，接入外部 Agent，并查看歌词、乐谱与音频结果。', listTitle:'音乐项目', empty:'还没有音乐项目', emptyHint:'新建并命名音乐项目，再从项目卡片复制接入指令。创作完成后打开项目查看内容与试听。', newName:'新音乐项目', prepared:'准备创作技能', module:'音乐创作' },
             en: { title:'Music Creation', description:'Manage song projects, connect an external Agent, and review lyrics, scores and audio results.', listTitle:'Music projects', empty:'No music projects yet', emptyHint:'Create and name a music project, then copy its Agent instructions. Open the project to review the content and listen to results.', newName:'New music project', prepared:'Prepare creative skills', module:'Music Creation' }
         },
         script: {
-            zh: { title:'剧本创作', description:'按集、场和分段管理剧本正文，通过外部 Agent 完成创作。', listTitle:'剧本创作', empty:'还没有剧本项目', emptyHint:'新建项目后，可通过 Agent 接入整理剧本，再按集、场和分段查看正文。', newName:'新剧本项目', prepared:'准备创作技能', module:'剧本创作' },
-            en: { title:'Script Writing', description:'Organise scripts by episode, scene and segment, and create them with an external Agent.', listTitle:'Script Writing', empty:'No script projects yet', emptyHint:'Create a project, connect an Agent to organise the script, then review it by episode, scene and segment.', newName:'New script project', prepared:'Prepare creative skills', module:'Script Writing' }
+            zh: { title:'短剧创作', description:'按集、场创作短剧，整理视频分段、资产和视频提示词。', listTitle:'短剧创作', empty:'还没有剧本项目', emptyHint:'新建项目后，可通过 Agent 接入整理剧本，再按集、场和分段查看正文。', newName:'新剧本项目', prepared:'准备创作技能', module:'短剧创作' },
+            en: { title:'Short Drama Writing', description:'Write short dramas by episode and scene, and organise production parts, assets and video prompts.', listTitle:'Short Drama Writing', empty:'No script projects yet', emptyHint:'Create a project, connect an Agent to organise the script, then review it by episode, scene and segment.', newName:'New script project', prepared:'Prepare creative skills', module:'Short Drama Writing' }
         },
         novel: {
-            zh: { title:'小说创作', description:'按卷、章阅读小说，记录人物与世界设定，通过外部 Agent 接续创作。', listTitle:'小说创作', empty:'还没有小说项目', emptyHint:'新建项目后，可从 Agent 接入读取已有正文、设定与创作记录，再继续作品。', newName:'新小说项目', prepared:'准备创作技能', module:'小说创作' },
-            en: { title:'Novel Writing', description:'Read novels by volume and chapter, keep character and world notes, and continue with an external Agent.', listTitle:'Novel Writing', empty:'No novel projects yet', emptyHint:'Create a project, then connect an Agent to read saved chapters, settings and handoff notes before continuing.', newName:'New novel project', prepared:'Prepare creative skills', module:'Novel Writing' }
+            zh: { title:'小说创作', description:'按卷、章阅读小说，记录人物与世界设定，通过外部 Agent 接续创作。', listTitle:'小说创作', empty:'还没有小说项目', emptyHint:'点“新建项目”为小说命名。之后可在项目卡片上点“Agent 接入”，让 Agent 读取已保存的章节和设定，接着写。', newName:'新小说项目', prepared:'准备创作技能', module:'小说创作' },
+            en: { title:'Novel Writing', description:'Read novels by volume and chapter, keep character and world notes, and continue with an external Agent.', listTitle:'Novel Writing', empty:'No novel projects yet', emptyHint:'Choose New project to name your novel. Later, choose Connect Agent on its card so your Agent can read the saved chapters and story details before continuing.', newName:'New novel project', prepared:'Prepare creative skills', module:'Novel Writing' }
         }
     };
 
     const commonCopy = {
         zh: {
-            workspace:'创意工作台', projects:'项目', canvasTools:'画布工具', canvasToolsTitle:'导入工程与回收站', canvasToolsHint:'导入与导出使用同一套工程 ZIP 结构；打开画布后可在工作流工具中导入工程，删除的画布可从回收站恢复。', trashKicker:'画布回收站', trashTitle:'可恢复的画布', search:'搜索项目', prepare:'准备创作技能', newProject:'新建项目', loading:'正在读取项目', loadingHint:'正在读取作品…', loadFailed:'项目列表读取失败', retry:'重新读取', open:'打开项目', rename:'改名', connect:'Agent 接入', remove:'删除', updated:'最近更新', id:'项目 ID', copyDone:'连接信息已复制到剪贴板。', connection:'项目连接信息', copyFailed:'无法自动复制，下面是连接信息：', prepareTitle:'准备创作环境', prepareFailed:'准备环境接口暂不可用', importTitle:'导入工程', importHint:'工程导入与导出使用同一套 ZIP 结构。请先打开一个画布，再从工作流工具导入完整工程 ZIP。', trash:'回收站', trashEmpty:'回收站为空', restore:'恢复', purge:'彻底删除', purgeConfirm:'彻底删除后无法恢复，确认继续吗？', restoreDone:'已恢复画布', purgeDone:'已彻底删除', operationFailed:'操作失败', popupTitle:'浏览器拦截了新标签', popupHint:'点击下面的按钮打开项目。', popupOpen:'打开项目', close:'关闭', exportJson:'导出 JSON', exportZip:'导出工程', exporting:'正在导出...', exported:'已导出', exportFailed:'导出失败', zipHint:'已导出工程 ZIP；在画布的工作流工具中导入即可恢复节点、连线和资源。', confirmRename:'重命名项目', renamePlaceholder:'项目名称', renameRequired:'请输入项目名称', confirmDelete:name => `删除「${name}」？项目保存的数据会按模块规则处理。`, selected:'当前项目' },
+            workspace:'创意工作台', projects:'项目', canvasTools:'画布工具', canvasToolsTitle:'导入工程与回收站', canvasToolsHint:'导入与导出使用同一套工程 ZIP 结构；打开画布后可在工作流工具中导入工程，删除的画布可从回收站恢复。', trashKicker:'画布回收站', trashTitle:'可恢复的画布', search:'搜索项目', prepare:'准备创作技能', newProject:'新建项目', loading:'正在读取项目', loadingHint:'正在读取作品…', loadFailed:'项目列表读取失败', retry:'重新读取', open:'打开项目', rename:'改名', connect:'Agent 接入', remove:'删除', updated:'最近更新', id:'项目 ID', copyDone:'连接信息已复制到剪贴板。', connection:'项目连接信息', copyFailed:'无法自动复制，下面是连接信息：', prepareTitle:'准备创作环境', prepareFailed:'准备环境接口暂不可用', importTitle:'导入工程', importHint:'打开要导入的画布，点“工作流”，把工程 ZIP 拖到“导入工作流”区域。无需解压，导入的节点会追加到当前画布。', trash:'回收站', trashEmpty:'回收站为空', restore:'恢复', purge:'彻底删除', purgeConfirm:'彻底删除后无法恢复，确认继续吗？', restoreDone:'已恢复画布', purgeDone:'已彻底删除', operationFailed:'操作失败', popupTitle:'浏览器拦截了新标签', popupHint:'点击下面的按钮打开项目。', popupOpen:'打开项目', close:'关闭', exportJson:'导出 JSON', exportZip:'导出工程', exporting:'正在导出...', exported:'已导出', exportFailed:'导出失败', zipHint:'工程 ZIP 已导出。要导入这个工程，打开目标画布，点“工作流”，拖入 ZIP 即可。', confirmRename:'重命名项目', renamePlaceholder:'项目名称', renameRequired:'请输入项目名称', confirmDelete:name => `删除「${name}」？项目保存的数据会按模块规则处理。`, selected:'当前项目' },
         en: {
-            workspace:'Creative workspace', projects:'Projects', canvasTools:'Canvas tools', canvasToolsTitle:'Import project and trash', canvasToolsHint:'Import and export use the same project ZIP structure. Open a canvas to import a project from Workflow tools; deleted canvases can be restored from Trash.', trashKicker:'Canvas trash', trashTitle:'Recoverable canvases', search:'Search projects', prepare:'Prepare creative skills', newProject:'New project', loading:'Loading projects', loadingHint:'Loading your work…', loadFailed:'Could not load projects', retry:'Retry', open:'Open project', rename:'Rename', connect:'Connect Agent', remove:'Delete', updated:'Updated', id:'Project ID', copyDone:'Connection details copied to the clipboard.', connection:'Project connection', copyFailed:'Automatic copy was unavailable. Connection details:', prepareTitle:'Prepare creative environment', prepareFailed:'The preparation endpoint is not available yet', importTitle:'Import project', importHint:'Import and export use the same project ZIP structure. Open a canvas, then import the complete project ZIP from Workflow tools.', trash:'Trash', trashEmpty:'Trash is empty', restore:'Restore', purge:'Delete permanently', purgeConfirm:'This cannot be undone. Continue?', restoreDone:'Canvas restored', purgeDone:'Deleted permanently', operationFailed:'Operation failed', popupTitle:'The browser blocked the new tab', popupHint:'Use the button below to open the project.', popupOpen:'Open project', close:'Close', exportJson:'Export JSON', exportZip:'Export project', exporting:'Exporting...', exported:'Exported', exportFailed:'Export failed', zipHint:'Project ZIP exported. Import it from canvas Workflow tools to restore nodes, connections, and assets.', confirmRename:'Rename project', renamePlaceholder:'Project name', renameRequired:'Enter a project name', confirmDelete:name => `Delete “${name}”? Saved data will follow the module rules.`, selected:'Current project' }
+            workspace:'Creative workspace', projects:'Projects', canvasTools:'Canvas tools', canvasToolsTitle:'Import project and trash', canvasToolsHint:'Import and export use the same project ZIP structure. Open a canvas to import a project from Workflow tools; deleted canvases can be restored from Trash.', trashKicker:'Canvas trash', trashTitle:'Recoverable canvases', search:'Search projects', prepare:'Prepare creative skills', newProject:'New project', loading:'Loading projects', loadingHint:'Loading your work…', loadFailed:'Could not load projects', retry:'Retry', open:'Open project', rename:'Rename', connect:'Connect Agent', remove:'Delete', updated:'Updated', id:'Project ID', copyDone:'Connection details copied to the clipboard.', connection:'Project connection', copyFailed:'Automatic copy was unavailable. Connection details:', prepareTitle:'Prepare creative environment', prepareFailed:'The preparation endpoint is not available yet', importTitle:'Import project', importHint:'Open the destination canvas, choose Workflow and drop the project ZIP into the import area. Leave the ZIP intact. Its nodes are added to the current canvas.', trash:'Trash', trashEmpty:'Trash is empty', restore:'Restore', purge:'Delete permanently', purgeConfirm:'This cannot be undone. Continue?', restoreDone:'Canvas restored', purgeDone:'Deleted permanently', operationFailed:'Operation failed', popupTitle:'The browser blocked the new tab', popupHint:'Use the button below to open the project.', popupOpen:'Open project', close:'Close', exportJson:'Export JSON', exportZip:'Export project', exporting:'Exporting...', exported:'Exported', exportFailed:'Export failed', zipHint:'Project ZIP exported. To import it, open the destination canvas, choose Workflow and drop the ZIP into the import area.', confirmRename:'Rename project', renamePlaceholder:'Project name', renameRequired:'Enter a project name', confirmDelete:name => `Delete “${name}”? Saved data will follow the module rules.`, selected:'Current project' }
     };
 
     function isEnglish(){ return String(window.StudioI18n?.lang?.() || document.documentElement.lang || 'zh').toLowerCase().startsWith('en'); }
@@ -160,9 +167,9 @@
         page.querySelectorAll('[data-copy="trashTitle"]').forEach(node => { node.textContent = common.trashTitle; });
         page.querySelectorAll('[data-module-label="canvas"]').forEach(node => { node.textContent = L('画布','Canvas'); });
         page.querySelectorAll('[data-module-label="hypit"]').forEach(node => { node.textContent = L('视频克隆','Video Cloning'); });
-        page.querySelectorAll('[data-module-label="article"]').forEach(node => { node.textContent = L('公众号文章','Articles'); });
+        page.querySelectorAll('[data-module-label="article"]').forEach(node => { node.textContent = L('文章创作','Article Writing'); });
         page.querySelectorAll('[data-module-label="music"]').forEach(node => { node.textContent = L('音乐创作','Music Creation'); });
-        page.querySelectorAll('[data-module-label="script"]').forEach(node => { node.textContent = L('剧本创作','Script Writing'); });
+        page.querySelectorAll('[data-module-label="script"]').forEach(node => { node.textContent = L('短剧创作','Short Drama Writing'); });
         page.querySelectorAll('[data-module-label="novel"]').forEach(node => { node.textContent = L('小说创作','Novel Writing'); });
         const tabs = page.querySelector('[data-role="module-tabs"]');
         if(tabs) tabs.setAttribute('aria-label', L('创作模块','Creative modules'));
@@ -204,6 +211,33 @@
         return state.projects.filter(project => `${project.name || ''} ${project.id || ''}`.toLocaleLowerCase().includes(query));
     }
 
+    function isDailyAutoArticle(project){
+        const name = (project?.name || '').trim();
+        return name.startsWith('[每日]') || name.startsWith('【每日】') || /^\d{4}-\d{2}-\d{2}[｜|\s_-]/.test(name);
+    }
+
+    function articleCategoryLabel(category){
+        if(category === 'daily') return L('每日自动', 'Daily Auto');
+        if(category === 'manual') return L('手动精品', 'Manual');
+        return L('全部', 'All');
+    }
+
+    function renderArticleFilters(projects, grid){
+        const dailyCount = projects.filter(isDailyAutoArticle).length;
+        const counts = {all: projects.length, manual: projects.length - dailyCount, daily: dailyCount};
+        articleCategoryFilters.hidden = false;
+        articleCategoryFilters.setAttribute('aria-label', L('文章分类', 'Article categories'));
+        grid.setAttribute('role', 'tabpanel');
+        articleCategoryTabs.forEach(tab => {
+            const category = tab.dataset.articleFilter;
+            const selected = category === state.articleFilter;
+            tab.textContent = `${articleCategoryLabel(category)} (${counts[category]})`;
+            tab.setAttribute('aria-selected', String(selected));
+            tab.tabIndex = selected ? 0 : -1;
+            if(selected) grid.setAttribute('aria-labelledby', tab.id);
+        });
+    }
+
     function cardMarkup(project){
         const isHypit = project.module === 'hypit';
         const isArticle = module === 'article' || project.module === 'article';
@@ -211,16 +245,20 @@
         const isScript = project.module === 'script';
         const isNovel = project.module === 'novel';
         const selected = focusedProjectId && focusedProjectId === project.id ? ' selected' : '';
-        const icon = isHypit ? 'flask-conical' : isArticle ? 'notebook-pen' : isMusic ? 'music-2' : isScript ? 'scroll-text' : isNovel ? 'book-open' : 'layers-3';
-        const utility = isHypit || isArticle || isMusic || isScript || isNovel ? '' : `<div class="studio-card-utilities">
+        const icon = module === 'motion' ? 'film' : isHypit ? 'flask-conical' : isArticle ? 'notebook-pen' : isMusic ? 'music-2' : isScript ? 'scroll-text' : isNovel ? 'book-open' : 'layers-3';
+        const exports = project.module !== 'canvas' ? '' : `
                 <button class="studio-card-utility" type="button" data-card-action="export-json" data-project-id="${escapeHtml(project.id)}">${escapeHtml(copy().exportJson)}</button>
                 <button class="studio-card-utility" type="button" data-card-action="export-zip" data-project-id="${escapeHtml(project.id)}">${escapeHtml(copy().exportZip)}</button>
-            </div>`;
+            `;
+        const utility = `<div class="studio-card-utilities">${exports}
+            <button class="studio-card-utility" type="button" data-card-action="media" data-project-id="${escapeHtml(project.id)}">${isEnglish()?'Project media':'项目素材'}</button>
+        </div>`;
         return `<article class="studio-project-card${selected}" data-project-id="${escapeHtml(project.id)}">
             <div class="studio-project-card-head">
-            <div class="studio-project-card-icon${isHypit ? ' hypit' : isArticle ? ' article' : isMusic ? ' music' : ''}"><i data-lucide="${icon}" aria-hidden="true"></i></div>
+            <div class="studio-project-card-icon${isHypit ? ' hypit' : isArticle ? ' article' : isMusic ? ' music' : ''}" data-module-label="${escapeHtml(moduleText().listTitle)}"><i data-lucide="${icon}" aria-hidden="true"></i></div>
                 <div class="studio-project-card-head-copy">
                     <h3 class="studio-project-card-title">${escapeHtml(project.name || '')}</h3>
+                    ${articleCategoryFilters && isDailyAutoArticle(project) ? `<span class="article-category-badge">${articleCategoryLabel('daily')}</span>` : ''}
                 </div>
             </div>
             <div class="studio-project-card-meta"><i data-lucide="clock-3" aria-hidden="true"></i><span>${escapeHtml(copy().updated)} ${escapeHtml(formatTime(project.updated_at))}</span></div>
@@ -239,15 +277,28 @@
         if(!grid) return;
         if(state.loading) return;
         if(state.loadError){ setState('error', copy().loadFailed, state.loadError); return; }
-        const visible = filteredProjects();
-        if(!state.projects.length){
-            grid.innerHTML = '';
-            setState('empty', moduleText().empty, moduleText().emptyHint);
-            return;
+        let visible = filteredProjects();
+        if(articleCategoryFilters){
+            renderArticleFilters(visible, grid);
+            if(state.articleFilter !== 'all'){
+                visible = visible.filter(project => isDailyAutoArticle(project) === (state.articleFilter === 'daily'));
+            }
         }
         if(!visible.length){
             grid.innerHTML = '';
-            setState('empty', L('没有匹配的项目','No matching projects'), L('换一个搜索词试试。','Try a different search term.'));
+            if(articleCategoryFilters && state.articleFilter !== 'all'){
+                const title = state.articleFilter === 'daily'
+                    ? L('没有匹配的每日自动文章', 'No matching daily auto articles')
+                    : L('没有匹配的手动精品文章', 'No matching manual articles');
+                const hint = state.query.trim()
+                    ? L('清除搜索词，或切换到“全部”查看更多结果。', 'Clear the search or choose All to see more results.')
+                    : L('切换到“全部”查看文章项目。', 'Choose All to see your article projects.');
+                setState('empty', title, hint);
+            }else if(!state.projects.length){
+                setState('empty', moduleText().empty, moduleText().emptyHint);
+            }else{
+                setState('empty', L('没有匹配的项目','No matching projects'), L('换一个搜索词试试。','Try a different search term.'));
+            }
             return;
         }
         hideState();
@@ -360,6 +411,7 @@
             state.loading = false;
             const hint = error?.message || L('请确认服务端已装配共用项目路由。','Check that the shared project router is mounted on the server.');
             state.loadError = hint;
+            if(articleCategoryFilters) articleCategoryFilters.hidden = true;
             setState('error', copy().loadFailed, hint);
             const grid = document.getElementById('studioProjectGrid');
             if(grid) grid.innerHTML = `<button class="studio-secondary-button" type="button" id="studioRetryButton">${escapeHtml(copy().retry)}</button>`;
@@ -448,36 +500,30 @@
     function renderGuide(){
         let guide = document.getElementById('studioProjectGuide');
         if(!guide){guide=document.createElement('section');guide.id='studioProjectGuide';guide.className='studio-project-guide';document.querySelector('.studio-project-toolbar').after(guide);}
-        const steps = module === 'script' ? [
-            [L('创建剧本项目','Create a script project'),L('点击“新建项目”并命名；剧本正文会保存在这个项目中。','Choose New project and name it. Script content is saved in this project.')],
-            [L('准备创作技能 · 可选','Prepare creative skills · optional'),L('按需把准备说明交给外部 Agent；检查和更新都由你确认。准备过程不会创作剧本。','Share the preparation guide with an external Agent when needed. You decide whether to update anything; preparation does not write the script.')],
-            [L('接入 Agent','Connect an Agent'),L('从项目卡片复制接入说明。Agent 可按你的要求整理完整剧本、集、场和分段。','Copy the project instructions from its card. The Agent can organise the script, episodes, scenes and segments when you ask.')],
-            [L('阅读剧本','Read the script'),L('打开项目后按目录选择完整剧本、某集、某场或某段；只有明确的场／段可以进入文本编辑。','Open the project and choose the full script, an episode, scene or segment. Only a specific scene or segment can be edited as source text.')]
-        ] : module === 'novel' ? [
-            [L('创建小说项目','Create a novel project'),L('点击“新建项目”并命名；卷章正文、设定和创作记录会归在同一项目。','Choose New project and name it. Chapters, settings and handoff notes stay in one project.')],
-            [L('准备创作技能 · 可选','Prepare creative skills · optional'),L('把准备说明交给外部 Agent，按需检查可用技能；是否更新由你确认。','Share the preparation guide with an external Agent to check available skills. You decide whether to update anything.')],
-            [L('接续已有作品','Continue the saved work'),L('从项目卡片复制 Agent 接入说明。新对话可重读已保存的卷章、设定和创作记录。','Copy the project instructions from its card. A new conversation can reread saved chapters, settings and handoff notes.')],
-            [L('查看设定版本','Review setting versions'),L('故事阶段版本与文字修订分开保存；浏览版本不会自动认定它适用于当前章节。','Story-stage versions and text revisions are separate. Viewing a version does not mark it as applicable to the current chapter.')]
-        ] : module === 'music' ? [
-            [L('创建项目','Create a project'),L('点击“新建项目”并命名；项目会保存在音乐项目列表中。','Choose New project and name it. The project stays in the music list.')],
-            [L('准备创作技能 · 可选','Prepare creative skills · optional'),L('点击“准备创作技能”，把共享准备说明交给外部 Agent；它会检查官方仓库和入口，发现更新先告知并询问。此操作不会自动开始创作。','Choose Prepare creative skills to share the common preparation guide with your Agent. It checks the official repository and entry, and asks before updating. This does not start creative work.')],
-            [L('接入外部 Agent','Connect an external Agent'),L('从项目卡片复制该歌曲的接入说明。Agent 负责创作歌词、歌名、乐谱和风格内容。','Copy the project-specific instructions from its card. Your Agent creates titles, lyrics, style and scores.')],
-            [L('查看与试听','Review and listen'),L('打开项目查看已保存内容与真实音频结果；选中结果或播放音频不会改写作品。','Open the project to review saved content and audio. Listening does not change the work.')]
-        ] : module === 'article' ? [
-            [L('创建项目','Create a project'),L('点击“新建项目”并命名；项目卡片会留在当前列表。','Choose New project and name it. The project card stays in this list.')],
-            [L('接入 Agent','Connect an Agent'),L('从项目卡片复制接入说明给外部 Agent；连接本身不会创作文章。','Copy the connection instructions from the project card to an external Agent. Connecting does not create the article.')],
-            [L('准备创作技能 · 可选','Prepare creative skills · optional'),L('点击“准备创作技能”，让 Agent 检查已安装技能和可选更新；是否更新由你确认，不会自动覆盖。','Choose Prepare creative skills to have your Agent check installed skills and available updates. You decide whether to update; nothing is overwritten automatically.')],
-            [L('打开并复制文章','Open and copy the article'),L('点击“打开项目”，按需切换已有标题、封面和正文版本，再复制或导出。','Choose Open project, select available title, cover and body variants, then copy or export them.')]
-        ] : module === 'hypit' ? [
-            [L('创建项目','Create project'),L('点击“新建项目”并命名。创建后留在这里，不会自动打开新标签。','Choose New project and name it. You stay on this page after creation.')],
-            [L('准备创作技能 · 可选','Prepare creative skills · optional'),L('点击“准备创作技能”，让 Agent 检查已安装的视频克隆技能和可选更新；是否更新由你确认，不会自动覆盖。','Choose Prepare creative skills to have your Agent check installed Video Cloning skills and available updates. You decide whether to update; nothing is overwritten automatically.')],
-            [L('接入项目并创作','Connect and create'),L('点击项目卡片的“Agent 接入”，复制指令到 Agent 对话，再告诉它你想做什么。','Choose Connect Agent on the card, copy the instructions to your Agent, and describe your work.')],
-            [L('打开作品','Open your work'),L('点击“打开项目”查看制作内容和结果。Agent 写入内容后页面会更新；关闭标签不影响后台任务。','Choose Open project to see the work and results. Content updates as your Agent writes; closing the tab does not stop background tasks.')]
-        ] : [
-            [L('创建项目','Create project'),L('点击“新建项目”并命名，项目卡片会出现在下方。','Choose New project and name it. A project card appears below.')],
-            [L('打开画布','Open canvas'),L('点击卡片上的“打开项目”，在新标签中添加节点、连接素材并生成。可以完全手动操作。','Choose Open project to add nodes, connect media and generate in a new tab. You can work entirely manually.')],
-            [L('技能准备与 Agent 协助 · 可选','Prepare skills and use an Agent · optional'),L('可按需点击“准备创作技能”检查现有技能和可选更新；是否更新由你确认。也可点击卡片上的“Agent 接入”复制项目指令。画布仍可完全手动操作。','Choose Prepare creative skills to check installed skills and available updates; you decide whether to update. Or choose Connect Agent on a project card to copy project instructions. Canvas remains fully usable by hand.')]
+        const create = [
+            L('新建项目', 'Create a project'),
+            L('点“新建项目”，输入名称，再点“创建项目”。项目卡片会出现在下方列表。', 'Choose New project, enter a name, then select Create project. Its card appears in the list below.')
         ];
+        const prepare = [
+            L('准备创作技能（可选）', 'Prepare creative skills (optional)'),
+            L('想检查创作技能时，点“准备创作技能”，将弹窗里的指令复制到外部 Agent 对话中发送。如有更新，由你决定是否安装。', 'To check your creative skills, choose Prepare creative skills. Copy the instructions and send them in your external Agent chat. You decide whether to install an available update.')
+        ];
+        const connect = [
+            module === 'canvas' ? L('请 Agent 协助（可选）', 'Work with an Agent (optional)') : L('让 Agent 读取项目', 'Connect your Agent to the project'),
+            L('在项目卡片上点“Agent 接入”，再点“复制指令”。把指令发到外部 Agent 的对话里，它会回复项目名称、ID 和实际读到的内容。确认项目无误后，告诉它要做什么。', 'On the project card, choose Connect Agent, then Copy instructions. Send them in your external Agent chat. Check the project name, ID and details in its reply, then tell it what you want to do.')
+        ];
+        const openProject = {
+            canvas: [L('打开画布，连接节点', 'Open the canvas and connect nodes'), L('点项目卡片上的“打开项目”。双击画布空白处添加素材或生成节点，把素材连到生成节点后即可配置并运行。', 'Choose Open project on the card. Double-click a blank area to add an asset or a generation node. Connect the asset to the generation node, then configure and run it.')],
+            hypit: [L('查看视频制作进度', 'Review video production'), L('点“打开项目”查看 Agent 已写入的内容。视频生成后，可在项目中预览；关闭页面后，已提交的后台任务会继续运行。', 'Choose Open project to review what your Agent has saved. When the video is ready, preview it in the project. Submitted background tasks continue if you close the page.')],
+            article: [L('预览并复制文章', 'Preview and copy the article'), L('点“打开项目”，在左栏选择要用的标题、封面和正文版本。检查排版后，点“复制正文”即可粘贴到公众号编辑器。', 'Choose Open project. In the left panel, select the title, cover and body versions you want. Review the layout, then choose Copy article and paste it into the WeChat editor.')],
+            music: [L('查看歌词，试听歌曲', 'Read the lyrics and listen'), L('点“打开项目”查看歌词和乐谱。已有音频时，在“音频结果”中点播放图标可试听。点版本卡片会把它设为当前版本。', 'Choose Open project to read the lyrics and score. When audio is available, use the play icon in Audio results to listen. Selecting a version makes it the current one.')],
+            script: [L('按场阅读和编辑剧本', 'Read and edit a scene'), L('点“打开项目”，从目录选择一集阅读。要修改某段台词或动作描写，选中对应的场或分段，再编辑正文。', 'Choose Open project and select an episode in the directory to read it. To revise dialogue or action, select the scene or segment and edit its text.')],
+            motion: [L('打开动画工作台', 'Open the animation workbench'), L('点“打开项目”进入这部作品的原生工作台。可以导入素材，查看 Agent 加入的制作简报、关键帧和预览。', 'Choose Open project to import media and review the brief, keyframes and previews added by your Agent.')],
+            novel: [L('阅读章节，查阅设定', 'Read chapters and look up story details'), L('点“打开项目”，从目录选择章节阅读正文。想确认人物在某个故事阶段的设定，可打开“设定库”，选择人物条目和相应版本。', 'Choose Open project and select a chapter in the directory. To check a character’s details at a particular point in the story, open Settings, select the character entry and choose the relevant version.')]
+        };
+        const steps = module === 'canvas'
+            ? [create, openProject.canvas, connect, prepare]
+            : [create, prepare, connect, openProject[module]];
         guide.innerHTML=steps.map(([title,body],i)=>`<div><b>${i+1}</b><section><strong>${escapeHtml(title)}</strong><p>${escapeHtml(body)}</p></section></div>`).join('');
     }
 
@@ -488,7 +534,7 @@
             dialog.innerHTML='<h2></h2><p></p><textarea readonly></textarea><div><button data-copy class="studio-primary-button"></button><button data-close class="studio-secondary-button"></button></div>';
             document.body.append(dialog);
             dialog.querySelector('[data-close]').onclick=()=>dialog.close();
-            dialog.addEventListener('close',()=>{const target=state.dialogReturn;state.dialogReturn=null;target?.focus?.();});
+            dialog.addEventListener('close',()=>{if(dialog.open)return;const target=state.dialogReturn;state.dialogReturn=null;if(document.activeElement===document.body&&target?.isConnected)target.focus();});
         }
         dialog.querySelector('h2').textContent=title;dialog.querySelector('p').textContent=intro;
         dialog.querySelector('textarea').value=value;dialog.querySelector('textarea').setAttribute('aria-label',title);
@@ -497,22 +543,30 @@
         dialog.querySelector('[data-close]').textContent=L('关闭','Close');state.dialogReturn=document.activeElement;dialog.showModal();dialog.querySelector('textarea').focus();dialog.querySelector('textarea').select();
     }
 
+    let instructionRequest = 0;
+
     async function connectProject(project){
+        const request = ++instructionRequest;
         try {
             const response = await api(`/api/studio/projects/${encodeURIComponent(project.id)}/connection?module=${encodeURIComponent(module)}&lang=${isEnglish()?'en':'zh'}`);
-            const text = typeof response === 'string' ? response : String(response?.text || response?.connection || response?.content || JSON.stringify(response, null, 2));
-            await showInstructions(L('接入：','Connect: ')+project.name, L('复制下面的指令，粘贴到你使用的 Agent 对话中。它会读取这个项目；随后告诉它你的创作需求。复制或接入本身不会开始生成。','Copy these instructions into your Agent conversation. It will read this project; then describe your creative request. Connecting does not start generation.'), text);
-        } catch(error){ await dialogAlert(error?.message || copy().operationFailed, {type:'warning'}); }
+            if(request !== instructionRequest) return;
+            if(response?.project_id !== project.id || response.module !== module || typeof response.text !== 'string' || !response.text.trim()){
+                throw new Error(L('未取得这个项目的接入指令。请刷新项目列表后重试。','Could not verify the instructions for this project. Refresh the project list and try again.'));
+            }
+            await showInstructions(L('接入：','Connect: ')+(response.project?.name || project.name), L('点“复制指令”，粘贴到外部 Agent 对话中发送。可以同时写明任务。Agent 核对项目后会直接执行，并回复结果。','Choose Copy instructions and send them in your external Agent chat. Include your task in the same message. The Agent verifies the project, completes the task and reports back.'), response.text);
+        } catch(error){ if(request === instructionRequest) await dialogAlert(error?.message || copy().operationFailed, {type:'warning'}); }
     }
 
     async function prepareEnvironment(){
+        const request = ++instructionRequest;
         try {
             const response = await api(`/api/studio/modules/${encodeURIComponent(module)}/preparation?lang=${isEnglish()?'en':'zh'}`);
-            const text = typeof response === 'string' ? response : String(response?.text || response?.instructions || JSON.stringify(response, null, 2));
+            if(request !== instructionRequest) return;
+            if(response?.module !== module || typeof response.text !== 'string' || !response.text.trim()) throw new Error(copy().prepareFailed);
             const title = L('准备创作技能','Prepare creative skills');
-            const intro = L('把说明交给外部 Agent，检查已安装的技能和可选更新。是否更新由你确认，不会自动覆盖；你也可以跳过。技能准备不会自动开始创作。','Give these instructions to your external Agent to check installed skills and available updates. You decide whether to update; nothing is overwritten automatically, and you can skip. Preparing skills does not start creative work.');
-            await showInstructions(title, intro, text);
-        } catch(error){ await dialogAlert(error?.message || copy().prepareFailed, {type:'warning', title:copy().prepareTitle}); }
+            const intro = L('点“复制指令”，粘贴到外部 Agent 对话中并发送。Agent 会检查已安装的创作技能，发现新版时会先问你是否更新。也可以关闭弹窗，直接使用项目。','Choose Copy instructions, then paste and send them in your external Agent chat. The Agent checks your installed creative skills and asks before updating. You can also close this dialog and go straight to your project.');
+            await showInstructions(title, intro, response.text);
+        } catch(error){ if(request === instructionRequest) await dialogAlert(error?.message || copy().prepareFailed, {type:'warning', title:copy().prepareTitle}); }
     }
 
     function downloadBlob(blob, filename){
@@ -622,6 +676,7 @@
             if(!project) return;
             const type = action.dataset.cardAction;
             if(type === 'models') window.open('/static/api-settings.html?section=hypit','_blank','noopener');
+            if(type === 'media') window.open('/static/asset-manager.html?'+new URLSearchParams({tab:'projects',module:project.module,project:project.id}), '_blank', 'noopener');
             if(type === 'open') openProject(project);
             if(type === 'rename') renameProject(project);
             if(type === 'delete') deleteProject(project);
@@ -650,6 +705,28 @@
         if(next < 0 || !options.length) return;
         event.preventDefault();
         selectArticleTemplate(options[next].dataset.templateId, {focus:true});
+    });
+
+    articleCategoryFilters?.addEventListener('click', event => {
+        const tab = event.target.closest('[data-article-filter]');
+        if(!tab || tab.dataset.articleFilter === state.articleFilter) return;
+        state.articleFilter = tab.dataset.articleFilter;
+        renderProjects();
+    });
+
+    articleCategoryFilters?.addEventListener('keydown', event => {
+        const index = articleCategoryTabs.indexOf(event.target);
+        if(index < 0) return;
+        const length = articleCategoryTabs.length;
+        let next;
+        if(event.key === 'ArrowRight') next = (index + 1) % length;
+        else if(event.key === 'ArrowLeft') next = (index - 1 + length) % length;
+        else if(event.key === 'Home') next = 0;
+        else if(event.key === 'End') next = length - 1;
+        else return;
+        event.preventDefault();
+        articleCategoryTabs[next].click();
+        articleCategoryTabs[next].focus();
     });
 
     document.getElementById('studioProjectSearch')?.addEventListener('input', event => { state.query = event.target.value || ''; renderProjects(); });

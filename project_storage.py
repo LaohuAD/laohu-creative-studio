@@ -23,7 +23,7 @@ MEDIA_EXTENSIONS = {
     "image": {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".svg"},
     "video": {".mp4", ".webm", ".mov", ".m4v", ".avi", ".mkv", ".flv"},
     "audio": {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"},
-    "text": {".txt", ".md", ".markdown", ".html", ".json", ".csv", ".yaml", ".yml", ".log"},
+    "text": {".txt", ".srt", ".vtt", ".md", ".markdown", ".html", ".json", ".csv", ".yaml", ".yml", ".log"},
 }
 RUN_STATUS_TRANSITIONS = {
     "validated": {"queued", "submitted", "failed", "cancelled"},
@@ -116,7 +116,9 @@ class ProjectStorage:
         self.canvas_task_index_path = self.indexes_dir / "canvas_tasks.json"
         self.manifest_path = self.data_dir / "storage_manifest.json"
         self._lock = threading.RLock()
-        self._canvas_task_read_cache = None
+        self._index_lookup_cache = {}
+        self._startup_task_statuses = None
+        self.check_project_references = None
 
     def layout(self) -> dict[str, Path]:
         return {
@@ -185,8 +187,7 @@ class ProjectStorage:
         value["version"] = SCHEMA_VERSION
         value["updated_at"] = now_ms()
         self._write_json(path, value)
-        if path == self.canvas_task_index_path:
-            self._canvas_task_read_cache = None
+        self._index_lookup_cache.pop(path, None)
 
     @staticmethod
     def _snapshot_key(value: Any) -> str:
@@ -377,22 +378,60 @@ class ProjectStorage:
         task_id = str(task_id or "").strip()
         if not task_id:
             return None
+        return self._lookup_index_item(self.canvas_task_index_path, task_id)
+
+    @staticmethod
+    def _index_signature(path):
+        try:
+            stat = path.stat()
+            return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+        except FileNotFoundError:
+            return None
+
+    def _lookup_index_item(self, path: Path, item_id: str, project=None) -> dict[str, Any] | None:
         with self._lock:
-            try:
-                stat = self.canvas_task_index_path.stat()
-                signature = (stat.st_dev, stat.st_ino, stat.st_size,
-                             stat.st_mtime_ns, stat.st_ctime_ns)
-            except FileNotFoundError:
-                signature = None
-            if self._canvas_task_read_cache is None or self._canvas_task_read_cache[0] != signature:
-                index = self._load_index(self.canvas_task_index_path)
+            signature = self._index_signature(path)
+            cached = self._index_lookup_cache.get(path)
+            if cached is None or cached[0] != signature:
+                index = self._load_index(path)
                 by_id = {}
                 for entry in index["items"]:
                     by_id.setdefault(entry.get("id"), entry)
-                self._canvas_task_read_cache = (signature, by_id)
-            item = self._canvas_task_read_cache[1].get(task_id)
+                cached = self._index_lookup_cache[path] = (signature, by_id)
+            item = cached[1].get(item_id)
             # Callers may edit nested private snapshots; never expose the cache.
+            if item is not None and project is not None:
+                item = project(item)
             return copy.deepcopy(item) if item else None
+
+    @staticmethod
+    def _settings_task_status(item):
+        if not item.get("hypit_source_recipe_fingerprint"):
+            return None
+        fields = ("id", "canvas_id", "node_id", "created_at", "status", "error",
+                  "hypit_source_node_id", "hypit_source_recipe_fingerprint", "hypit_supported_output_slots")
+        status = {key: item[key] for key in fields if key in item}
+        result = item.get("result")
+        media = result.get("media") if isinstance(result, dict) else None
+        if isinstance(media, list):
+            refs = []
+            for entry in media:
+                if not isinstance(entry, dict):
+                    continue
+                ref = {key: entry[key] for key in ("kind", "media_type", "result_id", "resultId") if key in entry}
+                if "/api/results/" in str(entry.get("url") or ""):
+                    ref["url"] = entry["url"]
+                refs.append(ref)
+            status["result"] = {"media": refs}
+        return status
+
+    def get_settings_canvas_task(self, task_id):
+        with self._lock:
+            cached = self._startup_task_statuses
+            if cached and cached[0] == self._index_signature(self.canvas_task_index_path):
+                return copy.deepcopy(cached[1].get(task_id))
+            self._startup_task_statuses = None
+            return self._lookup_index_item(self.canvas_task_index_path, task_id, self._settings_task_status)
 
     def update_canvas_task(self, task_id: str, **changes: Any) -> dict[str, Any]:
         task_id = str(task_id or "").strip()
@@ -417,6 +456,7 @@ class ProjectStorage:
     def recover_interrupted_canvas_tasks(self) -> list[dict[str, Any]]:
         recovered = []
         with self._lock:
+            signature = self._index_signature(self.canvas_task_index_path)
             index = self._load_index(self.canvas_task_index_path)
             for item in index["items"]:
                 if str(item.get("status") or "") not in {"queued", "running"}:
@@ -430,6 +470,15 @@ class ProjectStorage:
                 recovered.append(dict(item))
             if recovered:
                 self._save_index(self.canvas_task_index_path, index)
+            elif signature == self._index_signature(self.canvas_task_index_path):
+                # Startup already scanned every task. Retain only the fields used by
+                # settings-canvas status checks, without retaining private snapshots.
+                summaries = {}
+                for item in index["items"]:
+                    task_id = item.get("id")
+                    if task_id and task_id not in summaries:
+                        summaries[task_id] = self._settings_task_status(item)
+                self._startup_task_statuses = signature, summaries
         return recovered
 
     def _asset_relative(self, path: Path) -> str:
@@ -464,6 +513,82 @@ class ProjectStorage:
             if not candidate.exists() or (candidate.is_file() and sha256_file(candidate) == digest):
                 return candidate
             index += 1
+
+    def _matching_file(self, records, digest):
+        for record in records:
+            if record.get("sha256") == digest and record.get("path"):
+                path = self._asset_path(record["path"])
+                if path.is_file() and path.resolve().is_relative_to(self.assets_dir.resolve()):
+                    return path
+        return None
+
+    @staticmethod
+    def link_media(source: Path, target: Path) -> None:
+        """Expose immutable media under a second required name without copying bytes."""
+        try:
+            os.link(source, target)
+        except FileExistsError:
+            if not target.is_file() or target.is_symlink() or (
+                not source.samefile(target) and sha256_file(source) != sha256_file(target)
+            ):
+                raise StorageError("同名文件内容不同，请检查素材目录")
+        except OSError as exc:
+            raise StorageError("无法建立素材硬链接，请确认素材与工程在同一支持硬链接的工作盘") from exc
+
+    def register_motion_file(self, source, name, *, project_id, role, expected_hash=""):
+        """Native imports and completed renders publish by rename/link, never in-place."""
+        digest = sha256_file(source)
+        if expected_hash and digest != expected_hash:
+            raise StorageError("动画输入内容与原生素材指纹不符")
+        kind = media_kind(name)
+        result = role == "export"
+        with self._lock:
+            indexes = [(self.result_index_path, True), (self.material_index_path, False)]
+            if not result:
+                indexes.reverse()
+            shared = source
+            for index_path, is_result in indexes:
+                index = self._load_index(index_path)
+                for item in index["items"]:
+                    if item.get("sha256") != digest or not self._matching_file([item], digest):
+                        continue
+                    if result and not is_result:
+                        shared = self._asset_path(item["path"])
+                        break
+                    return self._motion_receipt(index_path, index, item, project_id, role, is_result, False)
+            index_path, is_result = indexes[0]
+            index = self._load_index(index_path)
+            directory = self.results_dir / kind if result else self.materials_dir / "temporary" / kind
+            directory.mkdir(parents=True, exist_ok=True)
+            target = self._readable_target(directory, name, digest)
+            self.link_media(shared, target)
+            timestamp = now_ms()
+            item = dict(id=("res_" if result else "mat_") + digest[:24], sha256=digest,
+                        path=self._asset_relative(target), display_name=name, original_name=name,
+                        kind=kind, mime=mimetypes.guess_type(name)[0] or "application/octet-stream",
+                        size=source.stat().st_size, created_at=timestamp, updated_at=timestamp,
+                        source_module="motion", source_project_id=project_id)
+            if not result:
+                item.update(scopes=["temporary"], folder="", caption="", classification={})
+            existing = next((row for row in index["items"] if row["id"] == item["id"]), None)
+            if existing:
+                if existing.get("sha256") != digest:
+                    raise StorageError("素材标识冲突，请核对共享索引")
+                existing["path"] = item["path"]
+                item = existing
+            else:
+                index["items"].append(item)
+            return self._motion_receipt(index_path, index, item, project_id, role, is_result, True)
+
+    def _motion_receipt(self, index_path, index, item, project_id, role, is_result, changed):
+        if role == "export":
+            projects = item.setdefault("motion_exports", [])
+            if project_id not in projects:
+                projects.append(project_id)
+                changed = True
+        if changed:
+            self._save_index(index_path, index)
+        return {**item, "url": (self.result_url if is_result else self.material_url)(item["id"])}
 
     def _material_target(self, scope: str, kind: str, filename: str, digest: str) -> Path:
         directory = self.materials_dir / scope / kind
@@ -588,6 +713,7 @@ class ProjectStorage:
         scope: str = "temporary",
         content_type: str = "",
         folder: str = "",
+        source_canvas_id: str = "",
     ) -> dict[str, Any]:
         if scope not in MATERIAL_SCOPES:
             raise StorageError("未知素材范围")
@@ -624,7 +750,11 @@ class ProjectStorage:
             material_id = f"mat_{digest[:24]}"
             target = self._material_target(scope, kind, original, digest)
             if not target.exists():
-                target.write_bytes(content)
+                shared = self._matching_file(self._load_index(self.result_index_path)["items"], digest)
+                if shared:
+                    self.link_media(shared, target)
+                else:
+                    target.write_bytes(content)
             timestamp = now_ms()
             item = {
                 "id": material_id,
@@ -642,6 +772,8 @@ class ProjectStorage:
                 "created_at": timestamp,
                 "updated_at": timestamp,
             }
+            if source_canvas_id:
+                item.update(source_module="canvas", source_project_id=source_canvas_id)
             index["items"].append(item)
             self._save_index(self.material_index_path, index)
             value = dict(item)
@@ -763,6 +895,8 @@ class ProjectStorage:
                 raise StorageError("素材仍被画布引用，不能删除")
             scopes = set(item.get("scopes") or [])
             scopes.discard(scope)
+            if not scopes and self.check_project_references:
+                self.check_project_references([material_id])
             old_relative = str(item.get("path") or "")
             if scopes:
                 item["scopes"] = sorted(scopes)
@@ -792,8 +926,7 @@ class ProjectStorage:
             return {"id": material_id, "removed_scope": scope, "deleted_file": not scopes and item not in index["items"]}
 
     def get_result(self, result_id: str) -> dict[str, Any] | None:
-        index = self._load_index(self.result_index_path)
-        return next((dict(item) for item in index["items"] if item.get("id") == result_id), None)
+        return self._lookup_index_item(self.result_index_path, result_id)
 
     def result_path(self, result_id: str) -> Path | None:
         item = self.get_result(result_id)
@@ -846,13 +979,15 @@ class ProjectStorage:
                 value = dict(item)
                 value["url"] = self.result_url(result_id)
                 return value
-            item["source_canvas"] = {
+            next_source = {
                 "id": canvas_id,
                 "title": str((canvas or {}).get("title") or current.get("title") or "未命名画布")[:120],
                 "kind": str((canvas or {}).get("kind") or current.get("kind") or "smart"),
             }
-            item["updated_at"] = now_ms()
-            self._save_index(self.result_index_path, index)
+            if current != next_source:
+                item["source_canvas"] = next_source
+                item["updated_at"] = now_ms()
+                self._save_index(self.result_index_path, index)
             value = dict(item)
             value["url"] = self.result_url(result_id)
             return value
@@ -934,18 +1069,28 @@ class ProjectStorage:
         name = safe_name(display_name or source_path.name, "结果")
         extension = source_path.suffix.lower() or Path(name).suffix.lower() or ".bin"
         kind = media_kind(name or source_path.name)
-        target = self._readable_target(self.results_dir / kind, name if Path(name).suffix else f"{name}{extension}", digest)
         with self._lock:
+            target = self._readable_target(self.results_dir / kind, name if Path(name).suffix else f"{name}{extension}", digest)
             index = self._load_index(self.result_index_path)
-            physical = next((item for item in index["items"] if item.get("sha256") == digest and item.get("path")), None)
+            if move and source_path.is_relative_to(self.assets_dir):
+                relative = self._asset_relative(source_path)
+                move = not self._path_referenced_elsewhere(
+                    relative, result_items=index["items"],
+                    material_items=self._load_index(self.material_index_path)["items"])
+            physical = self._matching_file(index["items"], digest)
             if physical:
-                target = self._asset_path(physical["path"])
+                target = physical
                 if move and source_path != target:
                     source_path.unlink(missing_ok=True)
             else:
                 target.parent.mkdir(parents=True, exist_ok=True)
             if not physical and source_path != target.absolute():
-                if move:
+                shared = self._matching_file(self._load_index(self.material_index_path)["items"], digest)
+                if shared:
+                    self.link_media(shared, target)
+                    if move and source_path != shared:
+                        source_path.unlink(missing_ok=True)
+                elif move:
                     shutil.move(str(source_path), str(target))
                 else:
                     shutil.copy2(source_path, target)
@@ -974,13 +1119,28 @@ class ProjectStorage:
         path = Path(source).resolve()
         if not path.is_file() or not path.is_relative_to(self.results_dir.resolve()):
             raise StorageError("只能登记生成结果目录内的真实文件")
+        signature = self._index_signature(path)
         digest = sha256_file(path)
         name = safe_name(display_name or path.name, "结果")
         with self._lock:
             index = self._load_index(self.result_index_path)
             item = next((entry for entry in index['items'] if entry.get('sha256') == digest
                          and entry.get('path') and self._asset_path(entry['path']).is_file()), None)
-            if item is None:
+            shared = (self._asset_path(item["path"]) if item else
+                      self._matching_file(self._load_index(self.material_index_path)["items"], digest))
+            if shared and not path.samefile(shared):
+                # Registered build outputs are published immutable files. Keep the
+                # native manifest's filename while referencing the existing bytes.
+                alias = path.with_name("." + uuid.uuid4().hex + ".link")
+                try:
+                    self.link_media(shared, alias)
+                    if self._index_signature(path) != signature or sha256_file(shared) != digest:
+                        raise StorageError("共享文件已变化，请重新核对并登记结果")
+                    os.replace(alias, path)
+                finally:
+                    alias.unlink(missing_ok=True)
+            new_record = item is None
+            if new_record:
                 item = {'id': f'res_{uuid.uuid4().hex[:24]}', 'sha256': digest,
                         'display_name': name, 'original_name': path.name, 'kind': media_kind(name),
                         'mime': mimetypes.guess_type(name)[0] or 'application/octet-stream',
@@ -988,6 +1148,14 @@ class ProjectStorage:
                         'created_at': now_ms(), 'updated_at': now_ms()}
                 item.update({key: str(metadata[key]) for key in ('source_module', 'source_project_id', 'source_build_id') if key in metadata})
                 index['items'].append(item)
+            key = {field: str(metadata[field]) for field in ("source_module", "source_project_id") if metadata.get(field)}
+            changed = new_record
+            if len(key) == 2 and not all(item.get(k) == v for k,v in key.items()):
+                origins = item.setdefault("project_origins", [])
+                if key not in origins:
+                    origins.append(key)
+                    changed = True
+            if changed:
                 self._save_index(self.result_index_path, index)
             return {**item, 'url': self.result_url(item['id'])}
 
@@ -1112,6 +1280,8 @@ class ProjectStorage:
             item = next((entry for entry in index["items"] if entry.get("id") == result_id), None)
             if not item:
                 return False
+            if self.check_project_references:
+                self.check_project_references([result_id])
             remaining = [entry for entry in index["items"] if entry.get("id") != result_id]
             shared_path = str(item.get("path") or "")
             index["items"] = remaining

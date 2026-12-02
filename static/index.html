@@ -29,18 +29,18 @@
     <script>
         (function(){
             try {
-                var preferenceKey='studio_theme_preference_v1';
-                var knownThemeIds=['studio-violet','sunlit','vermilion','forest','classic'];
-                var saved=localStorage.getItem(preferenceKey), preference=null;
+                var preferenceKey='studio_theme_selection_v1';
+                var knownThemeIds=['lamplit-bindery','tidal-atlas','crimson-court','peapod-garden'];
+                var saved=localStorage.getItem(preferenceKey)??localStorage.getItem('studio_theme_preference_v1'), preference=null;
                 try { preference=saved?JSON.parse(saved):null; } catch(e) {}
                 var valid=preference && preference.version===1 && ['light','dark','system'].includes(preference.appearance);
                 if(!valid) {
                     var old=localStorage.getItem('studio_theme'), legacy=localStorage.getItem('canvas_theme');
                     var appearance=old==='dark'||old==='light'?old:legacy==='dark'||legacy==='light'?legacy:'light';
-                    preference={version:1,themeId:'studio-violet',appearance:appearance};
+                    preference={version:1,themeId:'lamplit-bindery',appearance:appearance};
                     if(saved===null) { try { localStorage.setItem(preferenceKey,JSON.stringify(preference)); } catch(e) {} }
                 }
-                var themeId=knownThemeIds.includes(preference.themeId)?preference.themeId:'studio-violet';
+                var themeId=knownThemeIds.includes(preference.themeId)?preference.themeId:'lamplit-bindery';
                 var mode=['light','dark','system'].includes(preference.appearance)?preference.appearance:'light';
                 var theme=mode==='system'?(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):mode;
                 var root=document.documentElement;
@@ -52,7 +52,7 @@
         })();
     </script>
     <script src="/static/vendor/js/tailwindcss-cdn.js?v=2026.08.17.1786430759"></script>
-    <script src="/static/js/theme.js?v=2026.10.04.theme-1"></script>
+    <script src="/static/js/theme.js?v=2026.11.19.garden"></script>
     <script src="/static/js/i18n.js?v=2026.08.17.1787068901"></script>
     <style>
         @import url('/static/vendor/css/fonts.css?v=2026.08.17.1786430759');
@@ -143,7 +143,12 @@
         }
 
         .app-shell {
-            display: flex;
+            --sidebar-compact: 80px;
+            --sidebar-open: 220px;
+            display: grid;
+            /* 两列共享侧栏的实际宽度，悬停、固定和收起时项目页都贴着侧栏移动。 */
+            grid-template-columns: max-content minmax(0, 1fr);
+            grid-template-rows: minmax(0, 1fr);
             width: 100%;
             height: 100vh;
             background: var(--bg);
@@ -151,10 +156,10 @@
             transition: background 0.3s;
         }
 
-        /* 侧边栏 */
         .sidebar {
-            width: 80px;
-            min-width: 80px;
+            --sidebar-motion: 180ms cubic-bezier(.2, .7, .2, 1);
+            justify-self: start;
+            width: var(--sidebar-compact);
             height: 100vh;
             max-height: 100vh;
             background: var(--sidebar-bg);
@@ -162,14 +167,17 @@
             flex-direction: column;
             align-items: center;
             border-right: 1px solid var(--border);
-            padding: 40px 0;
-            transition: width 0.5s var(--fluid-ease) 0.5s, background 0.3s, border-color 0.3s;
+            padding: 12px;
+            gap: 10px;
+            transition: width var(--sidebar-motion), background 0.3s, border-color 0.3s;
             z-index: 50;
-            overflow: hidden;
+            overflow-x: hidden;
+            overflow-y: auto;
+            overscroll-behavior: contain;
         }
 
-        .sidebar:hover {
-            width: 220px;
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) {
+            width: var(--sidebar-open);
             transition-delay: 0s;
         }
 
@@ -202,10 +210,10 @@
             cursor: pointer;
             flex: 0 0 auto;
             /* 仅保留 hover 真正会用到的属性过渡，避免 transition: all 因首屏属性补齐被意外触发 */
-            transition: transform 0.6s var(--fluid-ease) 0.5s, border-radius 0.6s var(--fluid-ease) 0.5s, border-color 0.3s, background-color .18s, box-shadow .2s;
+            transition: transform var(--sidebar-motion), border-radius var(--sidebar-motion), border-color 0.3s, background-color .18s, box-shadow .2s;
         }
 
-        .sidebar:hover .logo-ring {
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .logo-ring {
             transform: rotate(90deg);
             border-radius: 50%;
             transition-delay: 0s;
@@ -229,7 +237,7 @@
             transition-delay: 0s;
         }
 
-        .sidebar:hover .logo-ring:active {
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .logo-ring:active {
             transform: rotate(90deg) scale(.94);
         }
 
@@ -249,14 +257,13 @@
             justify-content: flex-start;
             border-radius: 16px;
             cursor: pointer;
-            /* 只对 width 做带延迟的过渡（侧栏悬停展开效果）；background/color 不参与过渡，避免 active 切换时底色"流动" */
-            transition: width 0.3s var(--fluid-ease) 0.5s;
+            transition: width var(--sidebar-motion);
             color: var(--muted);
             overflow: hidden;
             padding-left: 12px;
         }
 
-        .sidebar:hover .nav-item {
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .nav-item {
             width: 190px;
             transition-delay: 0s;
         }
@@ -278,12 +285,11 @@
             font-weight: 600;
             font-size: 14px;
             white-space: nowrap;
-            transition: opacity 0.3s 0.5s;
+            transition: opacity var(--sidebar-motion);
         }
 
-        .sidebar:hover .nav-text {
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .nav-text {
             opacity: 1;
-            transition-delay: 0.1s;
         }
 
         .nav-fold-toggle {
@@ -302,10 +308,10 @@
             justify-content: flex-start;
             cursor: pointer;
             overflow: hidden;
-            transition: width 0.3s var(--fluid-ease) 0.5s, background-color 0.2s, color 0.2s, border-color 0.2s;
+            transition: width var(--sidebar-motion), background-color 0.2s, color 0.2s, border-color 0.2s;
         }
 
-        .sidebar:hover .nav-fold-toggle {
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .nav-fold-toggle {
             width: 190px;
             transition-delay: 0s;
         }
@@ -347,7 +353,7 @@
 
         .sidebar nav {
             width: 100%;
-            min-height: 0;
+            min-height: 54px;
             flex: 1 1 auto;
             overflow-y: auto;
             overflow-x: hidden;
@@ -355,7 +361,6 @@
             flex-direction: column;
             align-items: center;
             padding: 0 0 6px;
-            overscroll-behavior: contain;
             scrollbar-gutter: stable;
             -webkit-overflow-scrolling: touch;
             scrollbar-width: thin;
@@ -508,34 +513,12 @@
         /* 作者组件 */
         .author-box {
             width: 100%;
-            height: 60px;
-            flex: 0 0 60px;
+            flex: 0 0 auto;
             position: relative;
             display: flex;
             align-items: center;
             justify-content: center;
             overflow: hidden;
-        }
-
-        .sidebar:hover
-
-        .sidebar:hover
-
-        .author-content-wrap {
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            opacity: 0;
-            transform: scale(0.9);
-            transition: all 0.4s var(--fluid-ease) 0s;
-            pointer-events: none;
-        }
-
-        .sidebar:hover .author-content-wrap {
-            opacity: 1;
-            transform: scale(1);
-            transition-delay: 0.2s;
-            pointer-events: auto;
         }
 
         .author-name-lite {
@@ -545,7 +528,8 @@
             color: var(--author-name);
         }
 
-        .social-row-lite { display: flex; gap: 12px; }
+        /* 保留两排图标的空间，悬停切成一排时上方按钮不会跳位。 */
+        .social-row-lite { min-height: 44px; align-content: center; }
 
         .social-icon-lite {
             color: var(--social-icon);
@@ -569,18 +553,19 @@
         }
 
         .side-pill {
+            grid-template-columns:18px 0 0;
             width:44px;
             height:34px;
             border-radius:999px;
             background: transparent;
             border: 1px solid var(--border);
             color: var(--muted);
-            display: flex;
+            display: grid;
             align-items: center;
             justify-content: center;
             cursor: pointer;
             /* 只过渡 hover/激活会改的属性，避免 all 触发延迟 */
-            transition: width 0.3s var(--fluid-ease) 0.5s, gap 0.3s var(--fluid-ease) 0.5s, background-color 0.2s, color 0.2s, border-color 0.2s;
+            transition: width var(--sidebar-motion), grid-template-columns var(--sidebar-motion), gap var(--sidebar-motion), background-color 0.2s, color 0.2s, border-color 0.2s;
             flex-shrink: 0;
             overflow:hidden;
             gap:6px;
@@ -588,7 +573,7 @@
             position:relative;
         }
 
-        .sidebar:hover .side-pill {
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .side-pill {
             width: 170px;
             transition-delay: 0s;
         }
@@ -653,13 +638,11 @@
             opacity: 0;
             max-width: 0;
             overflow: hidden;
-            transition: opacity 0.3s 0.5s, max-width 0.3s var(--fluid-ease) 0.5s, transform .22s var(--fluid-ease);
+            transition: opacity var(--sidebar-motion), max-width var(--sidebar-motion), transform .22s var(--fluid-ease);
         }
-        .sidebar:hover .settings-fold-chevron,
-        .sidebar.is-pinned .settings-fold-chevron {
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .settings-fold-chevron {
             opacity: .72;
             max-width: 16px;
-            transition-delay: .15s, .15s, 0s;
         }
         .settings-fold-toggle[aria-expanded="true"] .settings-fold-chevron {
             transform: rotate(180deg);
@@ -689,16 +672,15 @@
             letter-spacing:.02em;
             white-space:nowrap;
             overflow:hidden;
-            transition: opacity 0.3s 0.5s, max-width 0.3s var(--fluid-ease) 0.5s;
+            transition: opacity var(--sidebar-motion), max-width var(--sidebar-motion);
         }
-        .sidebar:hover .side-pill-text {
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .side-pill-text {
             opacity:1;
             max-width:120px;
-            transition-delay:.15s;
         }
         /* 折叠态去除 gap，避免图标被推偏 */
         .side-pill { gap:0; }
-        .sidebar:hover .side-pill { gap:6px; }
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .side-pill { gap:6px; }
 
         .project-version-badge {
             width:44px;
@@ -717,20 +699,20 @@
             white-space:nowrap;
             overflow:hidden;
             cursor:pointer;
-            transition:width 0.3s var(--fluid-ease) 0.5s, color .2s, border-color .2s, background-color .2s;
+            transition:width var(--sidebar-motion), color .2s, border-color .2s, background-color .2s;
         }
         .project-version-badge:hover { color:var(--text); border-color:var(--studio-accent); }
         .project-version-badge.checking { opacity:.6; animation:badge-pulse 1s ease-in-out infinite; }
         @keyframes badge-pulse { 0%,100%{opacity:.5;} 50%{opacity:1;} }
 
-        .sidebar:hover .project-version-badge {
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .project-version-badge {
             width:170px;
             transition-delay:0s;
         }
 
         .project-version-full { display:none; }
-        .sidebar:hover .project-version-compact { display:none; }
-        .sidebar:hover .project-version-full { display:inline; }
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .project-version-compact { display:none; }
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .project-version-full { display:inline; }
 
         .update-now-btn {
             display:none;
@@ -747,27 +729,27 @@
             font-size:9px;
             font-weight:900;
             overflow:hidden;
-            transition:width 0.3s var(--fluid-ease) 0.5s, background-color .2s, color .2s, border-color .2s;
+            transition:width var(--sidebar-motion), background-color .2s, color .2s, border-color .2s;
         }
         .update-now-btn.show { display:flex; }
-        .sidebar:hover .update-now-btn { width:170px; transition-delay:0s; }
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .update-now-btn { width:170px; transition-delay:0s; }
         .update-now-btn:hover { background:#16a34a; color:#fff; border-color:#16a34a; }
         .update-now-btn[disabled] { opacity:.7; cursor:wait; }
         .update-now-btn svg { display:none; width:14px; height:14px; flex:0 0 auto; }
-        .sidebar:hover .update-now-btn svg { display:block; }
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .update-now-btn svg { display:block; }
         .update-now-text {
             opacity:1;
             max-width:42px;
             white-space:nowrap;
             overflow:hidden;
-            transition: opacity 0.3s 0.5s, max-width 0.3s var(--fluid-ease) 0.5s;
+            transition: opacity var(--sidebar-motion), max-width var(--sidebar-motion);
         }
         .update-action-prefix { display:none; }
         .update-version-full { display:none; }
-        .sidebar:hover .update-version-compact { display:none; }
-        .sidebar:hover .update-version-full { display:inline; }
-        .sidebar:hover .update-action-prefix { display:inline; }
-        .sidebar:hover .update-now-text { max-width:130px; transition-delay:.15s; }
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .update-version-compact { display:none; }
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .update-version-full { display:inline; }
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .update-action-prefix { display:inline; }
+        .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .update-now-text { max-width:130px; }
         .update-now-btn.show + .project-version-badge { display:none; }
         html.theme-dark .update-now-btn,
         body.theme-dark .update-now-btn {
@@ -784,19 +766,11 @@
 
         @media (max-height: 760px) {
             .sidebar {
-                padding: 18px 0 14px;
-                overflow-y:hidden;
-                overflow-x:hidden;
-                overscroll-behavior:contain;
                 -webkit-overflow-scrolling:touch;
                 scrollbar-width:thin;
                 scrollbar-color:rgba(148,163,184,.34) transparent;
             }
             .sidebar nav {
-                flex:1 1 auto;
-                min-height:0;
-                overflow-y:auto;
-                overflow-x:hidden;
                 padding-bottom:0;
             }
             .logo-ring { margin-bottom: 16px !important; }
@@ -833,21 +807,10 @@
             }
             .project-version-badge { width:40px; min-height:16px; font-size:8px; }
             .update-now-btn.show { min-height:22px; width:48px; }
-            .author-box {
-                height:32px;
-                flex-basis:32px;
-            }
         }
 
         @media (max-height: 660px) {
-            .sidebar { padding: 12px 0; }
-            .sidebar nav {
-                flex:1 1 auto;
-                min-height:0;
-                overflow-y:auto;
-                overflow-x:hidden;
-                padding-bottom:0;
-            }
+            .sidebar { padding-block: 8px; gap: 6px; }
             .logo-ring {
                 width:32px;
                 height:32px;
@@ -878,10 +841,6 @@
                 height:30px;
                 flex-basis:30px;
                 width:38px;
-            }
-            .author-box {
-                height:28px;
-                flex-basis:28px;
             }
             .side-pill svg { width:15px; height:15px; }
             .project-version-badge { width:38px; min-height:16px; font-size:8px; }
@@ -1309,10 +1268,6 @@
             }
         }
 
-        .sidebar.is-pinned {
-            width: 220px;
-            transition-delay: 0s;
-        }
         .sidebar.is-pinned .logo-ring {
             transform: rotate(90deg);
             border-radius: 50%;
@@ -1330,107 +1285,6 @@
         .sidebar.is-pinned .logo-ring:focus-visible {
             box-shadow: 0 0 0 5px rgba(148, 163, 184, .14);
         }
-        .sidebar.is-pinned .nav-item,
-        .sidebar.is-pinned .nav-fold-toggle {
-            width: 190px;
-            transition-delay: 0s;
-        }
-        .sidebar.is-pinned .nav-text {
-            opacity: 1;
-            transition-delay: 0.1s;
-        }
-        .sidebar.is-pinned
-        .sidebar.is-pinned
-        .sidebar.is-pinned .author-content-wrap {
-            opacity: 1;
-            transform: scale(1);
-            transition-delay: 0.2s;
-            pointer-events: auto;
-        }
-        .sidebar.is-pinned .side-pill {
-            width: 170px;
-            gap: 6px;
-            transition-delay: 0s;
-        }
-        .sidebar.is-pinned .side-pill-text {
-            opacity: 1;
-            max-width: 120px;
-            transition-delay: .15s;
-        }
-        .sidebar.is-pinned .project-version-badge,
-        .sidebar.is-pinned .update-now-btn {
-            width: 170px;
-            transition-delay: 0s;
-        }
-        .sidebar.is-pinned .project-version-compact,
-        .sidebar.is-pinned .update-version-compact {
-            display: none;
-        }
-        .sidebar.is-pinned .project-version-full,
-        .sidebar.is-pinned .update-version-full,
-        .sidebar.is-pinned .update-action-prefix {
-            display: inline;
-        }
-        .sidebar.is-pinned .update-now-btn svg {
-            display: block;
-        }
-        .sidebar.is-pinned .update-now-text {
-            max-width: 130px;
-            transition-delay: .15s;
-        }
-
-        .sidebar.is-collapsing:hover {
-            width: 80px;
-        }
-        .sidebar.is-collapsing:hover .logo-ring {
-            transform: none;
-            border-radius: 12px;
-            background: transparent;
-        }
-        .sidebar.is-collapsing:hover .nav-item,
-        .sidebar.is-collapsing:hover .nav-fold-toggle {
-            width: 48px;
-        }
-        .sidebar.is-collapsing:hover .nav-text {
-            opacity: 0;
-        }
-        .sidebar.is-collapsing:hover
-        .sidebar.is-collapsing:hover
-        .sidebar.is-collapsing:hover .author-content-wrap {
-            opacity: 0;
-            transform: scale(0.9);
-            pointer-events: none;
-        }
-        .sidebar.is-collapsing:hover .side-pill {
-            width: 44px;
-            gap: 0;
-        }
-        .sidebar.is-collapsing:hover .side-pill-text {
-            opacity: 0;
-            max-width: 0;
-        }
-        .sidebar.is-collapsing:hover .project-version-badge {
-            width: 44px;
-        }
-        .sidebar.is-collapsing:hover .project-version-compact,
-        .sidebar.is-collapsing:hover .update-version-compact {
-            display: inline;
-        }
-        .sidebar.is-collapsing:hover .project-version-full,
-        .sidebar.is-collapsing:hover .update-version-full,
-        .sidebar.is-collapsing:hover .update-action-prefix {
-            display: none;
-        }
-        .sidebar.is-collapsing:hover .update-now-btn {
-            width: 56px;
-        }
-        .sidebar.is-collapsing:hover .update-now-btn svg {
-            display: none;
-        }
-        .sidebar.is-collapsing:hover .update-now-text {
-            max-width: 42px;
-        }
-
         /* 侧栏用固定图标列，避免标签字数改变中心线。 */
         .sidebar .author-box { width:100%; overflow:visible; }
         .sidebar .author-content-wrap { width:100%; opacity:1; transform:none; pointer-events:auto; align-items:center; }
@@ -1445,8 +1299,12 @@
         .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .side-pill-text { text-align:left; }
         .sidebar:is(:hover,.is-pinned):not(.is-collapsing) .side-pill > svg:first-child { justify-self:center; }
         .sidebar .settings-fold-chevron { margin:0; }
+        @media (prefers-reduced-motion: reduce) {
+            .sidebar { --sidebar-motion: 0s linear; }
+            html:not(.studio-route-booting) .sidebar { animation: none; }
+        }
     </style>
-    <link rel="stylesheet" href="/static/css/studio-theme-palettes.css?v=2026.10.04.theme-1">
+    <link rel="stylesheet" href="/static/css/studio-theme-palettes.css?v=2026.11.19.garden">
     <link rel="stylesheet" href="/static/css/studio-ui-polish.css?v=2026.10.04.theme-1">
 </head>
 
@@ -1472,9 +1330,13 @@
                     <svg class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="m10 8 6 4-6 4z"></path></svg>
                     <span class="nav-text" data-i18n="nav.hypit">视频克隆</span>
                 </div>
+                <div class="nav-item" id="nav-motion" onclick="switchUI(this, 'motion')">
+                    <svg class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M7 3v18M17 3v18M3 8h4m-4 8h4m10-8h4m-4 8h4M7 12h10"></path></svg>
+                    <span class="nav-text" data-i18n="nav.motion">动画制作</span>
+                </div>
                 <div class="nav-item" id="nav-article" onclick="switchUI(this, 'article')">
                     <svg class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4.5A2.5 2.5 0 0 1 7.5 2H19v18H7.5A2.5 2.5 0 0 0 5 22z"></path><path d="M5 4.5v15A2.5 2.5 0 0 1 7.5 17H19"></path><path d="M9 7h6M9 10h6M9 13h4"></path></svg>
-                    <span class="nav-text" data-i18n="nav.article">公众号文章</span>
+                    <span class="nav-text" data-i18n="nav.article">文章创作</span>
                 </div>
                 <div class="nav-item" id="nav-music" onclick="switchUI(this, 'music')">
                     <svg class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>
@@ -1482,7 +1344,7 @@
                 </div>
                 <div class="nav-item" id="nav-script" onclick="switchUI(this, 'script')">
                     <svg class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h11l3 3v15H5z"></path><path d="M15 3v4h4M8 11h8M8 15h8M8 19h5"></path></svg>
-                    <span class="nav-text" data-i18n="nav.script">剧本创作</span>
+                    <span class="nav-text" data-i18n="nav.script">短剧创作</span>
                 </div>
                 <div class="nav-item" id="nav-novel" onclick="switchUI(this, 'novel')">
                     <svg class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 0 4 22z"></path><path d="M4 5.5v14A2.5 2.5 0 0 1 6.5 17H20M8 7h8M8 10h8"></path></svg>
@@ -1565,7 +1427,7 @@
 
 
                 <div class="author-content-wrap">
-                    <div class="author-name-lite"><span class="author-short">老胡</span><span class="author-full" data-i18n="studio.productName">老胡画梦枋</span></div>
+                    <div class="author-name-lite"><span class="author-short">老胡</span><span class="author-full" data-i18n="social.accounts">老胡的账号</span></div>
                     <div class="social-row-lite">
                         <a href="https://xhslink.com/m/AZo7UbSx1ef" target="_blank" rel="noopener noreferrer" class="social-icon-lite" title="跳转小红书" aria-label="跳转小红书" data-i18n-title="social.xiaohongshu">
                             <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M22.405 9.879c.002.016.01.02.07.019h.725a.797.797 0 0 0 .78-.972.794.794 0 0 0-.884-.618.795.795 0 0 0-.692.794c0 .101-.002.666.001.777zm-11.509 4.808c-.203.001-1.353.004-1.685.003a2.528 2.528 0 0 1-.766-.126.025.025 0 0 0-.03.014L7.7 16.127a.025.025 0 0 0 .01.032c.111.06.336.124.495.124.66.01 1.32.002 1.981 0 .01 0 .02-.006.023-.015l.712-1.545a.025.025 0 0 0-.024-.036zM.477 9.91c-.071 0-.076.002-.076.01a.834.834 0 0 0-.01.08c-.027.397-.038.495-.234 3.06-.012.24-.034.389-.135.607-.026.057-.033.042.003.112.046.092.681 1.523.787 1.74.008.015.011.02.017.02.008 0 .033-.026.047-.044.147-.187.268-.391.371-.606.306-.635.44-1.325.486-1.706.014-.11.021-.22.03-.33l.204-2.616.022-.293c.003-.029 0-.033-.03-.034zm7.203 3.757a1.427 1.427 0 0 1-.135-.607c-.004-.084-.031-.39-.235-3.06a.443.443 0 0 0-.01-.082c-.004-.011-.052-.008-.076-.008h-1.48c-.03.001-.034.005-.03.034l.021.293c.076.982.153 1.964.233 2.946.05.4.186 1.085.487 1.706.103.215.223.419.37.606.015.018.037.051.048.049.02-.003.742-1.642.804-1.765.036-.07.03-.055.003-.112zm3.861-.913h-.872a.126.126 0 0 1-.116-.178l1.178-2.625a.025.025 0 0 0-.023-.035l-1.318-.003a.148.148 0 0 1-.135-.21l.876-1.954a.025.025 0 0 0-.023-.035h-1.56c-.01 0-.02.006-.024.015l-.926 2.068c-.085.169-.314.634-.399.938a.534.534 0 0 0-.02.191.46.46 0 0 0 .23.378.981.981 0 0 0 .46.119h.59c.041 0-.688 1.482-.834 1.972a.53.53 0 0 0-.023.172.465.465 0 0 0 .23.398c.15.092.342.12.475.12l1.66-.001c.01 0 .02-.006.023-.015l.575-1.28a.025.025 0 0 0-.024-.035zm-6.93-4.937H3.1a.032.032 0 0 0-.034.033c0 1.048-.01 2.795-.01 6.829 0 .288-.269.262-.28.262h-.74c-.04.001-.044.004-.04.047.001.037.465 1.064.555 1.263.01.02.03.033.051.033.157.003.767.009.938-.014.153-.02.3-.06.438-.132.3-.156.49-.419.595-.765.052-.172.075-.353.075-.533.002-2.33 0-4.66-.007-6.991a.032.032 0 0 0-.032-.032zm11.784 6.896c0-.014-.01-.021-.024-.022h-1.465c-.048-.001-.049-.002-.05-.049v-4.66c0-.072-.005-.07.07-.07h.863c.08 0 .075.004.075-.074V8.393c0-.082.006-.076-.08-.076h-3.5c-.064 0-.075-.006-.075.073v1.445c0 .083-.006.077.08.077h.854c.075 0 .07-.004.07.07v4.624c0 .095.008.084-.085.084-.37 0-1.11-.002-1.304 0-.048.001-.06.03-.06.03l-.697 1.519s-.014.025-.008.036c.006.01.013.008.058.008 1.748.003 3.495.002 5.243.002.03-.001.034-.006.035-.033v-1.539zm4.177-3.43c0 .013-.007.023-.02.024-.346.006-.692.004-1.037.004-.014-.002-.022-.01-.022-.024-.005-.434-.007-.869-.01-1.303 0-.072-.006-.071.07-.07l.733-.003c.041 0 .081.002.12.015.093.025.16.107.165.204.006.431.002 1.153.001 1.153zm2.67.244a1.953 1.953 0 0 0-.883-.222h-.18c-.04-.001-.04-.003-.042-.04V10.21c0-.132-.007-.263-.025-.394a1.823 1.823 0 0 0-.153-.53 1.533 1.533 0 0 0-.677-.71 2.167 2.167 0 0 0-1-.258c-.153-.003-.567 0-.72 0-.07 0-.068.004-.068-.065V7.76c0-.031-.01-.041-.046-.039H17.93s-.016 0-.023.007c-.006.006-.008.012-.008.023v.546c-.008.036-.057.015-.082.022h-.95c-.022.002-.028.008-.03.032v1.481c0 .09-.004.082.082.082h.913c.082 0 .072.128.072.128V11.19s.003.117-.06.117h-1.482c-.068 0-.06.082-.06.082v1.445s-.01.068.064.068h1.457c.082 0 .076-.006.076.079v3.225c0 .088-.007.081.082.081h1.43c.09 0 .082.007.082-.08v-3.27c0-.029.006-.035.033-.035l2.323-.003c.098 0 .191.02.28.061a.46.46 0 0 1 .274.407c.008.395.003.79.003 1.185 0 .259-.107.367-.33.367h-1.218c-.023.002-.029.008-.028.033.184.437.374.871.57 1.303a.045.045 0 0 0 .04.026c.17.005.34.002.51.003.15-.002.517.004.666-.01a2.03 2.03 0 0 0 .408-.075c.59-.18.975-.698.976-1.313v-1.981c0-.128-.01-.254-.034-.38 0 .078-.029-.641-.724-.998z"/></svg>
@@ -1604,6 +1466,7 @@
             <iframe id="frame-api-settings" data-src="/static/api-settings.html?v=2026.08.17.1787833320" scrolling="yes"></iframe>
             <iframe id="frame-canvas" data-src="/static/canvas-list.html?v=2026.08.17.1787828134" scrolling="yes"></iframe>
             <iframe id="frame-hypit" data-src="/static/hypit-list.html" scrolling="yes"></iframe>
+            <iframe id="frame-motion" data-src="/static/motion-list.html" scrolling="yes"></iframe>
             <iframe id="frame-article" data-src="/static/article-list.html" scrolling="yes"></iframe>
             <iframe id="frame-music" data-src="/static/music-list.html" scrolling="yes"></iframe>
             <iframe id="frame-script" data-src="/static/script-list.html" scrolling="yes"></iframe>
@@ -1723,7 +1586,7 @@
         const SIDEBAR_SETTINGS_COLLAPSED_KEY = 'studio_sidebar_settings_collapsed';
         const SIDEBAR_PINNED_KEY = 'studio_sidebar_pinned';
         const DEFAULT_PAGE_ID = 'canvas';
-        const PAGE_IDS = ['canvas','asset-manager','hypit','article','music','script','novel','api-settings'];
+        const PAGE_IDS = ['canvas','asset-manager','hypit','motion','article','music','script','novel','api-settings'];
         const PROJECT_URL = 'https://github.com/LaohuAD/laohu-creative-studio';
         let appInfo = { version:'', repo_url:PROJECT_URL, version_url:'https://raw.githubusercontent.com/LaohuAD/laohu-creative-studio/main/VERSION' };
         let updateConnectivityResult = null;
@@ -1736,14 +1599,10 @@
             const sidebar = document.getElementById('studioSidebar');
             const logo = document.getElementById('sidebarLogoToggle');
             if(!sidebar) return;
-            pauseScaleInFrames();
+            const wasPinned = sidebar.classList.contains('is-pinned');
+            if (pinned !== wasPinned) pauseScaleInFrames();
+            sidebar.classList.toggle('is-collapsing', wasPinned && !pinned && sidebar.matches(':hover'));
             sidebar.classList.toggle('is-pinned', pinned);
-            if(!pinned) {
-                sidebar.classList.add('is-collapsing');
-                window.setTimeout(() => sidebar.classList.remove('is-collapsing'), 360);
-            } else {
-                sidebar.classList.remove('is-collapsing');
-            }
             if(logo) {
                 logo.setAttribute('aria-pressed', pinned ? 'true' : 'false');
                 logo.title = pinned ? '收起导航栏' : '固定导航栏';
@@ -1903,7 +1762,7 @@
 
         function syncThemeToFrame(iframe) {
             const themeApi = window.StudioTheme;
-            const preference = themeApi?.getPreference?.() || {version:1, themeId:'studio-violet', appearance:'light'};
+            const preference = themeApi?.getPreference?.() || {version:1, themeId:'lamplit-bindery', appearance:'light'};
             const theme = themeApi?.get?.() || 'light';
             try {
                 const frameUrl = iframe && new URL(iframe.src || iframe.dataset.src || '', location.href);
@@ -2116,8 +1975,7 @@
             broadcastLanguage();
             const sidebar = document.getElementById('studioSidebar');
             if(sidebar) {
-                sidebar.addEventListener('mouseenter', () => pauseScaleInFrames());
-                sidebar.addEventListener('mouseleave', () => pauseScaleInFrames());
+                sidebar.addEventListener('mouseleave', () => sidebar.classList.remove('is-collapsing'));
             }
             checkForUpdates();
         });
@@ -2689,8 +2547,8 @@
                     isEn ? 'Update prepared' : '升级准备完成',
                     (restarting
                         ? (isEn
-                            ? `Verified ${data.count || 0} files. Switching versions and checking startup; this page will reload when ready.`
-                            : `已校验 ${data.count || 0} 个文件，正在切换版本并检查启动，服务就绪后页面自动刷新。`)
+                            ? `Verified ${data.count || 0} files. Switching versions and checking startup.`
+                            : `已校验 ${data.count || 0} 个文件，正在切换版本并检查启动。`)
                         : (isEn
                             ? `Updated ${data.count || 0} files. Please restart the backend, then refresh this page.`
                             : `已更新 ${data.count || 0} 个文件。请重启后端，然后刷新页面。`)) + fallbackNote
@@ -2698,7 +2556,7 @@
                 document.getElementById('github-entry-btn')?.classList.remove('update-available');
                 btn?.classList.remove('show');
                 // 安装和就绪确认前不提前把界面版本改成目标版本。
-                if(restarting) waitForBackendAndReload(data.version);
+                if(restarting) waitForBackendReady(data.version);
             } catch(e) {
                 const msg = (e && e.name === 'AbortError')
                     ? (isEn ? 'Update preparation is taking longer than expected. Check the service log before retrying.' : '升级准备耗时较长，请先查看服务日志，勿重复提交。')
@@ -2715,16 +2573,18 @@
                 refreshUpdateButtonText();
             }
         }
-        async function waitForBackendAndReload(expectedVersion) {
+        async function waitForBackendReady(expectedVersion) {
             const deadline = Date.now() + 180 * 1000;
             await new Promise(r => setTimeout(r, 4000));
             while(Date.now() < deadline) {
                 try {
                     const r = await fetch('/api/app-info', { cache:'no-store' });
                     if(r.ok) {
-                        if(!expectedVersion) { location.reload(); return; }
-                        const status = await fetch('/api/update-status', {cache:'no-store'}).then(r=>r.json());
-                        if(status.version === expectedVersion && status.status === 'succeeded') { location.reload(); return; }
+                        const status = expectedVersion ? await fetch('/api/update-status', {cache:'no-store'}).then(r=>r.json()) : null;
+                        if(!expectedVersion || (status.version === expectedVersion && status.status === 'succeeded')) {
+                            setUpdateSummary('ok', updateUiText('服务已就绪','Service ready'), updateUiText('完成编辑后，可手动刷新页面。','Refresh the page when you finish editing.'));
+                            return;
+                        }
                         if(status.version === expectedVersion && status.status === 'rolled_back') {
                             setUpdateSummary('fail', updateUiText('已恢复旧版','Previous version restored'), updateUiText('新版启动失败，已恢复原程序。请查看升级日志。','The new version failed to start. Your previous program was restored; check the update log.'));return;
                         }
@@ -2772,7 +2632,7 @@
                 await StudioDialog.alert(isEn
                     ? `Restored ${data.count || 0} files. A safety restore point was created, and the backend is restarting.`
                     : `已还原 ${data.count || 0} 个文件，当前版本已自动保存为新的恢复点。后端正在重启。`, {type:'info'});
-                if(data.restart_scheduled) waitForBackendAndReload();
+                if(data.restart_scheduled) waitForBackendReady();
             } catch(e) {
                 await StudioDialog.alert((isEn ? 'Rollback failed: ' : '回滚失败：') + describeNetworkError(e, isEn), {type:'warning'});
             }
@@ -2855,30 +2715,29 @@
             <button type="button" data-theme-appearance="dark" aria-pressed="false" data-theme-copy-zh="深色" data-theme-copy-en="Dark">深色</button>
         </div>
         <div class="studio-theme-panel__grid" role="group" aria-label="主题列表" data-theme-aria-zh="主题列表" data-theme-aria-en="Theme choices">
-            <button class="studio-theme-card" type="button" data-theme-id="studio-violet" aria-pressed="false">
+            <button class="studio-theme-card" type="button" data-theme-id="lamplit-bindery" aria-pressed="false">
                 <span class="studio-theme-card__preview" aria-hidden="true"><span class="studio-theme-card__sidebar"></span><span class="studio-theme-card__topbar"></span><span class="studio-theme-card__canvas"></span><span class="studio-theme-card__node"></span><span class="studio-theme-card__swatches"><i data-theme-swatch="bg"></i><i data-theme-swatch="surface"></i><i data-theme-swatch="accent"></i><i data-theme-swatch="text"></i></span></span>
-                <span class="studio-theme-card__name" data-theme-copy-zh="紫色画室" data-theme-copy-en="Violet Atelier">紫色画室</span>
-                <span class="studio-theme-card__palette" data-theme-copy-zh="薰衣草紫 · 暖纸白 · 明黄" data-theme-copy-en="Lavender · warm paper · marigold">薰衣草紫 · 暖纸白 · 明黄</span>
+                <span class="studio-theme-card__name" data-theme-copy-zh="灯下书卷" data-theme-copy-en="Lamplit Pages">灯下书卷</span>
+                <span class="studio-theme-card__style" data-theme-copy-zh="暖灯书案 · 装帧卡片" data-theme-copy-en="Lamplit desk · bound cards">暖灯书案 · 装帧卡片</span>
+                <span class="studio-theme-card__palette" data-theme-copy-zh="紫檀墨 · 暖笺 · 灯金" data-theme-copy-en="Plum ink · parchment · lamplight">紫檀墨 · 暖笺 · 灯金</span>
             </button>
-            <button class="studio-theme-card" type="button" data-theme-id="sunlit" aria-pressed="false">
+            <button class="studio-theme-card" type="button" data-theme-id="tidal-atlas" aria-pressed="false">
                 <span class="studio-theme-card__preview" aria-hidden="true"><span class="studio-theme-card__sidebar"></span><span class="studio-theme-card__topbar"></span><span class="studio-theme-card__canvas"></span><span class="studio-theme-card__node"></span><span class="studio-theme-card__swatches"><i data-theme-swatch="bg"></i><i data-theme-swatch="surface"></i><i data-theme-swatch="accent"></i><i data-theme-swatch="text"></i></span></span>
-                <span class="studio-theme-card__name" data-theme-copy-zh="日光画坊" data-theme-copy-en="Sunlit Atelier">日光画坊</span>
-                <span class="studio-theme-card__palette" data-theme-copy-zh="燕麦米 · 莳萝绿 · 奶油黄" data-theme-copy-en="Oat · dill green · butter">燕麦米 · 莳萝绿 · 奶油黄</span>
+                <span class="studio-theme-card__name" data-theme-copy-zh="潮汐海图" data-theme-copy-en="Tidal Atlas">潮汐海图</span>
+                <span class="studio-theme-card__style" data-theme-copy-zh="群岛线刻 · 海图索引" data-theme-copy-en="Engraved islands · atlas index">群岛线刻 · 海图索引</span>
+                <span class="studio-theme-card__palette" data-theme-copy-zh="海蓝墨 · 象牙纸 · 航标橘" data-theme-copy-en="Marine ink · ivory · beacon orange">海蓝墨 · 象牙纸 · 航标橘</span>
             </button>
-            <button class="studio-theme-card" type="button" data-theme-id="vermilion" aria-pressed="false">
+            <button class="studio-theme-card" type="button" data-theme-id="crimson-court" aria-pressed="false">
                 <span class="studio-theme-card__preview" aria-hidden="true"><span class="studio-theme-card__sidebar"></span><span class="studio-theme-card__topbar"></span><span class="studio-theme-card__canvas"></span><span class="studio-theme-card__node"></span><span class="studio-theme-card__swatches"><i data-theme-swatch="bg"></i><i data-theme-swatch="surface"></i><i data-theme-swatch="accent"></i><i data-theme-swatch="text"></i></span></span>
-                <span class="studio-theme-card__name" data-theme-copy-zh="朱砂创作" data-theme-copy-en="Vermilion Studio">朱砂创作</span>
-                <span class="studio-theme-card__palette" data-theme-copy-zh="陶土红 · 玫瑰纸 · 麦芽金" data-theme-copy-en="Terracotta · rose paper · malt gold">陶土红 · 玫瑰纸 · 麦芽金</span>
+                <span class="studio-theme-card__name" data-theme-copy-zh="赤焰球场" data-theme-copy-en="Crimson Court">赤焰球场</span>
+                <span class="studio-theme-card__style" data-theme-copy-zh="漫画网点 · 球衣号码" data-theme-copy-en="Manga halftones · jersey numbers">漫画网点 · 球衣号码</span>
+                <span class="studio-theme-card__palette" data-theme-copy-zh="球衣红 · 暖白 · 炭黑" data-theme-copy-en="Jersey red · warm white · charcoal">球衣红 · 暖白 · 炭黑</span>
             </button>
-            <button class="studio-theme-card" type="button" data-theme-id="forest" aria-pressed="false">
+            <button class="studio-theme-card" type="button" data-theme-id="peapod-garden" aria-pressed="false">
                 <span class="studio-theme-card__preview" aria-hidden="true"><span class="studio-theme-card__sidebar"></span><span class="studio-theme-card__topbar"></span><span class="studio-theme-card__canvas"></span><span class="studio-theme-card__node"></span><span class="studio-theme-card__swatches"><i data-theme-swatch="bg"></i><i data-theme-swatch="surface"></i><i data-theme-swatch="accent"></i><i data-theme-swatch="text"></i></span></span>
-                <span class="studio-theme-card__name" data-theme-copy-zh="森林工坊" data-theme-copy-en="Forest Workshop">森林工坊</span>
-                <span class="studio-theme-card__palette" data-theme-copy-zh="鼠尾草 · 深林绿 · 麦穗金" data-theme-copy-en="Sage · forest green · wheat">鼠尾草 · 深林绿 · 麦穗金</span>
-            </button>
-            <button class="studio-theme-card" type="button" data-theme-id="classic" aria-pressed="false">
-                <span class="studio-theme-card__preview" aria-hidden="true"><span class="studio-theme-card__sidebar"></span><span class="studio-theme-card__topbar"></span><span class="studio-theme-card__canvas"></span><span class="studio-theme-card__node"></span><span class="studio-theme-card__swatches"><i data-theme-swatch="bg"></i><i data-theme-swatch="surface"></i><i data-theme-swatch="accent"></i><i data-theme-swatch="text"></i></span></span>
-                <span class="studio-theme-card__name" data-theme-copy-zh="经典暖白" data-theme-copy-en="Classic Warm">经典暖白</span>
-                <span class="studio-theme-card__palette" data-theme-copy-zh="矿物灰 · 蓝绿石色 · 羊皮纸" data-theme-copy-en="Mineral gray · blue teal · parchment">矿物灰 · 蓝绿石色 · 羊皮纸</span>
+                <span class="studio-theme-card__name" data-theme-copy-zh="豌豆庭院" data-theme-copy-en="Peapod Garden">豌豆庭院</span>
+                <span class="studio-theme-card__style" data-theme-copy-zh="卷须花边 · 种子挂牌" data-theme-copy-en="Pea tendrils · seed tags">卷须花边 · 种子挂牌</span>
+                <span class="studio-theme-card__palette" data-theme-copy-zh="豌豆绿 · 葵花金 · 奶油白" data-theme-copy-en="Pea green · sunflower gold · cream">豌豆绿 · 葵花金 · 奶油白</span>
             </button>
         </div>
     </aside>

@@ -39,12 +39,7 @@ html.studio-theme-dark body .provider-card.provider-card-banner.active { box-sha
 .provider-card-banner img { height:22px; width:auto; max-width:100%; object-fit:contain; display:block; }
 .provider-card-banner .runninghub-icon { height:18px; max-width:132px; }
 .provider-card-banner .volcengine-icon { height:22px; max-width:132px; }
-.provider-card-banner .ai-money-icon { width:28px; height:28px; border-radius:6px; object-fit:cover; }
-.provider-card-ai-money .provider-logo-ai-money { width:auto; max-width:100%; display:inline-flex; justify-content:center; gap:10px; }
-.provider-card-ai-money .provider-logo-name { flex:0 0 auto; color:var(--text); font-size:13px; line-height:1; font-weight:900; letter-spacing:0; white-space:nowrap; }
-.provider-card-ai-money .laohu-wordmark { width:72px; height:30px; object-fit:contain; }
-body.studio-theme-dark .provider-card-ai-money .laohu-wordmark,
-html.studio-theme-dark body .provider-card-ai-money .laohu-wordmark { filter:invert(1) brightness(1.7); }
+.provider-card-ai-money .provider-logo-name { color:var(--text); font-size:15px; font-weight:700; text-align:center; }
 .provider-card-banner .ms-icon-dark { display:none; }
 body.studio-theme-dark .provider-card-banner .ms-icon-light,
 html.studio-theme-dark body .provider-card-banner .ms-icon-light { display:none; }
@@ -6626,6 +6621,7 @@ html:not([lang^="en"]) .api-settings-boot-en { display:none !important; }
 .layout.article-settings-mode #settingsContent > #apiSettingsBootState,
 .layout.music-settings-mode #settingsContent > #apiSettingsBootState,
 .layout.script-settings-mode #settingsContent > #apiSettingsBootState,
+.layout.motion-settings-mode #settingsContent > #apiSettingsBootState { display:none !important; }
 .layout.novel-settings-mode #settingsContent > #apiSettingsBootState { display:none !important; }
 .layout.hypit-settings-mode #settingsContent[data-api-startup="loading"] > #providerSettingsView,
 .layout.hypit-settings-mode #settingsContent[data-api-startup="error"] > #providerSettingsView,
@@ -6635,24 +6631,31 @@ html:not([lang^="en"]) .api-settings-boot-en { display:none !important; }
 .layout.music-settings-mode #settingsContent[data-api-startup="error"] > #providerSettingsView,
 .layout.script-settings-mode #settingsContent[data-api-startup="loading"] > #providerSettingsView,
 .layout.script-settings-mode #settingsContent[data-api-startup="error"] > #providerSettingsView,
+.layout.motion-settings-mode #settingsContent[data-api-startup="loading"] > #providerSettingsView,
 .layout.novel-settings-mode #settingsContent[data-api-startup="loading"] > #providerSettingsView,
+.layout.motion-settings-mode #settingsContent[data-api-startup="error"] > #providerSettingsView { display:block !important; }
 .layout.novel-settings-mode #settingsContent[data-api-startup="error"] > #providerSettingsView { display:block !important; }
 .layout.hypit-settings-mode #settingsContent[data-api-startup="empty"] > #providerSettingsView,
 .layout.article-settings-mode #settingsContent[data-api-startup="empty"] > #providerSettingsView,
 .layout.music-settings-mode #settingsContent[data-api-startup="empty"] > #providerSettingsView { display:block !important; }
 .layout.script-settings-mode #settingsContent[data-api-startup="empty"] > #providerSettingsView,
+.layout.motion-settings-mode #settingsContent[data-api-startup="empty"] > #providerSettingsView { display:block !important; }
 .layout.novel-settings-mode #settingsContent[data-api-startup="empty"] > #providerSettingsView { display:block !important; }
 .layout.music-settings-mode #providerSettingsView > :not(#musicSettingsBlock) { display:none !important; }
 .layout.music-settings-mode .content-head { display:none !important; }
 .layout.music-settings-mode #musicSettingsBlock { display:flex !important; }
 .layout.music-settings-mode #canvasModelSettingsBlock { display:none !important; }
 .layout.script-settings-mode #providerSettingsView > :not(#scriptSettingsBlock),
+.layout.motion-settings-mode #providerSettingsView > :not(#motionSettingsBlock) { display:none !important; }
 .layout.novel-settings-mode #providerSettingsView > :not(#novelSettingsBlock) { display:none !important; }
 .layout.script-settings-mode .content-head,
+.layout.motion-settings-mode .content-head { display:none !important; }
 .layout.novel-settings-mode .content-head { display:none !important; }
 .layout.script-settings-mode #scriptSettingsBlock,
+.layout.motion-settings-mode #motionSettingsBlock { display:flex !important; }
 .layout.novel-settings-mode #novelSettingsBlock { display:flex !important; }
 .layout.script-settings-mode #canvasModelSettingsBlock,
+.layout.motion-settings-mode #canvasModelSettingsBlock { display:none !important; }
 .layout.novel-settings-mode #canvasModelSettingsBlock { display:none !important; }
 @keyframes api-settings-boot-spin { to { transform:rotate(360deg); } }
 @media (max-width:560px) {
@@ -6797,4 +6800,103 @@ body.show-ai-money .laohu-key-clear { display:none !important; }
     body.show-ai-money .laohu-key-save,
     body.show-ai-money .laohu-key-cancel { min-height:34px; padding:0 8px; font-size:10.5px; }
     body.show-ai-money .laohu-key-entry-line .field-frame input { padding-inline:7px; font-size:11px; }
+}
+
+/* 设置页沿用当前主题的纸面、分组线和图标。 */
+html:is([data-studio-theme="lamplit-bindery"],[data-studio-theme="tidal-atlas"],[data-studio-theme="crimson-court"],[data-studio-theme="peapod-garden"]) body:has(#settingsContent) {
+    --api-keyline:color-mix(in srgb,var(--studio-ornament) 62%,var(--studio-surface));
+    --api-inlay:inset 0 0 0 3px var(--studio-card),inset 0 0 0 4px var(--api-keyline);
+    & .page > .wrap > .page-head, & .layout > .sidebar, & #settingsContent {
+        box-sizing:border-box; min-width:0; border:1px solid var(--studio-ornament) !important;
+        border-radius:13px !important; background:var(--studio-material) !important;
+        box-shadow:var(--api-inlay),var(--studio-edge-shadow) !important;
+    }
+    & .page > .wrap > .page-head {
+        position:relative; isolation:isolate; min-height:74px; margin-bottom:15px;
+        padding:14px clamp(17px,2vw,29px) !important; align-items:center;
+    }
+    & .page-head::before, & .page-head::after {
+        content:""; position:absolute; z-index:-1; pointer-events:none; opacity:.42;
+    }
+    & .page-head::before {
+        right:21%; bottom:5px; width:min(37%,350px); height:27px;
+        background:var(--studio-edge-art) center bottom / 100% 100% no-repeat;
+        mask-image:linear-gradient(90deg,transparent,#000 20%,#000 70%,transparent);
+    }
+    & .page-head::after {
+        inset:5px 8px 5px auto; width:82px;
+        background:var(--studio-corner-art) right 20% / 82px auto no-repeat;
+    }
+    & .page-head .title { display:flex; align-items:center; gap:13px; font:750 clamp(24px,2.2vw,33px)/1.22 var(--studio-heading-font); color:var(--studio-text); }
+    & .page-head .title::before {
+        content:""; width:28px; height:32px; flex:none; background:var(--studio-accent-text);
+        mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 32' fill='none' stroke='black' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='1.5' y='1.5' width='25' height='29' rx='5' stroke-width='1.6'/%3E%3Cpath d='M8 10v12m6-15v18m6-15v12' stroke-width='1.6'/%3E%3Cpath d='M6 14h4m2 5h4m2-6h4' stroke-width='4'/%3E%3C/svg%3E") center / contain no-repeat;
+    }
+    & .layout > .sidebar { padding:16px 13px !important; gap:5px; }
+    & .sidebar :is(.api-nav-group,.hypit-subnav,.comfyui-subnav,.cli-quick-group) { border:0; }
+    & .side-section-title {
+        display:flex; align-items:center; gap:8px; margin:7px 3px;
+        color:var(--studio-accent-text) !important; font:700 14px/1.4 var(--studio-heading-font); letter-spacing:.055em;
+    }
+    & .side-section-title::before { content:""; width:6px; height:6px; border:1px solid var(--studio-ornament); transform:rotate(45deg); }
+    & .side-section-title::after { content:""; flex:1; height:1px; background:linear-gradient(to right,var(--api-keyline),transparent); }
+    & .sidebar .provider-card {
+        border:1px solid var(--api-keyline) !important; border-radius:7px !important;
+        background:var(--studio-card) !important; box-shadow:none !important;
+    }
+    & .sidebar .provider-card:hover { border-color:var(--studio-accent-line) !important; background:var(--studio-soft) !important; }
+    & .sidebar .provider-card.active:not(.provider-card-banner) {
+        border-color:var(--studio-accent) !important; background:var(--studio-active-fill) var(--studio-accent) !important;
+        color:var(--studio-strong-text) !important;
+    }
+    & .sidebar .provider-card-banner.active { background:var(--studio-accent-soft) !important; border-color:var(--studio-accent) !important; }
+    & .sidebar .provider-mark {
+        width:28px; height:28px; border:1px solid var(--studio-accent-line) !important; border-radius:7px !important;
+        background:var(--studio-soft) !important; color:var(--studio-accent-text) !important;
+    }
+    & .sidebar .provider-mark svg { width:16px; height:16px; stroke-width:1.7; }
+    & .sidebar .provider-card.active:not(.provider-card-banner) :is(.provider-mark,.provider-name,.provider-meta) { color:var(--studio-strong-text) !important; }
+    & .sidebar .provider-card.active .provider-mark { background:rgba(255,255,255,.14) !important; border-color:rgba(255,255,255,.46) !important; }
+    & .sidebar .provider-card:not(.provider-card-banner) .provider-info {
+        display:grid; gap:2px; min-width:0; text-align:start;
+    }
+    & .provider-name { font-family:var(--studio-heading-font); font-size:14px; }
+    & .sidebar .provider-meta { font-size:11px; line-height:1.35; }
+    & .sidebar .provider-card:not(.active) .provider-meta { color:var(--studio-muted) !important; }
+    & #settingsContent { padding:clamp(12px,1.25vw,20px) !important; }
+    @media (max-width: 420px) {
+        & .layout:has(.hypit-settings-canvas:not([hidden])) #settingsContent { padding-inline:6px !important; }
+    }
+    & #settingsContent :is(.content-head,.hypit-settings-toolbar,.canvas-settings-toolbar) {
+        position:relative; background:var(--studio-material); border:1px solid var(--api-keyline);
+        border-inline-start:3px solid var(--studio-accent-line); border-radius:8px;
+        padding:12px 16px; box-shadow:none !important;
+    }
+    & #settingsContent :is(.editor-title,.block-title,.laohu-account-title) {
+        color:var(--studio-text); font-family:var(--studio-heading-font); letter-spacing:.025em;
+    }
+    & #settingsContent :is(.block,.laohu-account-card,.rh-region-card,.rh-app-region-card) {
+        border:1px solid var(--api-keyline) !important; border-radius:9px !important;
+        background:var(--studio-material) !important; box-shadow:none !important;
+    }
+    & #settingsContent :is(.rh-paste-row,.rh-config-card,.rh-group-count,.rh-empty,.rh-key-item,.field-frame,.rh-thumb) {
+        border-color:var(--studio-line) !important; background-color:var(--studio-card) !important; color:var(--studio-text);
+        border-radius:6px; box-shadow:none;
+    }
+    & #settingsContent .rh-paste-input {
+        background:var(--studio-surface) !important; color:var(--studio-text) !important;
+        border-color:var(--studio-line-strong) !important;
+    }
+    & #settingsContent :is(.rh-app-region-head .rh-group-title,.rh-region-card-title) {
+        display:inline-flex; align-items:center; gap:7px;
+        font:700 15px/1.35 var(--studio-heading-font); color:var(--studio-accent-text) !important;
+    }
+    & #settingsContent :is(.rh-app-region-head .rh-group-title,.rh-region-card-title)::before {
+        content:""; width:17px; height:17px; flex:none; background:currentColor;
+        mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cellipse cx='12' cy='12' rx='4' ry='9'/%3E%3Cpath d='M3 12h18M5 7.5q7 3 14 0M5 16.5q7-3 14 0'/%3E%3C/svg%3E") center / contain no-repeat;
+    }
+    & #settingsContent :is(.field-frame,.rh-paste-row):focus-within { outline:2px solid var(--studio-focus); outline-offset:1px; }
+    & #settingsContent :is(.hypit-settings-canvas,.comfyui-settings-embed) {
+        box-sizing:border-box; border:1px solid var(--api-keyline); border-radius:8px;
+    }
 }

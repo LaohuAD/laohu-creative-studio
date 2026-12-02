@@ -115,7 +115,7 @@ class StudioProjectToolbarBrowserTests(unittest.TestCase):
         self.assertEqual(english["search"], "Search projects")
         self.assertEqual(english["controls"], ["Prepare creative skills", "New project"])
 
-    def test_project_headers_describe_each_module_and_all_cards_keep_two_by_two_actions(self):
+    def test_project_headers_describe_each_module_and_cards_fit_actions_to_width(self):
         browser = self.browser
         expected_actions = ["open", "rename", "connect", "delete"]
         expected_descriptions = {
@@ -154,9 +154,13 @@ class StudioProjectToolbarBrowserTests(unittest.TestCase):
                     self.assertTrue(all(item["rect"]["width"] > 0 and item["rect"]["height"] > 0 for item in actions), report)
                     self.assertLess(abs(actions[0]["rect"]["y"] - actions[1]["rect"]["y"]), 1, report)
                     self.assertLess(abs(actions[2]["rect"]["y"] - actions[3]["rect"]["y"]), 1, report)
-                    self.assertGreater(actions[2]["rect"]["y"], actions[0]["rect"]["y"], report)
-                    self.assertLess(abs(actions[0]["rect"]["x"] - actions[2]["rect"]["x"]), 1, report)
-                    self.assertLess(abs(actions[1]["rect"]["x"] - actions[3]["rect"]["x"]), 1, report)
+                    if width == 390:
+                        self.assertGreater(actions[2]["rect"]["y"], actions[0]["rect"]["y"], report)
+                        self.assertLess(abs(actions[0]["rect"]["x"] - actions[2]["rect"]["x"]), 1, report)
+                        self.assertLess(abs(actions[1]["rect"]["x"] - actions[3]["rect"]["x"]), 1, report)
+                    else:
+                        self.assertTrue(all(abs(item["rect"]["y"] - actions[0]["rect"]["y"]) < 1 for item in actions), report)
+                        self.assertEqual([item["rect"]["x"] for item in actions], sorted(item["rect"]["x"] for item in actions), report)
 
     def test_sidebar_module_navigation_keeps_click_target_and_compact_spacing(self):
         browser = self.browser
@@ -172,9 +176,105 @@ class StudioProjectToolbarBrowserTests(unittest.TestCase):
                     pitches:items.slice(1).map((node,index)=>node.getBoundingClientRect().top-items[index].getBoundingClientRect().top)
                   };
                 })()""")
-                self.assertEqual(report["labels"], ["画布", "视频克隆", "公众号文章", "音乐创作", "剧本创作", "小说创作", "素材库"], report)
+                self.assertEqual(report["labels"], ["画布", "视频克隆", "动画制作", "文章创作", "音乐创作", "短剧创作", "小说创作", "素材库"], report)
                 self.assertTrue(all(height >= 44 for height in report["heights"]), report)
-                self.assertTrue(all(52 <= pitch <= 56 for pitch in report["pitches"]), report)
+                self.assertTrue(all(44 <= pitch <= 48 for pitch in report["pitches"]), report)
+
+    def test_hover_pushes_project_to_the_same_position_as_pinning(self):
+        browser = self.browser
+        browser.navigate("shell", "light", 1440, theme_id="lamplit-bindery")
+
+        def move(x, y=100):
+            browser.cdp("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+
+        def snapshot():
+            return browser.evaluate("""(async () => {
+              const sidebar = document.querySelector('#studioSidebar');
+              await new Promise(requestAnimationFrame);
+              await Promise.all(sidebar.getAnimations().map(animation => animation.finished));
+              return {
+                sidebar: sidebar.getBoundingClientRect().width,
+                projectLeft: document.querySelector('iframe.active').getBoundingClientRect().left,
+                project: document.querySelector('iframe.active').clientWidth,
+                rowTop: sidebar.querySelector('.nav-item').getBoundingClientRect().top,
+                pinned: sidebar.querySelector('button').getAttribute('aria-pressed')
+              };
+            })()""")
+
+        move(900)
+        compact = snapshot()
+        move(40)
+        expanded = snapshot()
+        self.assertGreater(expanded["sidebar"], compact["sidebar"])
+        self.assertEqual(expanded["rowTop"], compact["rowTop"])
+        shift = expanded["sidebar"] - compact["sidebar"]
+        self.assertAlmostEqual(expanded["projectLeft"] - compact["projectLeft"], shift, delta=1)
+        self.assertAlmostEqual(compact["project"] - expanded["project"], shift, delta=1)
+
+        # Click the part of the expanded brand button that remains inside the compact rail.
+        y = browser.evaluate("""(() => {
+          const button = document.querySelector('#sidebarLogoToggle');
+          const rect = button.getBoundingClientRect();
+          return rect.top + rect.height / 2;
+        })()""")
+        move(40, y)
+        for pinned in (True, False):
+            for event in ("mousePressed", "mouseReleased"):
+                browser.cdp("Input.dispatchMouseEvent", {
+                    "type": event, "x": 40, "y": y, "button": "left", "clickCount": 1,
+                })
+            state = snapshot()
+            if pinned:
+                self.assertEqual(state, {**expanded, "pinned": "true"})
+            else:
+                self.assertEqual(state, compact)
+        browser.evaluate("new Promise(resolve => setTimeout(resolve, 500))")
+        self.assertEqual(snapshot(), compact)
+        move(900)
+        move(40)
+        self.assertEqual(snapshot(), expanded)
+        move(900)
+        self.assertEqual(snapshot(), compact)
+
+    def test_short_sidebar_keeps_social_links_visible_and_reachable(self):
+        browser = self.browser
+        browser.navigate("shell", "light", 980, theme_id="lamplit-bindery")
+        browser.cdp("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 800, "y": 100})
+        browser.evaluate("setSidebarSettingsCollapsed(false, {skipRemember:true})")
+        for height in (700, 620, 420, 270):
+            browser.set_viewport(980, height)
+            for pinned in (False, True):
+                with self.subTest(height=height, pinned=pinned):
+                    browser.evaluate(f"setSidebarPinned({json.dumps(pinned)}, {{skipRemember:true}})")
+                    report = browser.evaluate("""(async () => {
+                      const sidebar = document.querySelector('#studioSidebar');
+                      const settings = document.querySelector('#settings-fold-group');
+                      await new Promise(requestAnimationFrame);
+                      await Promise.all([...sidebar.getAnimations(), ...settings.getAnimations()].map(a => a.finished));
+                      const nav = sidebar.querySelector('nav');
+                      const links = [...sidebar.querySelectorAll('.social-icon-lite')];
+                      sidebar.scrollTop = 0;
+                      const needsScroll = sidebar.scrollHeight > sidebar.clientHeight + 1;
+                      sidebar.scrollTop = sidebar.scrollHeight;
+                      const footer = sidebar.querySelector('.author-box').getBoundingClientRect();
+                      const viewport = sidebar.getBoundingClientRect();
+                      return {
+                        needsScroll, scrollMode: getComputedStyle(sidebar).overflowY,
+                        navHeight: nav.clientHeight,
+                        visible: links.map(link => {
+                          const r = link.getBoundingClientRect();
+                          return r.top >= footer.top && r.bottom <= footer.bottom + 1 &&
+                            r.top >= viewport.top && r.bottom <= Math.min(innerHeight, viewport.bottom) &&
+                            link.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+                        })
+                      };
+                    })()""")
+                    self.assertEqual(report["visible"], [True] * 4, report)
+                    self.assertGreaterEqual(report["navHeight"], 38, report)
+                    if height >= 420:
+                        self.assertFalse(report["needsScroll"], report)
+                    if report["needsScroll"]:
+                        self.assertIn(report["scrollMode"], ("auto", "scroll"), report)
 
     def test_canvas_and_hypit_toolbar_wrap_on_narrow_screens_without_horizontal_overflow(self):
         for module in ("canvas", "hypit"):
@@ -208,7 +308,7 @@ class StudioProjectToolbarBrowserTests(unittest.TestCase):
                       }} return false;
                     }})()""")
                     self.assertTrue(loaded, f"作品页工具没有加载：{path}")
-                    browser.evaluate("StudioI18n.set('zh');StudioTheme.setPreference({version:1,themeId:'studio-violet',appearance:'light'});")
+                    browser.evaluate("StudioI18n.set('zh');StudioTheme.setPreference({version:1,themeId:'lamplit-bindery',appearance:'light'});")
                     report = browser.evaluate(f"""(() => {{
                       const group=document.querySelector({json.dumps(group_selector)});
                       const buttons=[...group.querySelectorAll('button')];
@@ -223,7 +323,8 @@ class StudioProjectToolbarBrowserTests(unittest.TestCase):
                       }};
                     }})()""")
                     self.assertEqual(report["ids"], [refresh_id, language_id, theme_id], report)
-                    self.assertEqual(report["metrics"], [{"width": 34, "height": 34, "radius": "9px"}] * 3, report)
+                    radius = "9px" if group_selector == ".hypit-toolbar-actions" else "6px"
+                    self.assertEqual(report["metrics"], [{"width": 34, "height": 34, "radius": radius}] * 3, report)
                     # 各作品页按各自 CSS 断点断言，不套用同一套窄屏阈值。
                     gap_rule = {
                         ".article-toolbar-actions": (520, "4px"),
@@ -268,6 +369,7 @@ class StudioProjectToolbarBrowserTests(unittest.TestCase):
         self.assertFalse(picker["undo"])
 
         browser.evaluate("""(() => {
+          localStorage.removeItem('studio_theme_selection_v1');
           localStorage.setItem('studio_theme_preference_v1', JSON.stringify({version:1,themeId:'forest',appearance:'system'}));
           return true;
         })()""")
@@ -279,9 +381,9 @@ class StudioProjectToolbarBrowserTests(unittest.TestCase):
           const appearance=document.documentElement.dataset.studioAppearance;
           const mode=document.documentElement.dataset.studioAppearanceMode;
           const selected=[...document.querySelectorAll('#studioThemePanel [data-theme-appearance]')].filter(node=>node.getAttribute('aria-pressed')==='true').map(node=>node.dataset.themeAppearance);
-          return {preference,appearance,mode,selected,stored:localStorage.getItem('studio_theme_preference_v1')};
+          return {preference,appearance,mode,selected,stored:localStorage.getItem(StudioTheme.preferenceKey)};
         })()""")
-        self.assertEqual(state["preference"], {"version": 1, "themeId": "forest", "appearance": "system"})
+        self.assertEqual(state["preference"], {"version": 1, "themeId": "lamplit-bindery", "appearance": "system"})
         self.assertEqual(state["mode"], "system")
         self.assertIn(state["appearance"], ("light", "dark"))
         self.assertEqual(state["selected"], [state["appearance"]])

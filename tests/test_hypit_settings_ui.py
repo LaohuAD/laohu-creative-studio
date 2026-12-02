@@ -84,7 +84,7 @@ global.window = {
 eval(controllerSource);
 global.fetch = async (url, options={}) => {
   requests.push({url,method:options.method||'GET'});
-  if (url === '/api/hypit/settings-canvas') return {ok:true,json:async()=>({id:'hypit-settings',canvas:{id:'hypit-settings'},url:'/static/smart-canvas.html?id=hypit-settings&mode=hypit-settings'})};
+  if (url === '/api/hypit/settings-canvas?navigation=true') return {ok:true,json:async()=>({id:'hypit-settings',canvas:{id:'hypit-settings'},url:'/static/smart-canvas.html?id=hypit-settings&mode=hypit-settings'})};
   throw new Error('unexpected legacy/config request: ' + url);
 };
 eval(source);
@@ -94,7 +94,7 @@ eval(source);
   const save = await window.saveHypitSettings();
   if (!first || !second || !third) throw new Error('settings-canvas bootstrap prefetch failed');
   if (save !== false) throw new Error('legacy save must be inert when the six-slot form is absent');
-  if (requests.length !== 1 || requests[0].url !== '/api/hypit/settings-canvas' || requests[0].method !== 'GET') throw new Error('shared canvas bootstrap must be one cached GET: ' + JSON.stringify(requests));
+  if (requests.length !== 1 || requests[0].url !== '/api/hypit/settings-canvas?navigation=true' || requests[0].method !== 'GET') throw new Error('shared canvas bootstrap must be one cached GET: ' + JSON.stringify(requests));
   if (document.getElementById('hypitSlots') !== null) throw new Error('fixture must match the shipped page without legacy six-slot markup');
   process.stdout.write(JSON.stringify({requests,legacySave:save,legacySlotsMounted:false}));
 })().catch(error=>{console.error(error.stack||error);process.exit(1);});
@@ -108,7 +108,7 @@ eval(source);
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
         result = json.loads(completed.stdout)
-        self.assertEqual(result["requests"], [{"url":"/api/hypit/settings-canvas","method":"GET"}])
+        self.assertEqual(result["requests"], [{"url":"/api/hypit/settings-canvas?navigation=true","method":"GET"}])
         self.assertFalse(result["legacySlotsMounted"])
         self.assertIs(result["legacySave"], False)
 

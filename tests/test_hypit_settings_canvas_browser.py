@@ -299,6 +299,10 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
                 path = urlsplit(self.path).path
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(length)
+                if path == "/api/canvas-cost-estimate":
+                    self._json(200, {"estimate_available": True, "amount": 0.1234,
+                                     "currency": "CNY", "approximate": True, "basis": "quote"})
+                    return
                 cls.write_paths.append(path)
                 if path == "/api/ai/upload":
                     self._json(200, {"files": [{"url": "/api/materials/fixture-upload", "assetId": "fixture-upload", "name": "reference.png", "kind": "image"}]})
@@ -530,7 +534,7 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
                 f"(()=>{{const ids={encoded_ids};return ids.every(id=>!!document.querySelector('.image-node[data-id='+JSON.stringify(id)+']'));}})()"),
                 "专用画布的fixture节点尚未完成真实DOM挂载")
 
-    def start_hypit_execution_node(self, node_id, prompt="mock flow"):
+    def start_hypit_execution_node(self, node_id, prompt="mock flow", *, check_quote=False):
         """开始真实 UI 运行前，等待当前节点的用途候选预检完成。"""
         node_selector = json.dumps(f".image-node[data-id={node_id}]")
         self.frame_evaluate(f"document.querySelector({node_selector})?.click(); true")
@@ -578,6 +582,11 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
                 "timer:Boolean(saveTimer),baseRevision:canvasSyncBase?.revision,revision:canvas?.revision,"
                 "localNode:local?.nodes?.find(item=>item.id===id),baseNode:base?.nodes?.find(item=>item.id===id)});})()")),
         )
+        if check_quote:
+            self.wait_for(lambda: self.frame_evaluate("document.getElementById('runBtn')?.textContent.includes('¥0.1234')"),
+                          lambda: "设置画布预估未显示：" + str(self.frame_evaluate(
+                              "JSON.stringify({label:document.getElementById('runBtn')?.textContent,state:runCostState})")))
+            self.assertFalse(self.agent_command_posts, "运行前估价不能创建任务")
         self.frame_evaluate("document.getElementById('runBtn').click(); true")
 
     def seed_canvas(self, nodes, connections=(), test_statuses=None):
@@ -1380,7 +1389,9 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
         self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id=article-settings&mode=article-settings"})
         self.wait_for(lambda: self.evaluate("typeof canvas!=='undefined' && canvas?.id==='article-settings' && typeof createNodeFromMenu==='function'"), "文章配置图未加载")
         self.evaluate("openCreateMenu({clientX:350,clientY:200});document.querySelector('[data-create-type=material]').click();true")
-        self.wait_for(lambda: self.evaluate("!!document.querySelector('#smartTextEditorModal.open [data-text-editor-input]')"), "文本输入没有直接打开编辑器")
+        self.assertFalse(self.evaluate("!!document.querySelector('#smartTextEditorModal.open')"), "新建素材应保留画布选中状态")
+        self.evaluate("beginSmartInlineTextEdit(nodes.at(-1).id,0);true")
+        self.wait_for(lambda: self.evaluate("!!document.querySelector('#smartTextEditorModal.open [data-text-editor-input]')"), "主动编辑素材后未打开编辑器")
         self.assertEqual(self.evaluate("document.querySelector('[data-text-editor-title]').textContent"), '素材')
         self.assertTrue(self.evaluate("!!document.querySelector('#smartTextEditorModal [data-text-editor-upload]')"))
         for width in (1440, 390):
@@ -1416,7 +1427,7 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
     def test_material_editor_upload_preserves_cancelled_draft_and_replaces_same_node(self):
         self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id=article-settings&mode=article-settings"})
         self.wait_for(lambda: self.evaluate("typeof canvas!=='undefined' && canvas?.id==='article-settings'"), "文章配置图未加载")
-        self.evaluate("createNodeFromMenu('material');document.querySelector('[data-text-editor-input]').value='上传前的文字草稿';true")
+        self.evaluate("beginSmartInlineTextEdit(createNodeFromMenu('material').id,0);document.querySelector('[data-text-editor-input]').value='上传前的文字草稿';true")
         node_id = self.evaluate("smartTextEditorState.nodeId")
         self.evaluate("document.querySelector('[data-text-editor-upload]').click();document.querySelector('[data-material-file-picker]').dispatchEvent(new Event('cancel'));true")
         self.wait_for(lambda: self.evaluate("!smartTextEditorState.uploading"), "取消选择后未恢复编辑")
@@ -1435,11 +1446,169 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
         self.assertEqual(self.evaluate("nodes[0].sourceKind"), 'input')
         self.assertTrue(self.evaluate("nodes[0].resultVersions.some(v=>v.images?.[0]?.text==='上传前的文字草稿')"), '替换前草稿没有保留为版本')
         self.assertEqual(self.write_paths.count('/api/ai/upload'), 1)
-        self.evaluate("createNodeFromMenu('material');document.querySelector('[data-creation-notes]').value='这张图的使用说明';document.querySelector('[data-text-editor-upload]').click();var picker=document.querySelector('[data-material-file-picker]');var dt=new DataTransfer();dt.items.add(new File(['fixture'],'reference.png',{type:'image/png'}));picker.files=dt.files;picker.dispatchEvent(new Event('change'));true")
+        self.evaluate("beginSmartInlineTextEdit(createNodeFromMenu('material').id,0);document.querySelector('[data-creation-notes]').value='这张图的使用说明';document.querySelector('[data-text-editor-upload]').click();var picker=document.querySelector('[data-material-file-picker]');var dt=new DataTransfer();dt.items.add(new File(['fixture'],'reference.png',{type:'image/png'}));picker.files=dt.files;picker.dispatchEvent(new Event('change'));true")
         self.wait_for(lambda: self.evaluate("!document.querySelector('#smartTextEditorModal.open') && nodes.length===2 && nodes[1].images?.[0]?.assetId==='fixture-upload'"), '空白文字不能阻止直接上传媒体')
         self.assertEqual(self.evaluate("CanvasCreation.detailsMarkdown(nodes[1].creationDetails)"), '这张图的使用说明')
         self.assertEqual(self.write_paths.count('/api/canvas-text-results'), 1, '空白文字不能伪造共享文本结果')
         self.assertEqual(self.agent_command_posts, [])
+
+    def test_ai_app_switch_disconnects_all_inputs_in_both_directions(self):
+        def field(node_id, label, order, kind='STRING'):
+            return dict(nodeId=node_id, fieldName='value', fieldType=kind, label=label, enabled=True, schemaOrder=order)
+
+        apps = [
+            dict(id='a', appId='a', title='A', enabled=True, fields=[
+                field('7', '台词', 0), field('8', '参考音色', 1, 'AUDIO'), field('9', '备注', 2)]),
+            dict(id='b', appId='b', title='B', enabled=True, fields=[
+                field('8', '参考音色', 0, 'AUDIO'), field('7', '台词', 1)]),
+        ]
+        type(self).api_providers_payload = [dict(id='runninghub', enabled=True, rh_region='global', rh_apps=apps,
+            rh_regions={'global': dict(enabled=True, rh_apps=apps), 'cn': dict(enabled=False, rh_apps=[])})]
+        source_ids = ['speech', 'voice', 'notes']
+        sources = [dict(id=source, type='smart-material', sourceKind='input', displayNumber=number, images=[],
+                        x=50, y=i*210) for i, (source, number) in enumerate(zip(source_ids, [31, 12, 48]))]
+        sources[0]['images'] = [{'kind':'text','text':'保留的台词','name':'台词'}]
+        sources[1]['images'] = [{'kind':'audio','url':'/api/materials/voice-example','name':'voice.wav'}]
+        sources[2]['images'] = [{'kind':'text','text':'已断开的备注','name':'备注'}]
+        target = dict(id='app', type='smart-ai-app', x=520, y=80, inputNodeIds=source_ids,
+                      runSettings=dict(engine='runninghub', rhRegion='global', rhConfigKey='app:a',
+                                       rhAppId='a', rhFields=apps[0]['fields'], rhInputBindings={'7::value':'node:speech:0'}))
+        self.seed_canvas([*sources, target, dict(id='other', type='smart-text-generator', x=900, y=80)], [
+            {'id':'speech-edge','from':'speech','to':'app','kind':'input'},  # 旧画布把字段记录在节点的绑定表中。
+            {'id':'voice-edge','from':'voice','to':'app','kind':'input','targetFieldKey':'8::value'},
+            {'id':'notes-edge','from':'notes','to':'app','kind':'input','targetFieldKey':'9::value'},
+            {'from':'notes','to':'other','kind':'input'}, {'from':'app','to':'other','kind':'input'}])
+        self.open_hypit_canvas()
+        select_app = "document.querySelector('.image-node[data-id=app]').click()"
+        self.frame_evaluate(select_app)
+        self.wait_for(lambda: self.frame_evaluate("""!!document.querySelector('[data-smart-value="app:b"]')"""), '应用菜单未加载')
+        def choose(app_id):
+            self.frame_evaluate(f"""document.querySelector('.rh-config-control .smart-pill').click();
+                document.querySelector('[data-smart-value="app:{app_id}"]').click();true""")
+        def numbers():
+            return self.frame_evaluate("""Object.fromEntries([...document.querySelectorAll('[data-rh-field-row]')]
+                .map(row=>[row.dataset.rhFieldRow,row.querySelector('.rh-ai-app-source-number')?.textContent || '']))""")
+        def saved_app():
+            return next(n for n in self.canvas['nodes'] if n['id']=='app')
+        choose('b')
+        self.wait_for(lambda: saved_app()['runSettings']['rhConfigKey']=='app:b', '应用切换未保存')
+        self.assertEqual(saved_app()['inputNodeIds'], [])
+        self.assertEqual(saved_app()['runSettings']['rhInputBindings'], {})
+        self.assertEqual(saved_app()['runSettings']['rhAppId'], 'b')
+        self.assertEqual(numbers(), {'8::value':'','7::value':''})
+        self.assertEqual(self.frame_evaluate("document.querySelectorAll('path.conn-line').length"), 2)
+        self.assertEqual({n['id'] for n in self.canvas['nodes']}, {*source_ids,'app','other'})
+        # B 已重新接两条有效线，另有一条旧版本遗留的悬空线。
+        for source, key in zip(source_ids,['7::value','8::value','9::value']):
+            self.canvas['connections'].append({'id':source+'-edge','from':source,'to':'app','kind':'input','targetFieldKey':key})
+        saved_app()['inputNodeIds'] = source_ids.copy()
+        saved_app()['runSettings']['rhParams'] = {'7::value': {'value':'B 的本地草稿'}}
+        self.canvas['revision'] += 1
+        self.frame_evaluate("window.__beforeAppReload=true;location.reload();true")
+        self.wait_for(lambda: self.frame_evaluate("!window.__beforeAppReload && !!document.querySelector('.image-node[data-id=app]')"), '重新打开画布失败')
+        self.frame_evaluate(select_app)
+        self.wait_for(lambda: numbers()=={'8::value':'12','7::value':'31'}, '重新打开后编号未恢复')
+        choose('b')
+        self.wait_for(lambda: 'notes' not in saved_app()['inputNodeIds'], '重选 B 未清理旧版残留的线')
+        self.assertEqual(saved_app()['runSettings']['rhParams']['7::value']['value'], 'B 的本地草稿')
+        choose('a')
+        self.wait_for(lambda: saved_app()['runSettings']['rhConfigKey']=='app:a', '两个输入切到三个未保存')
+        self.assertEqual(numbers(), {'7::value':'','8::value':'','9::value':''})
+        self.assertEqual(saved_app()['inputNodeIds'], [])
+        self.assertEqual(saved_app()['runSettings']['rhInputBindings'], {})
+        self.assertEqual({(e['from'],e['to']) for e in self.canvas['connections']}, {('app','other'),('notes','other')})
+        self.frame_evaluate('performUndo();true')
+        self.wait_for(lambda: saved_app()['runSettings']['rhConfigKey']=='app:b', '撤销未恢复 B')
+        self.assertEqual(numbers(), {'8::value':'12','7::value':'31'})
+        self.assertEqual({e['id'] for e in self.canvas['connections'] if e['to']=='app'}, {'speech-edge','voice-edge'})
+        self.assertFalse(self.agent_command_posts)
+
+    def test_history_is_read_only_and_adds_independent_material(self):
+        import io
+        import wave
+        sound = io.BytesIO()
+        with wave.open(sound, 'wb') as wav:
+            wav.setparams((1, 1, 8000, 0, 'NONE', ''))
+            wav.writeframes(bytes([128])*1600)
+        audio_url = 'data:audio/wav;base64,' + base64.b64encode(sound.getvalue()).decode()
+        old = {'id':'version-a','createdAt':1700000000,'images':[
+            {'kind':'audio','name':'旧录音.wav','url':audio_url,'resultId':'old-audio'},
+            {'kind':'text','name':'台词','text':'第一遍台词\n'*400}]}
+        latest = {'id':'version-b','createdAt':1700000200000,'images':[{'kind':'text','name':'新台词','text':'第二遍台词','resultId':'latest-text'}]}
+        self.seed_canvas([
+            dict(id='app', displayNumber=9, type='smart-ai-app', title='我的应用', x=10, y=80,
+                 resultVersions=[old,latest], activeResultVersion=1, images=latest['images'],
+                 creationTasks=[{'id':'version-b','runStatus':'succeeded'}, {'id':'failed','runStatus':'failed','runStartedAt':1700000300000}]),
+            dict(id='dest', type='smart-text-generator', x=600, y=30),
+        ], [{'id':'out','from':'app','to':'dest','kind':'input'}])
+        self.open_hypit_canvas()
+        self.frame_evaluate("document.querySelector('.image-node[data-id=app]').click();true")
+        self.assertEqual(self.frame_evaluate("document.querySelectorAll('[data-result-version],.result-version-switcher').length"),0)
+        open_history = """document.querySelector('[data-id=app] [data-smart-node-action="run-history"]').click();true"""
+        self.frame_evaluate(open_history)
+        rows = '#nodeHistoryDialog tbody tr'
+        self.assertEqual(self.frame_evaluate("document.querySelectorAll('#nodeHistoryDialog thead th').length"),5)
+        self.assertFalse(self.frame_evaluate(f"!!document.querySelectorAll('{rows}')[0].querySelector('[data-history-add]')"))
+        self.assertEqual(self.frame_evaluate(f"document.querySelectorAll('{rows}').length"),3)
+        self.assertEqual(self.frame_evaluate("document.querySelector('#nodeHistoryDialog audio')===null"),True)
+        self.assertIn('旧录音', self.frame_evaluate(f"document.querySelectorAll('{rows}')[2].textContent"))
+        point = self.frame_evaluate(f"""(() => {{
+            const frame = window.frameElement.getBoundingClientRect();
+            const row = document.querySelectorAll('{rows}')[2].querySelector('summary').getBoundingClientRect();
+            return {{x:frame.left+row.left+row.width/2, y:frame.top+row.top+row.height/2}};
+        }})()""")
+        for event in ('mousePressed','mouseReleased'):
+            self.cdp('Input.dispatchMouseEvent', {'type':event, **point, 'button':'left', 'clickCount':1})
+        self.wait_for(lambda: self.frame_evaluate("!!document.querySelector('#nodeHistoryDialog audio[controls]')"),'缺少试听控件')
+        self.assertTrue(self.frame_evaluate("""(async()=>{
+            const player=document.querySelector('#nodeHistoryDialog audio');
+            player.muted=true;
+            await player.play();
+            const playing=!player.paused && player.duration>0;
+            player.pause();return playing;
+        })()"""))
+        self.assertIn('第一遍台词',self.frame_evaluate("document.querySelector('#nodeHistoryDialog pre').textContent"))
+        self.assertEqual(self.frame_evaluate("nodes.length"),2)
+        self.assertEqual(self.frame_evaluate("nodes.find(n=>n.id==='app').activeResultVersion"),1)
+        self.assertTrue(self.frame_evaluate("""(()=>{
+            const text=document.querySelector('#nodeHistoryDialog pre');
+            const list=text.closest('.node-history-list'), add=text.closest('tr').querySelector('[data-history-add]');
+            const before=add.getBoundingClientRect(), listTop=list.scrollTop;
+            text.scrollTop=(text.scrollHeight-text.clientHeight)/2;
+            const after=add.getBoundingClientRect();
+            return text.scrollTop>0 && text.scrollTop+text.clientHeight<text.scrollHeight &&
+                Math.abs(before.y-after.y)<1 && list.scrollTop===listTop &&
+                add.contains(document.elementFromPoint(after.x+after.width/2, after.y+after.height/2));
+        })()"""),'阅读长文中途，右侧同一行的加入按钮必须可点')
+        self.frame_evaluate(f"document.querySelectorAll('{rows}')[2].querySelector('[data-history-add]').click();true")
+        self.wait_for(lambda: len(self.canvas['nodes'])==3, '历史结果未保存为新节点')
+        owner = next(n for n in self.canvas['nodes'] if n['id']=='app')
+        material = next(n for n in self.canvas['nodes'] if n['type']=='smart-material')
+        self.assertEqual(owner['resultVersions'],[old,latest])
+        self.assertEqual(owner['activeResultVersion'],1)
+        self.assertEqual(owner['images'], latest['images'])
+        self.assertEqual(material['images'], old['images'])
+        self.assertNotEqual(material['creationId'],owner['creationId'])
+        self.assertFalse(material.get('creationTasks'))
+        self.assertEqual([(e['from'],e['to']) for e in self.canvas['connections']], [('app','dest')])
+        self.assertFalse(self.agent_command_posts)
+        self.frame_evaluate("performUndo();true")
+        self.wait_for(lambda: len(self.canvas['nodes'])==2, '撤销未移除新增素材')
+        self.frame_evaluate(open_history)
+        # 收起时也能直接加入这一行的结果。
+        self.frame_evaluate(f"document.querySelectorAll('{rows}')[1].querySelector('[data-history-add]').click();true")
+        self.wait_for(lambda: len(self.canvas['nodes'])==3, '单项结果未保存')
+        material_id = next(n['id'] for n in self.canvas['nodes'] if n['type']=='smart-material')
+        self.frame_evaluate("window.__beforeHistoryReload=true;location.reload();true")
+        self.wait_for(lambda: self.frame_evaluate(f"""!window.__beforeHistoryReload &&
+            !!document.querySelector('.image-node[data-id="{material_id}"]')"""), '刷新后缺少独立素材')
+        self.assertEqual(self.frame_evaluate(f"nodes.find(n=>n.id==={json.dumps(material_id)}).images"), latest['images'])
+        self.assertTrue(self.frame_evaluate(f"""(() => {{
+            const owner=nodes.find(n=>n.id==='app'), material=nodes.find(n=>n.id==={json.dumps(material_id)});
+            return owner.creationId!==material.creationId && owner.activeResultVersion===1 &&
+                owner.resultVersions.length===2 && material.type==='smart-material' && canvas.connections.length===1;
+        }})()"""))
+
 
     def test_ai_app_inputs_show_connected_local_and_empty_and_persist_clears(self):
         fields = [
@@ -1467,6 +1636,12 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
         self.assertIn('未连接时使用默认音频', observed[0]['text'])
         self.assertIn('is-mapped', observed[2]['classes'], '外部节点尚未生成结果时，仍应显示真实连接关系')
         self.assertIn('等待来源内容', observed[2]['text'])
+        self.assertTrue(self.frame_evaluate("""(() => {
+            const badge = document.querySelector('[data-rh-field-row="7::value"] .rh-ai-app-media-label > :first-child');
+            const source = document.querySelector('.image-node[data-id=speech] .node-display-number');
+            return badge?.classList.contains('rh-ai-app-source-number') && badge.textContent === source.textContent
+                && document.querySelectorAll('.rh-ai-app-source-number').length === 1;
+        })()"""), '等待来源时也须在参数最左侧显示来源节点编号，其余未连字段不显示')
         self.assertEqual(self.frame_evaluate("document.querySelector('textarea[data-rh-param=\"6::value\"]').value"), '固定参考台词')
         self.assertFalse(self.frame_evaluate("!!document.querySelector('[data-rh-field-upload=\"2::audio\"]')"), '已有媒体应先删除再显示上传入口')
         self.assertEqual(self.frame_evaluate("document.querySelector('[data-rh-clear=\"2::audio\"]').textContent.trim()"), '', '清空应为标题栏图标')
@@ -1545,7 +1720,7 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
         self.open_hypit_canvas()
         self.wait_for(lambda: not self.frame_evaluate("canvasSyncInFlight"),
                       "共享画布初始化保存未结束：" + str(self.frame_evaluate("JSON.stringify({base:canvasSyncBase?.revision,revision:canvas?.revision,queued:canvasSyncSaveQueued,timer:Boolean(saveTimer)})")))
-        self.start_hypit_execution_node("image-run")
+        self.start_hypit_execution_node("image-run", check_quote=True)
         self.wait_for(lambda: any(item.get("action") == "run_node" for item in self.agent_command_posts),
                       lambda: "Hypit 普通运行没有进入共享服务端 run_node 命令：" + str(self.frame_evaluate("(()=>{const local=canvasSyncComparableSnapshot(canvasSyncCurrentSnapshot()),base=canvasSyncComparableSnapshot(canvasSyncBase);const keys=[...new Set([...Object.keys(local||{}),...Object.keys(base||{})])];const diff=keys.filter(key=>JSON.stringify(local?.[key])!==JSON.stringify(base?.[key])).map(key=>[key,String(JSON.stringify(local?.[key])).slice(0,300),String(JSON.stringify(base?.[key])).slice(0,300)]);return JSON.stringify({mode:isHypitSettingsMode,selectedId,buttonDisabled:document.getElementById('runBtn')?.disabled,operation:hypitNodeRunOperations.has('image-run'),syncInFlight:canvasSyncInFlight,saveQueued:canvasSyncSaveQueued,saveBlocked:canvasSyncSaveBlocked,hasSaveTimer:Boolean(saveTimer),baseRevision:canvasSyncBase?.revision,canvasRevision:canvas?.revision,diff,toast:document.querySelector('[role=alert]')?.textContent})})()")) + f" fixtureRevision={self.canvas.get('revision')} writes={self.write_paths} putAttempts={self.canvas_put_attempts} puts={len(self.canvas_puts)}")
         run_commands = [item for item in self.agent_command_posts if item.get("action") == "run_node"]
@@ -2181,7 +2356,8 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
             f"JSON.stringify((()=>{{const result=applyMergedServerCanvas({json.dumps(higher_revision_remote)},{{prompt:false,scheduleSave:false}});return {{stale:result?.stale===true,conflicts:result?.conflicts?.map(item=>item.path)||[],model:nodes.find(node=>node.id==='image-run')?.runSettings?.model,otherTitle:nodes.find(node=>node.id==='image-other')?.title,revision:canvas.revision}};}})())"
         ))
         self.assertFalse(higher_result["stale"], f"更高 revision 的远端快照应参与合并: {higher_result}")
-        self.assertEqual(higher_result["conflicts"], [], f"其他节点的独立更新应无冲突合并: {higher_result}")
+        self.assertEqual(higher_result["conflicts"], ["nodes.image-other.promptDraftText"],
+                         f"独立更新应合并，原有正文冲突应保留至用户复核: {higher_result}")
         self.assertEqual(higher_result["model"], "fixture-image-next", f"更高 revision 的另一节点更新不能覆盖所选模型: {higher_result}")
         self.assertEqual(higher_result["otherTitle"], "higher-revision remote edit", f"更高 revision 的其他节点更新应进入画布: {higher_result}")
         self.assertEqual(higher_result["revision"], saved_revision + 1)

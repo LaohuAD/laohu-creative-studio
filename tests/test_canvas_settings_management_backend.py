@@ -298,6 +298,40 @@ class CanvasSettingsManagementBackendTests(unittest.TestCase):
         self.assertEqual(store[CANVAS_SETTINGS_CANVAS_ID]["nodes"][0]["id"], "image-1")
         self.assertEqual(broadcasts, [])
 
+    def test_canvas_catalog_reads_reuse_only_unchanged_inputs(self):
+        import main
+        from model_capabilities import ModelCapabilityRegistry
+
+        with tempfile.TemporaryDirectory() as temp:
+            registry = ModelCapabilityRegistry(Path(temp))
+            registry.registry_path.parent.mkdir(parents=True)
+            profile = Path(temp) / "fixture.json"
+            registry.registry_path.write_text(json.dumps({"providers": [{"file": profile.name}]}))
+            profile.write_text("{}")
+            providers = [{"id": "fixture", "enabled": True}]
+            def build(*_args):
+                return {"options": [], "providers": copy.deepcopy(providers),
+                        "profile": profile.read_text()}
+
+            with mock.patch.object(main, "MODEL_CAPABILITY_REGISTRY", registry), \
+                 mock.patch.object(main, "load_api_providers", return_value=providers), \
+                 mock.patch.object(main, "build_model_capability_catalog", side_effect=build) as formal, \
+                 mock.patch.object(main, "_build_model_management_catalog", side_effect=build) as management:
+                def read():
+                    normal = json.loads(asyncio.run(main.model_capabilities()).body)
+                    managed = main.build_model_management_catalog()
+                    self.assertEqual(normal, managed)
+                    return managed
+
+                read()["options"].append("local edit")
+                self.assertEqual(read()["options"], [])
+                self.assertEqual((formal.call_count, management.call_count), (1, 1))
+                providers[0]["enabled"] = False
+                self.assertFalse(read()["providers"][0]["enabled"])
+                profile.write_text('{"revision": 2}')
+                self.assertEqual(read()["profile"], profile.read_text())
+                self.assertEqual((formal.call_count, management.call_count), (3, 3))
+
     def test_management_catalog_and_exact_option_patch_are_server_callbacks(self):
         service, _store, _broadcasts = self.make_service()
         options = [{"option_id": "option-hash", "catalog_model_id": "model-a", "enabled": False}]
