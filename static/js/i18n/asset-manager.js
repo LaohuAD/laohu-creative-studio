@@ -1,6 +1,7 @@
 (function(){
     if(!window.StudioI18n) return;
     window.StudioI18n.register({
+        "asset.projectMedia": {zh:"项目素材", en:"Project media"},
         "asset.music": {zh:"音乐",en:"Music"},
         "asset.selectAll": {zh:"全选",en:"Select all"},
         "asset.clear": {zh:"清空",en:"Clear"},
@@ -14,7 +15,7 @@
         "asset.deleteResult": { zh: "删除结果", en: "Delete result" },
         "asset.editText": { zh: "编辑文本内容", en: "Edit text" },
         "asset.newGroup": { zh: "新分组", en: "New group" },
-        "asset.reorderHint": { zh: "拖动或使用方向键调整同级顺序", en: "Drag or use the arrow keys to reorder siblings" },
+        "asset.reorderHint": { zh: "拖动此手柄调整同一层级的顺序，也可以聚焦手柄后按上下方向键。", en: "Drag this handle to reorder entries at this level, or focus it and use the Up and Down arrow keys." },
         "asset.sortSaved": { zh: "排序已保存", en: "Order saved" },
         "asset.sortFailed": { zh: "排序未保存，请刷新后重试", en: "Order was not saved. Refresh and try again." },
         "asset.inputMaterials": { zh: "输入素材", en: "Input Materials" },
@@ -24,7 +25,7 @@
         "asset.assetMaterials": { zh: "资产素材", en: "Asset Materials" },
         "asset.temporaryMaterials": { zh: "临时素材", en: "Temporary Materials" },
         "asset.allMaterials": { zh: "全部素材", en: "All Materials" },
-        "asset.inputNavigationHint": { zh: "选择分类后管理素材", en: "Choose a category to manage materials" },
+        "asset.inputNavigationHint": { zh: "选“资产素材”查看已归类的文件，或选“临时素材”查看临时上传的文件。", en: "Choose Asset Materials to see filed assets, or Temporary Materials to see temporary uploads." },
         "asset.all": { zh: "全部", en: "All" },
         "asset.images": { zh: "图片", en: "Images" },
         "asset.videos": { zh: "视频", en: "Videos" },
@@ -33,7 +34,7 @@
         "asset.resultType": { zh: "结果类型", en: "Result type" },
         "asset.filterByType": { zh: "按文件类型筛选", en: "Filter by file type" },
         "asset.filterByTime": { zh: "按时间筛选", en: "Filter by time" },
-        "asset.timeRangeHint": { zh: "按生成时间滚动计算：24 小时 / 7 天 / 30 天", en: "Rolling windows by creation time: 24 hours / 7 days / 30 days" },
+        "asset.timeRangeHint": { zh: "按生成时间筛选最近 24 小时、7 天或 30 天的结果。", en: "Time ranges count back from now: the last 24 hours, 7 days or 30 days." },
         "asset.timeAll": { zh: "全部时间", en: "All time" },
         "asset.timeDay": { zh: "一天内", en: "Within 24 hours" },
         "asset.timeWeek": { zh: "一周内", en: "Within 7 days" },

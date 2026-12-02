@@ -33,6 +33,26 @@ class StudioScriptImport:
         self.manuscripts = manuscripts
         self.canvas = canvas
 
+    def check_sources(self, canvas, rows):
+        sources = {}
+        by_id = {node["id"]: node for node in canvas["nodes"]}
+        for row in rows:
+            node = by_id[row["script"]["id"]]
+            spans = (node.get("scriptPart") or {}).get("source_spans")
+            ref = node.get("sourceRef") or {}
+            pid = ref.get("projectId")
+            if not spans or not pid or row["sourceStatus"] != "current":
+                continue
+            if pid not in sources:
+                try:
+                    sources[pid] = self.manuscripts.production_source_status(pid)["episodes"]
+                except (StudioProjectError, DataFileError):
+                    sources[pid] = {}
+            episode = sources[pid].get(ref.get("episodeId"), {})
+            if (episode.get("parts", {}).get(ref.get("segmentId")) != spans or
+                    any(episode.get("scenes", {}).get(span["scene_id"]) != span["scene_sha256"] for span in spans)):
+                row["sourceStatus"] = "changed"
+
     async def execute(self, canvas_id: str, args: Mapping[str, Any], request_id: str) -> dict[str, Any]:
         if not isinstance(args, Mapping):
             raise HeadlessCanvasError("import_script_segments.args 必须是对象")

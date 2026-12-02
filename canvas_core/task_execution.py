@@ -3,6 +3,8 @@ import asyncio
 import logging
 import time
 
+from .generation_errors import task_failure_message
+
 
 async def execute_task(task_id, execute, *, storage, records, handles, lock,
                        classify_error=None,
@@ -47,7 +49,7 @@ async def execute_task(task_id, execute, *, storage, records, handles, lock,
         if cancelled():
             return
         details = classify_error(exc) if classify_error else None
-        transition(**(details or {'status':'failed', 'error':str(getattr(exc,'detail',None) or exc), 'status_code':getattr(exc,'status_code',500)}))
+        transition(**(details or {'status':'failed', 'error':task_failure_message(exc), 'status_code':getattr(exc,'status_code',500)}))
     finally:
         with lock:
             if handles.get(task_id) is asyncio.current_task():

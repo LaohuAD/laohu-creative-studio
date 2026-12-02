@@ -222,7 +222,7 @@ class StudioManuscriptGenerationBridge:
         async with self._operation_locks.hold(operation_id):
             return await self._submit_locked(project_id, payload)
 
-    async def _submit_locked(self, project_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    async def _submit_locked(self, project_id: str, payload: Mapping[str, Any], *, quote_canvas=None, quote_node=None) -> dict[str, Any]:
         module = self.module
         scope = str(payload.get("scope") or "")
         source_id = str(payload.get("source_id") or "")
@@ -235,7 +235,7 @@ class StudioManuscriptGenerationBridge:
         request = payload.get("request") if isinstance(payload.get("request"), Mapping) else {}
         request_value = copy.deepcopy(dict(request))
         request_fingerprint = self._fingerprint({key: value for key, value in payload.items() if key != "client_operation_id"})
-        prior = self._prior_run(operation_id)
+        prior = None if quote_node else self._prior_run(operation_id)
         if prior:
             context = self._context(prior)
             snapshot = context.get("source_snapshot") if isinstance(context.get("source_snapshot"), Mapping) else {}
@@ -274,7 +274,7 @@ class StudioManuscriptGenerationBridge:
             source_object_sha = hashlib.sha256(source_text.encode("utf-8")).hexdigest()
             if source_object_sha != str(source.get("source_object_sha256") or ""):
                 raise HTTPException(status_code=500, detail="读取的正文指纹校验失败")
-            settings_canvas = self.settings_service.ensure_canvas()
+            settings_canvas = quote_canvas if quote_node else self.settings_service.ensure_canvas()
             settings_revision = max(1, int(settings_canvas.get("revision") or 1))
             base_revision = payload.get("base_revision")
             if base_revision is not None and base_revision != int(source["project_revision"]):
@@ -300,6 +300,8 @@ class StudioManuscriptGenerationBridge:
                 "resolved_request": resolved_request,
             }
             runner_payload = {"request": resolved_request, "base_revision": settings_revision}
+        if quote_node:
+            return await self.runner.estimate(quote_canvas, "text", output_node_id, runner_payload, quote_node)
         try:
             flow = await self.runner.submit("text", output_node_id, operation_id, runner_payload,
                                             test=False, trusted_context=context)

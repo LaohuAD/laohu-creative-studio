@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import hashlib
 import base64
+import os
 import re
 import shutil
 import socket
@@ -109,7 +110,21 @@ def article_payload(selected="moyu-green"):
     }
 
 
-def article_versions_payload(article):
+def article_edit_payload():
+    payload=article_payload()
+    article=payload["article"]
+    html=("<section style='font-family:serif'><h1><span leaf=''>隔离编辑样例</span></h1>"
+          "<p><span leaf=''>双击后可以更改这一行。</span></p>"
+          "<p><strong><span leaf=''>强调文字保留原样</span></strong></p>"
+          "<img alt='隔离图片' src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/6j8AAAAASUVORK5CYII=' style='max-width:100%;height:auto'>"
+          "</section>")
+    article["title"]="隔离编辑样例"
+    article["variants"]["moyu-green"]["body_html"]=html
+    article["variants"]["moyu-green"]["html_sha256"]=hashlib.sha256(html.encode("utf-8")).hexdigest()
+    return payload
+
+
+def article_versions_payload(article, body_overrides=None):
     """Contract-shaped version manifest and snapshots for the isolated article API."""
     title_specs = [
         ("title-v1", 1, "long", "source-older"),
@@ -151,37 +166,62 @@ def article_versions_payload(article):
                          "public_media": {"url": cover.get("url", ""), "name": cover.get("name", ""), "mime": cover.get("mime", "image/png"),
                                           "available": bool(cover.get("valid") and cover.get("url"))}}}
 
+    body_overrides = body_overrides or {}
     body_specs = [
-        ("body-v1", 1, "<article><h1>隔离旧稿</h1><p>旧版本正文。</p></article>", "legacy"),
-        ("body-v2", 2, article_payload()["article"]["variants"]["moyu-green"]["body_html"], "put"),
+        ("body-v1", 1, "<section><h1><span leaf=''>隔离旧稿</span></h1><p><span leaf=''>旧版本正文。</span></p></section>", "legacy"),
+        ("body-v2", 2, article.get("variants", {}).get("moyu-green", {}).get("body_html", ""), "put"),
     ]
     body_versions = []
-    for version_id, number, layout_html, origin in body_specs:
+    for version_id, number, default_html, origin in body_specs:
+        override = body_overrides.get(version_id, {})
+        layout_html = override.get("body_html", default_html)
+        theme_id = override.get("theme_id", "moyu-green")
+        content_revision = override.get("content_revision", number)
         layout_sha = hashlib.sha256(layout_html.encode()).hexdigest()
         layout_excerpt = re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]*>", " ", layout_html))).strip()[:180]
-        current_layout = article.get("variants", {}).get("moyu-green", {})
+        current_layout = article.get("variants", {}).get(theme_id, {})
         layout_active = current_layout.get("html_sha256") == layout_sha or current_layout.get("body_html") == layout_html
         body_versions.append({"id": version_id, "number": number, "created_at": None, "source_revision": number,
                               "origin": origin, "label": f"Body {number}", "active": layout_active,
                               "layout_active": layout_active, "layout_available": True,
-                              "availability": {"available": True}, "preview_theme_id": "moyu-green",
+                              "availability": {"available": True}, "preview_theme_id": theme_id,
+                              "theme_id": theme_id,
+                              "html_sha256": layout_sha, "content_revision": content_revision,
+                              "manual_html_edit": override.get("manual_html_edit"),
                               "layout_excerpt": layout_excerpt})
-        layouts = [{"theme_id": "moyu-green", "html_sha256": layout_sha,
+        layouts = [{"theme_id": theme_id, "html_sha256": layout_sha,
+                    "content_revision": content_revision,
+                    "manual_html_edit": override.get("manual_html_edit"),
                     "catalog_fingerprint": "fixture-catalog", "result_id": f"result-body-{number}",
                     "available": True,
                     "body_html": layout_html}]
         details["body:" + version_id] = {"project_id": "article-fixture", "current_revision": article["revision"],
             "kind": "body", "id": version_id, "number": number, "created_at": None, "source_revision": number,
             "origin": origin, "active": layout_active, "layout_active": layout_active,
-            "layout_available": True, "preview_theme_id": "moyu-green",
+            "layout_available": True, "preview_theme_id": theme_id,
             "snapshot": {"layout_available": True, "layouts": layouts}}
 
-    manifest = {"project_id": "article-fixture", "revision": article["revision"], "streams": [
+    active_body_version = None
+    active_theme = str(article.get("selected_theme_id") or "")
+    active_layout = article.get("variants", {}).get(active_theme, {})
+    for item in body_versions:
+        if item["layout_active"] and item["preview_theme_id"] == active_theme:
+            active_body_version = {"id": item["id"], "number": item["number"], "theme_id": active_theme,
+                                   "html_sha256": item["html_sha256"], "content_revision": item["content_revision"]}
+            break
+    manifest = {"project_id": "article-fixture", "revision": article["revision"], "active_body_version": active_body_version, "streams": [
         {"kind": "title", "title": "标题", "versions": title_versions},
         {"kind": "cover", "title": "封面", "versions": cover_versions},
         {"kind": "body", "title": "正文", "versions": body_versions},
     ]}
     return manifest, details
+
+
+def article_body_version_fixtures(article):
+    return {
+        "body-v1": {"number": 1, "theme_id": "moyu-green", "body_html": "<section><h1><span leaf=''>隔离旧稿</span></h1><p><span leaf=''>旧版本正文。</span></p></section>", "content_revision": 1},
+        "body-v2": {"number": 2, "theme_id": "moyu-green", "body_html": article["variants"]["moyu-green"]["body_html"], "content_revision": 2},
+    }
 
 
 def article_settings_canvas():
@@ -201,6 +241,9 @@ class StudioArticleBrowserTests(unittest.TestCase):
         cls.fixture = {
             "projects": [], "article": article_payload()["article"], "requests": [],
             "article_restore_conflict_once": False,
+            "article_body_versions": article_body_version_fixtures(article_payload()["article"]),
+            "article_body_edit_operations": {}, "article_body_edit_unknown_once": False,
+            "article_body_edit_conflict_once": False,
             "article_canvas": article_settings_canvas(), "article_canvas_bootstraps": 0,
             "article_canvas_gets": 0, "article_canvas_puts": [], "article_canvas_resets": [],
             "article_canvas_get_gate": None,
@@ -336,14 +379,14 @@ class StudioArticleBrowserTests(unittest.TestCase):
                     return
                 if path == "/api/studio/articles/article-fixture/versions":
                     cls.fixture["requests"].append({"method": "GET", "path": path})
-                    manifest, details = article_versions_payload(cls.fixture["article"])
+                    manifest, details = article_versions_payload(cls.fixture["article"], cls.fixture["article_body_versions"])
                     cls.fixture["article_version_details"] = details
                     self._json(200, manifest)
                     return
                 version_match = __import__('re').fullmatch(r"/api/studio/articles/article-fixture/versions/(title|cover|body)/([^/]+)", path)
                 if version_match:
                     cls.fixture["requests"].append({"method": "GET", "path": path})
-                    manifest, details = article_versions_payload(cls.fixture["article"])
+                    manifest, details = article_versions_payload(cls.fixture["article"], cls.fixture["article_body_versions"])
                     cls.fixture["article_version_details"] = details
                     detail = details.get(version_match.group(1) + ":" + version_match.group(2))
                     self._json(200 if detail else 404, detail or {"detail": "版本不存在"})
@@ -390,7 +433,7 @@ class StudioArticleBrowserTests(unittest.TestCase):
                     if int(body.get("expected_revision", -1)) != int(article["revision"]):
                         self._json(409, {"detail": {"article": json.loads(json.dumps(article, ensure_ascii=False)), "revision": article["revision"]}})
                         return
-                    _, details = article_versions_payload(article)
+                    _, details = article_versions_payload(article, cls.fixture["article_body_versions"])
                     detail = details.get(kind + ":" + version_id)
                     if not detail:
                         self._json(404, {"detail": "版本不存在"})
@@ -449,6 +492,96 @@ class StudioArticleBrowserTests(unittest.TestCase):
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length) or b"{}")
                 cls.fixture["requests"].append({"method": "PUT", "path": parsed.path, "body": body})
+                body_edit_match = __import__('re').fullmatch(r"/api/studio/articles/article-fixture/versions/body/([^/]+)", parsed.path)
+                if body_edit_match:
+                    version_id = body_edit_match.group(1)
+                    article = cls.fixture["article"]
+                    versions = cls.fixture["article_body_versions"]
+                    version = versions.get(version_id)
+                    if not version:
+                        self._json(404, {"detail": {"message": "正文版本不存在", "article": article, "version": None}})
+                        return
+                    operation_id = str(body.get("client_operation_id") or "")
+                    operations = cls.fixture["article_body_edit_operations"]
+                    previous = operations.get(operation_id)
+                    if previous:
+                        if previous["payload"] != body:
+                            self._json(409, {"detail": {"message": "操作编号复用了不同正文", "article": article,
+                                                         "revision": article["revision"], "version": None,
+                                                         "operation_id_conflict": True}})
+                            return
+                        version = versions[version_id]
+                        digest = hashlib.sha256(version["body_html"].encode("utf-8")).hexdigest()
+                        self._json(200, {"article": json.loads(json.dumps(article, ensure_ascii=False)),
+                                         "revision": article["revision"], "adopted": version_id == "body-v2",
+                                         "version": {**version, "id": version_id, "html_sha256": digest,
+                                                     "body_html": version["body_html"],
+                                                     "adopted": version_id == "body-v2"},
+                                         "operation": {"client_operation_id": operation_id, "replayed": True,
+                                                       "committed_html_sha256": previous["committed_html_sha256"],
+                                                       "committed_revision": previous["committed_revision"],
+                                                       "committed_content_revision": previous["committed_content_revision"]}})
+                        return
+                    current_digest = hashlib.sha256(version["body_html"].encode("utf-8")).hexdigest()
+                    if cls.fixture["article_body_edit_conflict_once"]:
+                        cls.fixture["article_body_edit_conflict_once"] = False
+                        version["body_html"] = "<section><h1><span leaf=''>服务器并发更新</span></h1><p><span leaf=''>远端正文版本。</span></p></section>"
+                        version["content_revision"] += 1
+                        if version_id == "body-v2":
+                            article["variants"][version["theme_id"]].update({
+                                "body_html": version["body_html"],
+                                "html_sha256": hashlib.sha256(version["body_html"].encode("utf-8")).hexdigest(),
+                            })
+                        article["revision"] += 1
+                        self._json(409, {"detail": {"message": "正文已被其他修改更新", "article": json.loads(json.dumps(article, ensure_ascii=False)),
+                                                     "revision": article["revision"], "version": {"id": version_id, **version,
+                                                                                                   "html_sha256": hashlib.sha256(version["body_html"].encode("utf-8")).hexdigest(),
+                                                                                                   "adopted": version_id == "body-v2"},
+                                                     "operation_id_conflict": False}})
+                        return
+                    if int(body.get("expected_revision", -1)) != int(article["revision"]) or body.get("theme_id") != version["theme_id"] or body.get("expected_html_sha256") != current_digest:
+                        self._json(409, {"detail": {"message": "正文已被其他修改更新", "article": json.loads(json.dumps(article, ensure_ascii=False)),
+                                                     "revision": article["revision"], "version": {"id": version_id, **version,
+                                                                                                   "html_sha256": hashlib.sha256(version["body_html"].encode("utf-8")).hexdigest(),
+                                                                                                   "adopted": version_id == "body-v2"},
+                                                     "operation_id_conflict": False}})
+                        return
+                    new_html = str(body.get("body_html") or "")
+                    if "<span leaf='" not in new_html and '<span leaf="' not in new_html:
+                        self._json(400, {"detail": "正文必须保留 span leaf 文字结构"})
+                        return
+                    prior_manual = version.get("manual_html_edit")
+                    version["body_html"] = new_html
+                    version["content_revision"] += 1
+                    digest = hashlib.sha256(new_html.encode("utf-8")).hexdigest()
+                    version["manual_html_edit"] = {
+                        "kind": "manual_html_edit",
+                        "original_html_sha256": prior_manual.get("original_html_sha256", current_digest) if isinstance(prior_manual, dict) else current_digest,
+                        "previous_html_sha256": current_digest,
+                        "edited_at": int(time.time() * 1000),
+                    }
+                    adopted = version_id == "body-v2"
+                    if adopted:
+                        article["variants"][version["theme_id"]].update({"body_html": new_html, "html_sha256": digest, "valid": True})
+                    article["revision"] += 1
+                    operation = {"client_operation_id": operation_id, "replayed": False,
+                                 "committed_html_sha256": digest, "committed_revision": article["revision"],
+                                 "committed_content_revision": version["content_revision"]}
+                    operations[operation_id] = {"payload": json.loads(json.dumps(body)),
+                                                "committed_html_sha256": digest,
+                                                "committed_revision": article["revision"],
+                                                "committed_content_revision": version["content_revision"],
+                                                "adopted": adopted}
+                    if cls.fixture["article_body_edit_unknown_once"]:
+                        cls.fixture["article_body_edit_unknown_once"] = False
+                        self._json(500, {"detail": "Fixture intentionally lost the first save receipt"})
+                        return
+                    self._json(200, {"article": json.loads(json.dumps(article, ensure_ascii=False)), "revision": article["revision"],
+                                     "adopted": adopted,
+                                     "version": {**version, "id": version_id, "html_sha256": digest,
+                                                 "body_html": new_html, "adopted": adopted},
+                                     "operation": operation})
+                    return
                 if parsed.path == "/api/studio/articles/article-fixture":
                     if cls.fixture["article_put_conflict_once"]:
                         cls.fixture["article_put_conflict_once"] = False
@@ -463,6 +596,18 @@ class StudioArticleBrowserTests(unittest.TestCase):
                         self._json(409, {"detail": "文章已更新，请重新读取后再切换版式。"})
                         return
                     cls.fixture["article"]["revision"] += 1
+                    for field in ("spoken_text", "spoken_title", "title"):
+                        if field in body:
+                            cls.fixture["article"][field] = body[field]
+                    if "title" in body:
+                        cls.fixture["article"]["selected_title_variant_id"] = None
+                    if "spoken_text" in body or "spoken_voice_text" in body:
+                        from studio_articles import edit_spoken_voice_text, spoken_voice_text
+                        article = cls.fixture["article"]
+                        if "spoken_voice_text" in body:
+                            article["spoken_text"] = edit_spoken_voice_text(
+                                article.get("spoken_text", ""), body["spoken_voice_text"], body.get("spoken_edit_span"))
+                        article["spoken_voice_text"] = spoken_voice_text(article["spoken_text"])
                     if body.get("selected_title_variant_id") == "alternate":
                         candidate = cls.fixture["article"]["title_variants"]["alternate"]
                         canonical_id = "title-canonical-alternate"
@@ -499,7 +644,7 @@ class StudioArticleBrowserTests(unittest.TestCase):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             cls.debug_port = probe.getsockname()[1]
-        cls.cache = ROOT / "cache" / "studio-tests"
+        cls.cache = Path(os.environ.get("LAOHU_STUDIO_ARTICLE_TEST_TMPDIR", ROOT / "cache" / "studio-tests"))
         cls.profile = cls.cache / "tmp" / f"article-browser-{int(time.time())}"
         cls.profile.mkdir(parents=True, exist_ok=True)
         cls.chrome = subprocess.Popen([
@@ -588,6 +733,10 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
     def setUp(self):
         type(self).fixture["projects"] = []
         type(self).fixture["article"] = article_payload()["article"]
+        type(self).fixture["article_body_versions"] = article_body_version_fixtures(type(self).fixture["article"])
+        type(self).fixture["article_body_edit_operations"] = {}
+        type(self).fixture["article_body_edit_unknown_once"] = False
+        type(self).fixture["article_body_edit_conflict_once"] = False
         type(self).fixture["requests"] = []
         type(self).fixture["article_restore_conflict_once"] = False
         type(self).fixture["article_version_restores"] = []
@@ -603,7 +752,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         type(self).fixture["fail_body_image"] = False
         type(self).fixture["body_image_requests"] = []
         self.cdp("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 1000, "deviceScaleFactor": 1, "mobile": False})
-        self.download_dir = ROOT / "cache" / "studio-tests" / "tmp" / "article-downloads"
+        self.download_dir = type(self).cache / "tmp" / "article-downloads"
         self.download_dir.mkdir(parents=True, exist_ok=True)
         for item in self.download_dir.iterdir():
             if item.is_file():
@@ -626,19 +775,79 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.http_port}{path}"})
         self.assertTrue(self.evaluate("(async()=>{for(let i=0;i<160;i++){if(document.readyState==='complete')return true;await new Promise(r=>setTimeout(r,25));}return false;})()"))
 
+    def prepare_article_edit_compare(self, right_version="body-v2"):
+        fixture = type(self).fixture
+        self.navigate("/clipboard-target")
+        cleared = self.evaluate("""(async()=>{
+          for(const key of Object.keys(localStorage))if(key.startsWith('studio.article.body-edit.v1:article-fixture:'))localStorage.removeItem(key);
+          await new Promise(resolve=>{const request=indexedDB.deleteDatabase('studio-article-edit-drafts');request.onsuccess=()=>resolve(true);request.onerror=()=>resolve(false);request.onblocked=()=>resolve(false);});
+          return true;
+        })()""")
+        self.assertTrue(cleared, "隔离浏览器正文草稿库应可清理，避免测试间串稿")
+        fixture["article"] = article_edit_payload()["article"]
+        fixture["article_body_versions"] = article_body_version_fixtures(fixture["article"])
+        fixture["article_body_edit_operations"] = {}
+        fixture["article_body_edit_unknown_once"] = False
+        fixture["article_body_edit_conflict_once"] = False
+        fixture["requests"] = []
+        self.navigate("/static/article.html?id=article-fixture")
+        self.wait_for("document.querySelector('#articlePreviewFrame')?.dataset.loadedPreviewKey", "正文编辑样例未加载")
+        self.click_element("#articleCompareTab")
+        self.wait_for("document.querySelector('#articleCompareLeftFrame')?.contentDocument?.body?.innerText.includes('双击后可以更改')", "当前正文没有进入左栏")
+        self.evaluate("document.querySelector('#articleBodyHistoryDetails').open=true")
+        self.wait_for(f"document.querySelector('#articleBodyHistory [data-layout-preview-version={json.dumps(right_version)}][data-preview-state=ready] iframe')", "目标正文历史卡片未准备好")
+        self.click_element("[data-compare-select=right]")
+        self.click_element(f"#articleBodyHistory [data-layout-preview-version={json.dumps(right_version)}] iframe")
+        self.wait_for(f"document.querySelector('#articleCompareRightFrame')?.contentDocument?.body?.innerText.includes({json.dumps('旧版本正文' if right_version == 'body-v1' else '双击后可以更改')})", "指定正文版本没有载入右栏")
+
+    def double_click_compare_leaf(self, lane, leaf_index=0):
+        frame_id = "articleCompareLeftFrame" if lane == "left" else "articleCompareRightFrame"
+        point = self.evaluate(f"""(()=>{{
+          const frame=document.querySelector('#{frame_id}');
+          const leaf=frame?.contentDocument?.querySelectorAll('span[leaf]')[{int(leaf_index)}];
+          if(!frame||!leaf)return null;
+          const frameRect=frame.getBoundingClientRect(),leafRect=leaf.getBoundingClientRect();
+          return {{x:frameRect.left+leafRect.left+leafRect.width/2,y:frameRect.top+leafRect.top+leafRect.height/2}};
+        }})()""")
+        self.assertIsNotNone(point, f"{lane}栏可编辑正文叶片不存在")
+        self.cdp("Input.dispatchMouseEvent", {"type": "mouseMoved", **point})
+        for click_count in (1, 2):
+            self.cdp("Input.dispatchMouseEvent", {"type": "mousePressed", **point, "button": "left", "clickCount": click_count})
+            self.cdp("Input.dispatchMouseEvent", {"type": "mouseReleased", **point, "button": "left", "clickCount": click_count})
+        self.wait_for(f"document.querySelector('#{frame_id}')?.contentDocument?.querySelector('span[leaf][data-article-editing=true]')", f"双击没有开启{lane}栏文字编辑")
+
+    def replace_compare_leaf_text(self, lane, text, leaf_index=0):
+        frame_id = "articleCompareLeftFrame" if lane == "left" else "articleCompareRightFrame"
+        selected = self.evaluate(f"""(()=>{{
+          const frame=document.querySelector('#{frame_id}'),leaf=frame?.contentDocument?.querySelectorAll('span[leaf]')[{int(leaf_index)}];
+          if(!leaf)return false;
+          leaf.focus();const selection=frame.contentDocument.getSelection(),range=frame.contentDocument.createRange();
+          range.selectNodeContents(leaf);selection.removeAllRanges();selection.addRange(range);return true;
+        }})()""")
+        self.assertTrue(selected, f"无法选中{lane}栏文字")
+        self.cdp("Input.insertText", {"text": text})
+        self.wait_for(f"document.querySelector('#{frame_id}')?.contentDocument?.querySelectorAll('span[leaf]')[{int(leaf_index)}]?.textContent.includes({json.dumps(text)})", f"{lane}栏文字输入没有写入编辑叶片")
+
+    def blur_compare_edit(self):
+        self.evaluate("document.querySelector('#articleCopyTitleButton')?.focus()")
+
+    def body_edit_puts(self):
+        return [item for item in type(self).fixture["requests"]
+                if item.get("method") == "PUT" and "/versions/body/" in item.get("path", "")]
+
     def wait_for(self, expression, message):
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             if self.evaluate(f"Boolean({expression})"):
                 return
             time.sleep(0.025)
-        state = self.evaluate("JSON.stringify({url:location.href,article:document.querySelector('#articleTitle')?.textContent,selected:[...document.querySelectorAll('[data-theme-id]')].map(x=>[x.dataset.themeId,x.getAttribute('aria-pressed')]),frame:document.querySelector('#articlePreviewFrame')?{key:document.querySelector('#articlePreviewFrame').dataset.previewKey,loaded:document.querySelector('#articlePreviewFrame').dataset.loadedPreviewKey,body:document.querySelector('#articlePreviewFrame').contentDocument?.body?.innerText?.slice(0,180)}:null,status:document.querySelector('[data-article-status]')?.textContent})")
+        state = self.evaluate("JSON.stringify({url:location.href,article:document.querySelector('#articleTitle')?.textContent,selected:[...document.querySelectorAll('[data-theme-id]')].map(x=>[x.dataset.themeId,x.getAttribute('aria-pressed')]),frame:document.querySelector('#articlePreviewFrame')?{key:document.querySelector('#articlePreviewFrame').dataset.previewKey,loaded:document.querySelector('#articlePreviewFrame').dataset.loadedPreviewKey,body:document.querySelector('#articlePreviewFrame').contentDocument?.body?.innerText?.slice(0,180)}:null,compare:{tab:document.querySelector('#articleCompareTab')?.getAttribute('aria-selected'),hidden:document.querySelector('#articleComparePanel')?.hidden,target:[...document.querySelectorAll('[data-compare-select]')].map(x=>[x.dataset.compareSelect,x.getAttribute('aria-pressed')]),left:{hidden:document.querySelector('#articleCompareLeftFrame')?.hidden,key:document.querySelector('#articleCompareLeftFrame')?.dataset.compareKey,loaded:document.querySelector('#articleCompareLeftFrame')?.dataset.compareLoadedKey,body:document.querySelector('#articleCompareLeftFrame')?.contentDocument?.body?.innerText?.slice(0,120)},right:{hidden:document.querySelector('#articleCompareRightFrame')?.hidden,key:document.querySelector('#articleCompareRightFrame')?.dataset.compareKey,loaded:document.querySelector('#articleCompareRightFrame')?.dataset.compareLoadedKey,body:document.querySelector('#articleCompareRightFrame')?.contentDocument?.body?.innerText?.slice(0,120),label:document.querySelector('[data-compare-lane=right] [data-compare-version-label]')?.textContent},linkDisabled:document.querySelector('#articleCompareScrollToggle')?.disabled},status:document.querySelector('[data-article-status]')?.textContent})")
         self.fail(f"{message}; state={state}")
 
     def save_screenshot(self, name):
         import base64
         encoded = self.cdp("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": False}).get("data", "")
-        path = ROOT / "cache" / "studio-tests" / name
+        path = Path(os.environ.get("LAOHU_STUDIO_ARTICLE_SCREENSHOT_DIR", ROOT / "cache" / "studio-tests")) / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(base64.b64decode(encoded))
         return path
@@ -646,7 +855,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
     def save_validation_screenshot(self, name):
         import base64
         encoded = self.cdp("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": False}).get("data", "")
-        path = ROOT / ".cache" / "validation" / "studio-tests" / name
+        path = Path(os.environ.get("LAOHU_STUDIO_ARTICLE_SCREENSHOT_DIR", ROOT / ".cache" / "validation" / "studio-tests")) / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(base64.b64decode(encoded))
         return path
@@ -675,7 +884,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.assertTrue(preview_image["naturalWidth"] > 0 and preview_image["currentSrc"].endswith("/api/results/result-fixture-image"), {**preview_image, "serverRequests": type(self).fixture["body_image_requests"]})
 
         geometry = self.evaluate("(() => {const rail=document.querySelector('.article-layout-rail'),workspace=document.querySelector('.article-workspace'),preview=document.querySelector('.article-preview-region'),frame=document.querySelector('#articlePreviewFrame'),title=document.querySelector('#articleTitle'),current=document.querySelector('#articleSelectedTitle'),picker=document.querySelector('#articleTitleDetails'),actions=document.querySelector('.article-title-toolbar .article-body-actions'),cover=document.querySelector('#articleCurrentCoverPreview'),exportButton=document.querySelector('#articleExportButton'),t=current?.getBoundingClientRect(),a=actions?.getBoundingClientRect();return {viewport:{w:innerWidth,h:innerHeight,scrollH:document.documentElement.scrollHeight},title:title?.textContent,currentTitle:current?.textContent,titleDetails:picker?.open,coverDetails:document.querySelector('#articleCoverDetails')?.open,coverId:cover?.dataset.coverPreviewId,actions:a?.toJSON(),currentTitleBox:t?.toJSON(),titleOverlap:!!(t&&a&&t.left<a.right&&a.left<t.right&&t.top<a.bottom&&a.top<t.bottom),titleRows:getComputedStyle(current).webkitLineClamp,rail:{top:rail?.getBoundingClientRect().top,height:rail?.getBoundingClientRect().height,client:rail?.clientHeight,scroll:rail?.scrollHeight},workspace:workspace?.getBoundingClientRect().toJSON(),preview:preview?.getBoundingClientRect().toJSON(),frame:frame?.getBoundingClientRect().toJSON(),frameInner:frame?.contentDocument?.body?.getBoundingClientRect().toJSON(),exportDirect:!!exportButton?.parentElement?.matches('.article-body-actions')&&!exportButton.closest('details')};})()")
-        self.assertEqual(geometry["title"], "公众号文章", geometry)
+        self.assertEqual(geometry["title"], "文章创作", geometry)
         self.assertEqual(geometry["currentTitle"], long_title, geometry)
         self.assertEqual(geometry["titleRows"], "2", geometry)
         self.assertFalse(geometry["titleOverlap"], geometry)
@@ -762,11 +971,14 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.assertEqual(self.evaluate(f"document.querySelector({json.dumps(v1)})?.getAttribute('aria-pressed')"), "false")
         preview_revision = type(self).fixture["article"]["revision"]
         writes_before = len(type(self).fixture["article_version_restores"])
+        expected_v1_html = type(self).fixture["article_body_versions"]["body-v1"]["body_html"]
         self.click_element(v1)
         self.wait_for("document.querySelector('#articlePreviewFrame')?.contentDocument?.body?.innerText.includes('旧版本正文') && document.querySelector('#articleBodyHistory button[data-version-id=body-v1]')?.getAttribute('aria-current')==='true' && document.querySelector('#articleBodyVersionCurrent')?.textContent.includes('V1')", "点击 V1 排版卡片应直接恢复对应 HTML")
         self.assertEqual(type(self).fixture["article"]["source_markdown"], original_source, "HTML 版本恢复不得恢复或改写内部 Markdown")
-        self.assertEqual(type(self).fixture["article"]["variants"]["moyu-green"]["body_html"], "<article><h1>隔离旧稿</h1><p>旧版本正文。</p></article>")
+        self.assertEqual(type(self).fixture["article"]["variants"]["moyu-green"]["body_html"], expected_v1_html,
+                         "采用正文必须精确写回预先读取的 V1 fixture HTML")
         restore_v1 = type(self).fixture["article_version_restores"][-1]
+        self.assertEqual(restore_v1["id"], "body-v1", "应原位采用选中的 V1 正文版本")
         self.assertEqual(restore_v1["body"], {"expected_revision": preview_revision, "body_view": "preview"})
         self.assertEqual(len(type(self).fixture["article_version_restores"]), writes_before+1)
 
@@ -1205,6 +1417,132 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.wait_for("document.querySelector('#articleCopyFeedback')?.dataset.state==='error'", "HTML导出无法启动时应显示就近失败状态")
         self.assertIn("导出未能启动", self.evaluate("document.querySelector('#articleCopyFeedback').textContent"))
 
+    def test_writing_tabs_share_sidebar_body_versions_and_show_independent_covers(self):
+        article = self.fixture["article"]
+        from studio_articles import _NarrationLayout, spoken_voice_text
+        html = '<section><p><span leaf>看【<strong>五层蛋糕</strong>】 / 怎么拆。↘</span></p><p><span leaf>第二段。</span></p></section>'
+        article["variants"]["moyu-green"].update(body_html=html, html_sha256=hashlib.sha256(html.encode()).hexdigest())
+        reading = _NarrationLayout(html).text
+        article.update(spoken_text=reading, spoken_voice_text=spoken_voice_text(reading),
+                       spoken_title="口播初稿", spoken_title_history=["口播初稿"],
+                       spoken_cover_variants=[{**article["cover_variants"][0],"id":"portrait","ratio":"3:4"}],
+                       selected_spoken_covers={"3:4":"portrait"})
+        self.navigate("/static/article.html?id=article-fixture")
+        self.wait_for("!document.querySelector('#articleCopyButton').disabled", "公众号正文未就绪")
+        self.evaluate("""const title=document.querySelector('#articleSelectedTitle');title.focus();title.textContent='编辑标题';
+                      title.dispatchEvent(new Event('input'));title.blur();""")
+        self.wait_for("document.querySelector('#articleTitleSummaryValue').textContent==='编辑标题'", "标题未保存")
+        current_version = self.evaluate("document.querySelector('#articleBodyVersionCurrent').textContent")
+        self.click_element("#spokenKind")
+        self.wait_for("!document.querySelector('#spokenPanel').hidden && document.querySelector('#spokenText').value.includes('第二段')","口播没有显示已采用的正文")
+        self.assertTrue(self.evaluate("document.querySelector('.article-layout-rail').getBoundingClientRect().width > 100"))
+        self.assertEqual(self.evaluate("document.querySelector('#articleBodyVersionCurrent').textContent"),current_version)
+        self.assertEqual(self.evaluate("document.querySelector('#articleTitleVersionCurrent').textContent"),"口播初稿")
+        self.assertEqual(self.evaluate("document.querySelector('#articleCurrentCoverPreview').dataset.coverPreviewId"),"portrait")
+        self.click_element('[data-cover-ratio="16:9"]')
+        self.assertTrue(self.evaluate("document.querySelector('#articleCurrentCoverPreview').hidden"))
+        self.click_element('[data-cover-ratio="3:4"]')
+        self.assertFalse(self.evaluate("document.querySelector('#articleCurrentCoverPreview').hidden"))
+        self.click_element("#spokenVoice")
+        self.wait_for("!document.querySelector('#spokenVoiceText').hidden", "配音模式未就绪")
+        self.assertEqual(self.evaluate("document.querySelector('#spokenVoiceText').value"), "看五层蛋糕怎么拆。\n\n第二段。")
+        self.assertEqual(article["spoken_text"], "看【五层蛋糕】 / 怎么拆。↘\n\n第二段。")
+        self.assertEqual(self.evaluate("document.querySelector('#articleCopyButton').getClientRects().length"),0)
+        self.click_element("#spokenRead")
+        self.evaluate("""const input=document.querySelector('#spokenTitle');input.focus();input.value='口播标题';
+                      input.dispatchEvent(new Event('input'));input.blur();""")
+        self.click_element("#wechatKind")
+        self.wait_for("document.querySelector('#spokenPanel').hidden", "切回失败")
+        self.assertEqual(article["title"],"编辑标题")
+        self.assertEqual(article["spoken_title"],"口播标题")
+        self.assertEqual(article["variants"]["moyu-green"]["body_html"],html)
+
+    def test_voice_editor_saves_selected_occurrence_and_paragraph_to_reading_manuscript(self):
+        article = self.fixture["article"]
+        article.update(spoken_text="🎙【好】好 / 开讲。↗", spoken_voice_text="🎙好好开讲。")
+        self.navigate("/static/article.html?id=article-fixture")
+        self.click_element("#spokenKind")
+        self.click_element("#spokenVoice")
+        self.wait_for("document.querySelector('#spokenVoiceText').value==='🎙好好开讲。'", "配音稿未载入")
+        def select(start, end):
+            self.evaluate(f"{{ const el=document.querySelector('#spokenVoiceText');el.focus();el.setSelectionRange({start},{end}); }}")
+        select(2, 3)
+        self.cdp("Input.dispatchKeyEvent", {"type":"rawKeyDown","key":"Backspace","windowsVirtualKeyCode":8})
+        self.cdp("Input.dispatchKeyEvent", {"type":"keyUp","key":"Backspace","windowsVirtualKeyCode":8})
+        self.click_element("#spokenRead")
+        self.wait_for("!document.querySelector('#spokenText').hidden && document.querySelector('#spokenText').value==='🎙好 / 开讲。↗'", "删除的重音标注留在了重复词上")
+        self.click_element("#spokenVoice")
+        select(3, 5)
+        self.cdp("Input.insertText", {"text":"收尾"})
+        select(6, 6)
+        self.cdp("Input.dispatchKeyEvent", {"type":"keyDown","key":"Enter","windowsVirtualKeyCode":13,"text":"\r"})
+        self.cdp("Input.dispatchKeyEvent", {"type":"keyUp","key":"Enter","windowsVirtualKeyCode":13})
+        self.cdp("Input.insertText", {"text":"下一段。"})
+        self.click_element("#spokenRead")
+        self.wait_for("!document.querySelector('#spokenText').hidden && document.querySelector('#spokenText').value.includes('下一段')", "换段没有保存到朗读稿")
+        self.assertEqual(article["spoken_text"], "🎙好 / 收尾。↗\n下一段。")
+        self.navigate("/static/article.html?id=article-fixture")
+        self.click_element("#spokenKind")
+        self.click_element("#spokenVoice")
+        self.wait_for("document.querySelector('#spokenVoiceText').value.includes('下一段')", "重开后未载入净稿")
+        self.assertEqual(self.evaluate("document.querySelector('#spokenVoiceText').value"), "🎙好收尾。\n下一段。")
+
+    def test_voice_editor_uses_latest_reading_cues_and_protects_concurrent_word_changes(self):
+        article = self.fixture["article"]
+        article.update(spoken_text="今天开讲。", spoken_voice_text="今天开讲。")
+        self.navigate("/static/article.html?id=article-fixture")
+        self.click_element("#spokenKind")
+        self.click_element("#spokenVoice")
+        self.wait_for("document.querySelector('#spokenVoiceText').value==='今天开讲。'", "配音稿未载入")
+        def type_word(word):
+            self.evaluate("{const el=document.querySelector('#spokenVoiceText');el.focus();el.setSelectionRange(2,4);}")
+            self.cdp("Input.insertText", {"text":word})
+        type_word("收尾")
+        article.update(spoken_text="今天【开讲】。↓", revision=article["revision"]+1)
+        self.click_element("#spokenRead")
+        self.wait_for("document.querySelector('#spokenText').value==='今天【收尾】。↓'", "净稿保存时没有保留最新标注")
+        self.click_element("#spokenVoice")
+        type_word("更新")
+        article.update(spoken_voice_text="明天收尾。", spoken_text="明天【收尾】。↓", revision=article["revision"]+1)
+        self.click_element("#spokenRead")
+        self.wait_for("document.querySelector('#writingIssue').innerText.includes('明天收尾。')", "并发改词未提示")
+        self.assertEqual(self.evaluate("document.querySelector('#spokenVoiceText').value"), "今天更新。")
+        self.assertEqual(article["spoken_text"], "明天【收尾】。↓")
+        self.click_element("[data-writing-discard]")
+        self.wait_for("document.querySelector('#spokenVoiceText').value==='明天收尾。' && document.querySelector('#writingIssue').hidden", "选择服务器稿后没有恢复已保存正文")
+
+    def test_wechat_copy_preserves_narration_cues_in_html_and_plain_text(self):
+        html = '<section data-article-kind="spoken"><p>看【<strong>五层蛋糕</strong>】 / 怎么拆。↘</p></section>'
+        variant = self.fixture["article"]["variants"]["moyu-green"]
+        variant.update(body_html=html, html_sha256=hashlib.sha256(html.encode()).hexdigest())
+        self.navigate("/static/article.html?id=article-fixture")
+        self.wait_for("!document.querySelector('#articleCopyButton').disabled", "复制正文未就绪")
+        self.evaluate("""Object.defineProperty(navigator,'clipboard',{configurable:true,value:{write:async ([item])=>{
+            window.copied={html:await (await item.getType('text/html')).text(),plain:await (await item.getType('text/plain')).text()};
+        }}})""")
+        self.click_element("#articleCopyButton")
+        self.wait_for("window.copied?.plain", "正文未复制")
+        self.assertIn('【<strong>五层蛋糕</strong>】 / 怎么拆。↘', self.evaluate("window.copied.html"))
+        self.assertIn('看【五层蛋糕】 / 怎么拆。↘', self.evaluate("window.copied.plain"))
+
+    def test_concurrent_edit_preserves_spoken_draft_until_author_resolves(self):
+        article = self.fixture["article"]
+        article.update(spoken_text="原稿", spoken_voice_text="原稿")
+        self.navigate("/static/article.html?id=article-fixture")
+        self.click_element("#spokenKind")
+        self.wait_for("document.querySelector('#spokenText').value==='原稿'", "朗读稿未载入")
+        self.evaluate("""const editor=document.querySelector('#spokenText');editor.focus();
+                      editor.value='本页【修改】';editor.dispatchEvent(new Event('input'));""")
+        article.update(spoken_text="另一处修改", spoken_voice_text="另一处修改", revision=article["revision"]+1)
+        self.click_element("#spokenVoice")
+        self.wait_for("document.querySelector('#writingIssue').innerText.includes('另一处修改')", "需展示实际冲突")
+        self.assertEqual(self.evaluate("document.querySelector('#spokenText').value"), "本页【修改】")
+        self.assertEqual(article["spoken_text"],"另一处修改")
+        self.click_element("[data-writing-retry]")
+        self.wait_for("document.querySelector('#writingIssue').hidden", "未能采用本页草稿")
+        self.click_element("#spokenVoice")
+        self.wait_for("!document.querySelector('#spokenVoiceText').hidden && document.querySelector('#spokenVoiceText').value==='本页修改'", "配音模式未使用保存的朗读稿")
+
     def test_rich_copy_fallback_event_contains_real_html_and_plain_text(self):
         self.navigate("/static/article.html?id=article-fixture")
         self.wait_for("document.querySelector('#articlePreviewFrame')?.dataset?.loadedPreviewKey && !document.querySelector('#articleCopyButton')?.disabled", "文章复制操作未就绪")
@@ -1583,6 +1921,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.click_element("#articleCompareTab")
         self.wait_for("document.querySelector('#articleCompareTab')?.getAttribute('aria-selected')==='true' && document.querySelector('#articleComparePanel')?.hidden===false", "正文对比标签没有打开")
         self.wait_for("document.querySelector('#articleCompareLeftFrame')?.contentDocument?.body?.innerText.includes('正文第一段') && document.querySelector('#articleCompareRightFrame')?.hidden===true", "进入对比时左栏应显示当前安全排版，右栏保持空提示")
+        self.assertEqual(self.evaluate("document.querySelector('#articleCompareScrollToggle')?.getAttribute('aria-pressed')"), "false", "滚动联动默认关闭")
         self.assertEqual(self.evaluate("document.querySelector('[data-compare-select=left]')?.getAttribute('aria-pressed')"), "true")
         self.assertTrue(self.evaluate("document.querySelector('#articleCopyButton')?.hidden && document.querySelector('#articleExportButton')?.hidden && document.querySelector('#articleFullPreviewButton')?.hidden && !document.querySelector('#articleCopyTitleButton')?.hidden && document.querySelector('#articleCompareActionHint')?.classList.contains('article-visually-hidden')"), "对比视图应隐藏单篇正文操作，保留标题复制并提供屏幕阅读器说明")
 
@@ -1596,6 +1935,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.wait_for("document.querySelector('#articleCompareRightFrame')?.contentDocument?.body?.innerText.includes('正文第一段') && document.querySelector('[data-compare-lane=right] [data-compare-version-label]')?.textContent.includes('V2')", "V2 应载入右栏而不改当前文章")
         self.evaluate("window.__releaseCompareRequest();window.__compareHoldId=''")
         self.wait_for("document.querySelector('#articleCompareLeftFrame')?.contentDocument?.body?.innerText.includes('旧版本正文') && document.querySelector('#articleCompareRightFrame')?.contentDocument?.body?.innerText.includes('正文第一段')", "较慢的左栏 V1 响应不能覆盖右栏 V2")
+        self.wait_for("!document.querySelector('#articleCompareScrollToggle')?.disabled", "两栏都加载后应可手动开启滚动联动")
 
         self.evaluate("window.__compareHoldId='body-v2';window.__compareHoldUsed=false;window.__releaseCompareRequest=null")
         self.click_element("[data-compare-select=left]")
@@ -1622,6 +1962,25 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.cdp("Input.dispatchMouseEvent", {"type":"mouseWheel","x":wheel_point["x"],"y":wheel_point["y"],"deltaX":0,"deltaY":320})
         self.wait_for("document.querySelector('#articleCompareLeftFrame')?.contentWindow?.scrollY>0", "鼠标滚轮应只滚动指针所在的左栏预览")
         self.assertEqual(self.evaluate("document.querySelector('#articleCompareRightFrame')?.contentWindow?.scrollY"), 0, "左栏滚动不得同步右栏位置")
+
+        self.evaluate("(()=>{const left=document.querySelector('#articleCompareLeftFrame'),right=document.querySelector('#articleCompareRightFrame');left.contentDocument.body.style.minHeight='1100px';right.contentDocument.body.style.minHeight='2600px';left.contentWindow.scrollTo(0,0);right.contentWindow.scrollTo(0,0)})()")
+        time.sleep(0.2)
+        scroll_ranges=self.evaluate("(()=>{const left=document.querySelector('#articleCompareLeftFrame'),right=document.querySelector('#articleCompareRightFrame');const max=f=>Math.max(0,f.contentDocument.scrollingElement.scrollHeight-f.contentDocument.scrollingElement.clientHeight);return {left:max(left),right:max(right),pressed:document.querySelector('#articleCompareScrollToggle')?.getAttribute('aria-pressed')}})()")
+        self.assertGreater(scroll_ranges["right"], scroll_ranges["left"] + 500, scroll_ranges)
+        self.assertEqual(scroll_ranges["pressed"], "false", "内容高度变化不应自动开启联动")
+        self.click_element("#articleCompareScrollToggle")
+        self.wait_for("document.querySelector('#articleCompareScrollToggle')?.getAttribute('aria-pressed')==='true'", "显式点击后滚动联动应开启")
+        self.evaluate("(()=>{const frame=document.querySelector('#articleCompareLeftFrame'),scroller=frame.contentDocument.scrollingElement,max=Math.max(1,scroller.scrollHeight-scroller.clientHeight);frame.contentWindow.scrollTo(0,Math.round(max*.27))})()")
+        self.wait_for("(()=>{const f=id=>document.querySelector(id),progress=frame=>{const s=frame.contentDocument.scrollingElement,max=Math.max(1,s.scrollHeight-s.clientHeight);return s.scrollTop/max};return Math.abs(progress(f('#articleCompareLeftFrame'))-progress(f('#articleCompareRightFrame')))<.025})()", "左栏联动到不同高度的右栏时应按滚动进度对齐")
+        self.evaluate("(()=>{const frame=document.querySelector('#articleCompareRightFrame'),scroller=frame.contentDocument.scrollingElement,max=Math.max(1,scroller.scrollHeight-scroller.clientHeight);frame.contentWindow.scrollTo(0,Math.round(max*.71))})()")
+        self.wait_for("(()=>{const f=id=>document.querySelector(id),progress=frame=>{const s=frame.contentDocument.scrollingElement,max=Math.max(1,s.scrollHeight-s.clientHeight);return s.scrollTop/max};return Math.abs(progress(f('#articleCompareRightFrame'))-progress(f('#articleCompareLeftFrame')))<.025&&progress(f('#articleCompareRightFrame'))>.65})()", "右栏主动滚动也应反向按进度同步左栏")
+        self.click_element("#articleCompareScrollToggle")
+        self.wait_for("document.querySelector('#articleCompareScrollToggle')?.getAttribute('aria-pressed')==='false'", "再次点击后滚动联动应关闭")
+        time.sleep(0.05)
+        off_positions=self.evaluate("(()=>({left:document.querySelector('#articleCompareLeftFrame').contentWindow.scrollY,right:document.querySelector('#articleCompareRightFrame').contentWindow.scrollY}))()")
+        self.evaluate("(()=>{const frame=document.querySelector('#articleCompareLeftFrame'),scroller=frame.contentDocument.scrollingElement,max=Math.max(1,scroller.scrollHeight-scroller.clientHeight);frame.contentWindow.scrollTo(0,Math.round(max*.43))})()")
+        self.wait_for("document.querySelector('#articleCompareLeftFrame')?.contentWindow?.scrollY>0", "关闭联动后左栏仍应独立滚动")
+        self.assertEqual(self.evaluate("document.querySelector('#articleCompareRightFrame')?.contentWindow?.scrollY"), off_positions["right"], "关闭联动后左栏滚动不得改变右栏位置")
 
         self.assertTrue(self.evaluate("!document.querySelector('#articleSourceTab') && !document.querySelector('#articleSourceDetails')"), "对比视图不应提供 Markdown 原文标签")
         self.evaluate("document.querySelector('#articlePreviewTab').click()")
@@ -1658,6 +2017,145 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         mobile_path=self.save_validation_screenshot("article-body-compare-390.png")
         self.assertTrue(desktop_path.is_file() and desktop_path.stat().st_size>1000,str(desktop_path))
         self.assertTrue(mobile_path.is_file() and mobile_path.stat().st_size>1000,str(mobile_path))
+
+    def test_article_compare_doubleclick_enter_and_plain_paste_edit_active_version_in_place(self):
+        self.prepare_article_edit_compare("body-v2")
+        before_article = json.loads(json.dumps(type(self).fixture["article"], ensure_ascii=False))
+        before_hash = hashlib.sha256(before_article["variants"]["moyu-green"]["body_html"].encode("utf-8")).hexdigest()
+        self.assertEqual(len(type(self).fixture["article_body_versions"]), 2)
+
+        self.double_click_compare_leaf("left")
+        self.replace_compare_leaf_text("left", "这是第一行")
+        self.cdp("Input.dispatchKeyEvent", {"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": "\r", "unmodifiedText": "\r"})
+        self.cdp("Input.dispatchKeyEvent", {"type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13})
+        paste_result = self.evaluate("""(()=>{
+          const frame=document.querySelector('#articleCompareLeftFrame'),leaf=frame?.contentDocument?.querySelector('span[leaf][data-article-editing=true]');
+          if(!leaf)return {ok:false};
+          const data=new DataTransfer();data.setData('text/plain','纯文本粘贴');
+          const event=new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data});
+          leaf.dispatchEvent(event);return {ok:event.defaultPrevented,html:leaf.innerHTML,text:leaf.textContent};
+        })()""")
+        self.assertTrue(paste_result["ok"], paste_result)
+        self.assertIn("第一行", paste_result["text"], paste_result)
+        self.assertIn("纯文本粘贴", paste_result["text"], paste_result)
+        self.assertIn("<br", paste_result["html"].lower(), "Enter 应在原文字叶片内生成换行")
+
+        self.blur_compare_edit()
+        self.wait_for("document.querySelector('[data-compare-edit-status=left]')?.dataset.state==='saved'", "失焦后应自动保存到原正文版本")
+        puts = self.body_edit_puts()
+        self.assertEqual(len(puts), 1, puts)
+        request_path = puts[0]["path"]
+        request_body = puts[0]["body"]
+        self.assertTrue(request_path.endswith("/versions/body/body-v2"), request_path)
+        self.assertEqual(request_body["theme_id"], "moyu-green")
+        self.assertEqual(request_body["expected_html_sha256"], before_hash)
+        self.assertTrue(request_body["client_operation_id"])
+        self.assertIn("纯文本粘贴", request_body["body_html"])
+        self.assertIn("<br", request_body["body_html"].lower())
+        self.assertIn("<strong>", request_body["body_html"].lower(), "人工文字编辑必须保留原有强调样式")
+        self.assertIn("data:image/png;base64,", request_body["body_html"], "人工文字编辑必须保留已有图片素材")
+
+        fixture = type(self).fixture
+        self.assertEqual(fixture["article"]["revision"], before_article["revision"] + 1)
+        self.assertEqual(fixture["article"]["selected_theme_id"], before_article["selected_theme_id"])
+        self.assertEqual(len(fixture["article_body_versions"]), 2, "原位修改不得增加正文版本数量")
+        self.assertIn("纯文本粘贴", fixture["article_body_versions"]["body-v2"]["body_html"])
+        self.assertEqual(fixture["article_body_versions"]["body-v2"]["content_revision"], 3)
+        edit_marker = fixture["article_body_versions"]["body-v2"]["manual_html_edit"]
+        self.assertEqual(edit_marker["kind"], "manual_html_edit")
+        self.assertEqual(edit_marker["original_html_sha256"], before_hash)
+        self.assertEqual(fixture["article"]["variants"]["moyu-green"]["html_sha256"],
+                         hashlib.sha256(request_body["body_html"].encode("utf-8")).hexdigest())
+        operation = fixture["article_body_edit_operations"][request_body["client_operation_id"]]
+        self.assertEqual(operation["committed_content_revision"], 3)
+        self.wait_for("document.querySelector('#articleCompareLeftFrame')?.contentDocument?.body?.innerText.includes('纯文本粘贴') && document.querySelector('#articleCompareRightFrame')?.contentDocument?.body?.innerText.includes('纯文本粘贴')", "保存后当前别名与同版历史栏应同步刷新")
+        labels = self.evaluate("[...document.querySelectorAll('[data-compare-lane] [data-compare-version-label]')].map(node=>node.textContent)")
+        self.assertTrue(all("V2" in label for label in labels), labels)
+
+    def test_article_compare_editing_unselected_history_does_not_adopt_or_overwrite_current(self):
+        self.prepare_article_edit_compare("body-v1")
+        current_html = type(self).fixture["article"]["variants"]["moyu-green"]["body_html"]
+        self.double_click_compare_leaf("right")
+        self.replace_compare_leaf_text("right", "只修改未采用的旧历史")
+        self.blur_compare_edit()
+        self.wait_for("document.querySelector('[data-compare-edit-status=right]')?.dataset.state==='saved'", "失焦后应保存右栏明确选中的旧历史")
+
+        puts = self.body_edit_puts()
+        self.assertEqual(len(puts), 1, puts)
+        self.assertTrue(puts[0]["path"].endswith("/versions/body/body-v1"), puts[0])
+        self.assertIn("只修改未采用的旧历史", puts[0]["body"]["body_html"])
+        fixture = type(self).fixture
+        self.assertFalse(fixture["article_body_edit_operations"][puts[0]["body"]["client_operation_id"]]["adopted"])
+        self.assertEqual(fixture["article"]["variants"]["moyu-green"]["body_html"], current_html,
+                         "编辑未采用的历史不得覆盖当前选中排版")
+        self.assertEqual(fixture["article_body_versions"]["body-v2"]["body_html"], current_html)
+        self.assertIn("只修改未采用的旧历史", fixture["article_body_versions"]["body-v1"]["body_html"])
+        self.assertEqual(len(fixture["article_body_versions"]), 2)
+        self.assertEqual(fixture["article"]["selected_theme_id"], "moyu-green")
+        self.wait_for("document.querySelector('#articleCompareRightFrame')?.contentDocument?.body?.innerText.includes('只修改未采用的旧历史') && document.querySelector('#articleCompareLeftFrame')?.contentDocument?.body?.innerText.includes('双击后可以更改')", "只应更新右栏的目标旧版本，左栏当前稿保持原样")
+
+    def test_article_compare_unknown_receipt_retries_same_operation_after_background_manifest_refresh(self):
+        self.prepare_article_edit_compare("body-v2")
+        fixture = type(self).fixture
+        initial_revision = fixture["article"]["revision"]
+        fixture["article_body_edit_unknown_once"] = True
+        self.double_click_compare_leaf("left")
+        self.replace_compare_leaf_text("left", "服务器已提交但回执丢失")
+        self.blur_compare_edit()
+        self.wait_for("document.querySelector('[data-compare-edit-retry=left]')", "未知回执后应保留草稿并提供同一操作重试")
+        first_puts = self.body_edit_puts()
+        self.assertEqual(len(first_puts), 1, first_puts)
+        original_payload = json.loads(json.dumps(first_puts[0]["body"], ensure_ascii=False))
+        self.assertEqual(fixture["article"]["revision"], initial_revision + 1, "fixture 已先提交正文，再丢弃首次回执")
+        committed_html = fixture["article_body_versions"]["body-v2"]["body_html"]
+        self.assertIn("服务器已提交但回执丢失", committed_html)
+
+        versions_before_poll = len([item for item in fixture["requests"] if item["method"] == "GET" and item["path"].endswith("/versions")])
+        self.evaluate("window.dispatchEvent(new Event('focus'))")
+        self.wait_for("document.querySelector('[data-compare-edit-status=left]')?.textContent.includes('服务器正文已有更新') && document.querySelector('#articleCompareLeftFrame')?.contentDocument?.body?.innerText.includes('双击后可以更改')", "后台文章/manifest轮询应发现正文变化，同时保留旧pane和待重放草稿")
+        self.assertGreater(len([item for item in fixture["requests"] if item["method"] == "GET" and item["path"].endswith("/versions")]), versions_before_poll)
+        self.assertEqual(fixture["article"]["revision"], initial_revision + 1)
+        self.click_element("[data-compare-edit-retry=left]")
+        self.wait_for("document.querySelector('[data-compare-edit-status=left]')?.dataset.state==='saved'", "后台刷新后仍应可用原操作编号恢复保存")
+
+        all_puts = self.body_edit_puts()
+        self.assertEqual(len(all_puts), 2, all_puts)
+        self.assertEqual(all_puts[0]["body"], all_puts[1]["body"], "恢复请求必须逐字段复用原始载荷，不可按新manifest重建")
+        self.assertEqual(all_puts[0]["body"]["client_operation_id"], all_puts[1]["body"]["client_operation_id"])
+        operation = fixture["article_body_edit_operations"][original_payload["client_operation_id"]]
+        self.assertEqual(operation["payload"], original_payload)
+        self.assertEqual(operation["committed_html_sha256"], hashlib.sha256(committed_html.encode("utf-8")).hexdigest())
+        self.assertEqual(operation["committed_content_revision"], 3)
+        self.assertEqual(fixture["article"]["revision"], initial_revision + 1, "幂等重放不得重复提交revision")
+        self.assertEqual(len(fixture["article_body_versions"]), 2)
+        self.wait_for("document.querySelector('#articleCompareLeftFrame')?.contentDocument?.body?.innerText.includes('服务器已提交但回执丢失')", "幂等回执确认后应刷新左右当前内容")
+
+    def test_article_compare_conflict_keeps_recovery_draft_across_refresh(self):
+        self.prepare_article_edit_compare("body-v2")
+        fixture = type(self).fixture
+        initial_revision = fixture["article"]["revision"]
+        fixture["article_body_edit_conflict_once"] = True
+        self.double_click_compare_leaf("left")
+        self.replace_compare_leaf_text("left", "冲突后仍要找回的本地草稿")
+        self.blur_compare_edit()
+        self.wait_for("document.querySelector('[data-compare-edit-action=server][data-compare-edit-lane=left]') && document.querySelector('[data-compare-edit-action=draft][data-compare-edit-lane=left]') && document.querySelector('[data-compare-edit-action=apply][data-compare-edit-lane=left]')", "409后应保留草稿并提供查看服务器版、恢复草稿、明确应用操作")
+        first_puts = self.body_edit_puts()
+        self.assertEqual(len(first_puts), 1, first_puts)
+        original_operation_id = first_puts[0]["body"]["client_operation_id"]
+        self.assertEqual(fixture["article"]["revision"], initial_revision + 1)
+        self.assertNotIn("冲突后仍要找回的本地草稿", fixture["article"]["variants"]["moyu-green"]["body_html"])
+
+        self.navigate("/static/article.html?id=article-fixture")
+        self.wait_for("document.querySelector('#articlePreviewFrame')?.dataset.loadedPreviewKey", "冲突后重新加载文章失败")
+        self.click_element("#articleCompareTab")
+        self.wait_for("document.querySelector('#articleCompareLeftFrame')?.contentDocument?.body?.innerText.includes('服务器并发更新')", "刷新后左栏应显示服务端当前版本")
+        self.wait_for("document.querySelector('[data-compare-edit-action=draft][data-compare-edit-lane=left]') && document.querySelector('[data-compare-edit-action=server][data-compare-edit-lane=left]')", "刷新后应重新发现持久化冲突草稿并提供恢复操作")
+        self.click_element('[data-compare-edit-action="draft"][data-compare-edit-lane="left"]')
+        self.wait_for("document.querySelector('#articleCompareLeftFrame')?.contentDocument?.body?.innerText.includes('冲突后仍要找回的本地草稿')", "点击恢复草稿应把保留内容载入当前栏以供核对")
+        self.assertEqual(len(self.body_edit_puts()), 1, "恢复草稿本身不能自动覆盖服务端冲突版本")
+        self.assertEqual(fixture["article_body_edit_operations"], {}, "CAS冲突不应登记成功操作回执")
+        self.assertEqual(len(fixture["article_body_versions"]), 2)
+        self.assertNotEqual(original_operation_id, "", "冲突提交仍应有稳定的operation_id供用户恢复选择")
 
 
 if __name__ == "__main__":

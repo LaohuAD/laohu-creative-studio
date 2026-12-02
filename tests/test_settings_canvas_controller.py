@@ -25,7 +25,9 @@ function response(body, ok = true, status = 200) {
   return {ok, status, json:async()=>body};
 }
 
-function fetch(url) {
+function fetch(requestUrl) {
+  const [url, query] = requestUrl.split('?');
+  assert.strictEqual(query, 'navigation=true');
   calls.push(url);
   const queue = pending.get(url);
   if (queue?.length) return queue.shift()();

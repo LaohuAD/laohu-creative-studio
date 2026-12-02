@@ -229,6 +229,13 @@ class HypitSettingsCanvasApiTests(unittest.TestCase):
         self.client.close()
         self.temp.cleanup()
 
+    def test_navigation_bootstrap_leaves_full_projection_to_editor(self):
+        body = self.client.get("/api/hypit/settings-canvas?navigation=true").json()
+        self.assertEqual(body["canvas"], {"id": HYPIT_SETTINGS_CANVAS_ID})
+        full = self.client.get("/api/canvases/hypit-settings").json()["canvas"]
+        self.assertEqual(full["test_statuses"], self.repo.test_statuses)
+        self.assertTrue(full["nodes"])
+
     def test_bootstrap_migrates_legacy_once_and_projects_read_only_test_statuses(self):
         response = self.client.get("/api/hypit/settings-canvas")
         self.assertEqual(response.status_code, 200, response.text)

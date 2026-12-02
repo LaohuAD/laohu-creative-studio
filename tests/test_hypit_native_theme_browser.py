@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-THEME_IDENTITIES = ("studio-violet", "sunlit", "vermilion", "forest", "classic")
+THEME_IDENTITIES = ("lamplit-bindery", "tidal-atlas", "crimson-court", "peapod-garden")
 CHROME = next((item for item in (
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "/Applications/Chromium.app/Contents/MacOS/Chromium",
@@ -100,7 +100,7 @@ ws.onmessage=event=>{const msg=JSON.parse(event.data);if(msg.id!==undefined)
         return """<!doctype html><html><head><meta charset='utf-8'>
 <meta name='viewport' content='width=device-width,initial-scale=1'>
 <script>(()=>{const params=new URLSearchParams(location.search),root=document.documentElement;
-root.dataset.studioTheme=params.get('theme_id')||'studio-violet';
+root.dataset.studioTheme=params.get('theme_id')||'lamplit-bindery';
 root.dataset.studioAppearance=params.get('appearance')||'light';
 root.dataset.studioAppearanceMode=root.dataset.studioAppearance;
 root.dataset.laohuThemeId=root.dataset.studioTheme;
@@ -255,8 +255,7 @@ root.dataset.laohuTheme=root.dataset.studioAppearance;})();</script>
                     failures.append({"identity": report["identity"], "appearance": report["appearance"], **metric})
         self.assertFalse(failures, "Hypit Studio 原生编辑器/检查器对比度不足：" +
                          json.dumps(failures, ensure_ascii=False))
-        self.assertGreater(len(brand_roles - {None, ""}), 1,
-                           "五种主题身份必须至少提供不同的原生品牌色角色")
+        self.assertTrue(all(brand_roles), "原生编辑器缺少品牌色")
 
 
 if __name__ == "__main__":

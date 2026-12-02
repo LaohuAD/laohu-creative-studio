@@ -274,6 +274,7 @@ class StudioArticleGenerationTests(unittest.TestCase):
                     return copy.deepcopy(settings_canvas)
 
             execute_calls = []
+            executed_ratios = []
 
             async def prepare(canvas, node, request_id, upstream, user_request, *, preflight):
                 return {
@@ -290,6 +291,7 @@ class StudioArticleGenerationTests(unittest.TestCase):
 
             async def execute(canvas, node, request, request_id, resolved, on_submitted):
                 execute_calls.append((node["id"], request["prompt"]))
+                executed_ratios.append(node["runSettings"]["capabilityParameters"]["fixture-image"]["aspect_ratio"])
                 on_submitted({"provider_task_id": "fixture-no-network"})
                 return {"fixture": "image-bytes-are-created-by-the-isolated-collector"}
 
@@ -395,6 +397,24 @@ class StudioArticleGenerationTests(unittest.TestCase):
                 self.assertEqual(execute_calls, [("article-image", "生成一张测试封面")])
                 final_article = client.get(article_path).json()["article"]
                 self.assertEqual(len(final_article["cover_variants"]), 1)
+                ratios = ["3:4", "4:3", "16:9"]
+                for i, ratio in enumerate(ratios):
+                    payload = {**request_body, "client_operation_id":f"narration-cover-{i}", "spoken_cover_ratio":ratio,
+                               "base_revision":final_article["revision"]}
+                    result = client.post(f"{article_path}/generations", json=payload)
+                    self.assertEqual(result.status_code, 200, result.text)
+                    flow_id = result.json()["generation"]["run_id"]
+                    for _ in range(100):
+                        final_article = client.get(f"{article_path}/generations/{flow_id}").json()["article"]
+                        if ratio in final_article["selected_spoken_covers"]:
+                            break
+                        time.sleep(0.01)
+                    self.assertIn(ratio, final_article["selected_spoken_covers"])
+                    self.assertEqual(final_article["selected_cover_variant_id"], cover["id"])
+                    collision = client.post(f"{article_path}/generations", json={**payload,"spoken_cover_ratio":ratios[(i+1)%3]})
+                    self.assertEqual(collision.status_code, 409)
+                self.assertEqual(executed_ratios, ["21:9", *ratios])
+                self.assertEqual([c["ratio"] for c in final_article["spoken_cover_variants"]], ratios)
 
 
 if __name__ == "__main__":

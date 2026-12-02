@@ -11,14 +11,27 @@
         busyActions: new Set(), actionFeedback: {}, actionFeedbackTimers: {}, statusTimer: 0, bodyView: 'preview', coverPreviewOpener: null,
         compareTarget: 'left', compareInitialized: false,
         comparePanes: {
-            left: {entry: null, sequence: 0, pending: false, error: ''},
-            right: {entry: null, sequence: 0, pending: false, error: ''},
+            left: {entry: null, sequence: 0, refreshSequence: 0, pending: false, error: '', reconciledManifest: null, reconciledEntryKey: ''},
+            right: {entry: null, sequence: 0, refreshSequence: 0, pending: false, error: '', reconciledManifest: null, reconciledEntryKey: ''},
         },
+        compareScrollLinked: false, compareScrollLastLane: '', compareScrollAnchorLane: '',
+        compareScrollPendingLane: '', compareScrollScheduledLane: '', compareScrollSyncRaf: 0,
+        compareScrollSavedProgress: {left: null, right: null},
+        compareScrollBindings: {left: null, right: null},
+        compareEditSessions: new Map(), compareEditSaveChains: new Map(), compareEditInFlight: new Map(),
+        compareEditStatus: {left: null, right: null},
+        compareEditDraftSuppressed: new Set(),
+        compareEditDraftMemory: new Map(), compareEditDraftWrites: new Map(), compareEditDraftWriteSequence: new Map(),
+        compareEditDraftDurabilityPending: new Set(), compareEditDraftDb: null,
         versionManifest: null, versionLoadSequence: 0, versionDetails: new Map(),
         versionLoadState: 'idle', versionRestoreBusy: false,
         layoutPreviewObserver: null, layoutPreviewQueue: [], layoutPreviewInFlight: 0,
         layoutPreviewCache: new Map(), layoutPreviewGeneration: 0, layoutPreviewResizeObservers: new Map(),
     };
+
+    let writingKind='wechat', spokenMode='read';
+    let spokenCoverRatio='3:4';
+    const writingDrafts=new Map();
 
     const $ = selector => document.querySelector(selector);
     const isEnglish = () => String(window.StudioI18n?.lang?.() || document.documentElement.lang || 'zh').toLowerCase().startsWith('en');
@@ -33,6 +46,8 @@
             const detail = payload?.detail;
             const error = new Error(typeof detail === 'string' ? detail : detail?.message || `${response.status} ${response.statusText}`);
             error.status = response.status;
+            error.detail = detail;
+            error.payload = payload;
             throw error;
         }
         return payload;
@@ -220,8 +235,13 @@
         return choices;
     }
 
+    function channelCovers(){
+        return writingKind==='spoken'?(state.article?.spoken_cover_variants||[]).filter(c=>c.ratio===spokenCoverRatio):(state.article?.cover_variants||[]);
+    }
+
     function currentCover(){
-        const item=state.article?.cover_variants?.find(cover=>String(cover.id)===String(state.selectedCoverVariantId));
+        const id=writingKind==='spoken'?state.article?.selected_spoken_covers?.[spokenCoverRatio]:state.selectedCoverVariantId;
+        const item=channelCovers().find(cover=>cover.id===id);
         if(!item || item.valid!==true || !/^image\//i.test(String(item.mime||''))) return null;
         const url=sameOriginUrl(item.url);
         return url?{...item,url}:null;
@@ -239,6 +259,18 @@
     }
 
     function versionsFor(kind){
+        if(writingKind==='spoken' && kind==='title'){
+            return (state.article?.spoken_title_history||[]).map((entry,i)=>{
+                const title=typeof entry==='string'?entry:entry.title;
+                return {label:title,id:String(i+1),number:i+1,created_at:entry.created_at,
+                    active:title.trim()===state.article.spoken_title.trim()};
+            }).reverse();
+        }
+        if(writingKind==='spoken' && kind==='cover'){
+            return channelCovers().map((cover,i)=>({...cover, number:i+1,
+                public_media:{...cover,available:cover.valid}, active:cover.id===state.article.selected_spoken_covers?.[spokenCoverRatio],
+            })).reverse();
+        }
         const stream=state.versionManifest?.streams?.find(item=>item?.kind===kind);
         return Array.isArray(stream?.versions)?stream.versions:[];
     }
@@ -493,7 +525,7 @@
         const titleActive=activeVersion('title');
         const coverActive=activeVersion('cover');
         const bodyActive=activeVersion('body');
-        if(titleCurrent)titleCurrent.textContent=currentTitle()||L('暂无标题','No title');
+        if(titleCurrent)titleCurrent.textContent=(writingKind==='spoken'?state.article?.spoken_title:currentTitle())||L('暂无标题','No title');
         if(titleMeta)titleMeta.textContent=titleActive?`${L('当前','Current')} · ${versionNumberLabel(titleActive)}`:L('当前标题','Current title');
         if(coverMeta)coverMeta.textContent=coverActive?`${L('当前','Current')} · ${versionNumberLabel(coverActive)}`:L('当前封面','Current cover');
         if(bodyCurrent)bodyCurrent.textContent=bodyActive?`${versionNumberLabel(bodyActive)} · ${L('正文排版','Body layout')}`:L('当前正文','Current body');
@@ -546,6 +578,9 @@
             state.versionManifest=data;
             state.versionLoadState='ready';
             renderVersionLists();
+            if(state.bodyView==='compare'){
+                reconcileInitializedComparePanes(data);
+            }
             return true;
         }catch(error){
             if(sequence!==state.versionLoadSequence)return false;
@@ -555,14 +590,99 @@
         }
     }
 
+    function reconcileInitializedComparePanes(manifest){
+        if(state.bodyView!=='compare'||state.versionLoadState!=='ready'||state.versionManifest!==manifest
+            ||Number(manifest?.revision)!==Number(state.revision))return;
+        for(const lane of ['left','right']){
+            const pane=state.comparePanes[lane],entry=pane?.entry;
+            if(!entry)continue;
+            if(pane.reconciledManifest===manifest&&pane.reconciledEntryKey===entry.key)continue;
+            pane.reconciledManifest=manifest;
+            pane.reconciledEntryKey=entry.key;
+            void reconcileCompareEntryWithManifest(lane,manifest);
+        }
+    }
+
+    async function reconcileCompareEntryWithManifest(lane,manifest){
+        const pane=state.comparePanes[lane],entry=pane?.entry;
+        if(!entry||state.bodyView!=='compare'||state.versionManifest!==manifest)return;
+        const refreshSequence=++pane.refreshSequence;
+        let identity=null,version=null;
+        if(entry.id&&!entry.compareCurrent){
+            version=versionsFor('body').find(item=>String(item?.id||'')===String(entry.id));
+            if(version&&String(version.theme_id||'')===String(entry.themeId||'')){
+                identity={id:String(entry.id),number:version.number??entry.number,themeId:String(entry.themeId),
+                    htmlHash:String(version.html_sha256||'').toLowerCase(),contentRevision:Number(version.content_revision||0)};
+            }
+        }
+        if(!identity){
+            const active=manifest.active_body_version;
+            if(!active||String(active.theme_id||'')!==String(entry.themeId||''))return;
+            identity={id:String(active.id||''),number:active.number,themeId:String(active.theme_id||''),
+                htmlHash:String(active.html_sha256||'').toLowerCase(),contentRevision:Number(active.content_revision||0)};
+            version=versionsFor('body').find(item=>String(item?.id||'')===identity.id);
+        }
+        if(!identity.id||!/^([a-f0-9]{64})$/.test(identity.htmlHash)||!version)return;
+        const key=compareEditStorageKey(identity);
+        const draft=await readCompareEditDraft(key);
+        if(refreshSequence!==pane.refreshSequence||state.versionManifest!==manifest||pane.entry!==entry)return;
+        const sameContent=entry.htmlHash===identity.htmlHash
+            &&(!Number.isFinite(Number(entry.contentRevision))||Number(entry.contentRevision)===identity.contentRevision);
+        if(sameContent){
+            if(!entry.id){entry.id=identity.id;entry.number=identity.number;entry.contentRevision=identity.contentRevision;}
+            if(draft?.pending_payload&&!draft.conflicted){
+                setCompareEditStatus(lane,L('有一笔未确认保存；可用同一操作恢复。','A save is unconfirmed; retry it with the same operation ID.'),'pending',true);
+            }else if(draft?.conflicted){
+                setCompareEditStatus(lane,L('版本冲突；本地草稿已保留。','Version conflict; local draft preserved.'),'error',false,['server','draft','apply']);
+            }else if(draft&&String(draft.draft_html||'')!==String(entry.html||'')){
+                setCompareEditStatus(lane,L('有未保存的本地草稿；可恢复后继续。','An unsaved local draft is available to restore.'),'error',false,['draft','apply']);
+            }
+            return;
+        }
+        if(state.compareEditSessions.has(lane)||draft){
+            if(draft&&!draft.pending_payload){
+                draft.conflicted=true;draft.server_html_sha256=identity.htmlHash;draft.server_revision=manifest.revision;
+                await writeCompareEditDraft(key,draft);
+            }
+            setCompareEditStatus(lane,L('服务器正文已有更新；本地草稿保留，可查看服务器版或恢复草稿。','The server body changed. Your local draft is preserved; view the server version or restore your draft.'),'error',!!draft?.pending_payload,['server','draft','apply']);
+            return;
+        }
+        try{
+            const detail=await api(`/api/studio/articles/${encodeURIComponent(articleId)}/versions/body/${encodeURIComponent(identity.id)}`);
+            if(refreshSequence!==pane.refreshSequence||state.versionManifest!==manifest||pane.entry!==entry)return;
+            if(Number(detail?.current_revision)!==Number(manifest.revision)||Number(detail.current_revision)!==Number(state.revision))return;
+            const layout=(Array.isArray(detail.snapshot?.layouts)?detail.snapshot.layouts:[]).find(item=>String(item?.theme_id||'')===identity.themeId);
+            if(layout?.available!==true||typeof layout.body_html!=='string'||String(layout.html_sha256||'').toLowerCase()!==identity.htmlHash
+                ||Number(layout.content_revision||0)!==identity.contentRevision)return;
+            const digest=await sha256Hex(layout.body_html);
+            if(digest!==identity.htmlHash||refreshSequence!==pane.refreshSequence||pane.entry!==entry
+                ||state.versionManifest!==manifest||Number(state.revision)!==Number(detail.current_revision))return;
+            const safeHtml=validateArticleHtml(layout.body_html);
+            entry.id=identity.id;entry.number=identity.number;entry.themeId=identity.themeId;
+            entry.html=safeHtml;entry.htmlHash=digest;entry.contentRevision=identity.contentRevision;
+            const binding=state.compareScrollBindings[lane],root=binding?.document?.getElementById('articlePreviewContent');
+            if(root&&compareScrollBindingIsCurrent(lane,binding)){
+                const scrollTop=binding.scroller.scrollTop;
+                root.innerHTML=safeHtml;binding.scroller.scrollTop=scrollTop;noteCompareScrollLayout(lane,binding);
+            }
+            renderComparePane(lane);
+        }catch(error){}
+    }
+
     async function readVersionDetail(kind,id){
         const key=`${kind}:${id}`;
-        if(state.versionDetails.has(key))return state.versionDetails.get(key);
+        if(state.versionDetails.has(key)){
+            const cached=state.versionDetails.get(key);
+            if(Number(cached?.current_revision)===Number(state.revision))return cached;
+            state.versionDetails.delete(key);
+        }
+        const readRevision=Number(state.revision);
         const data=await api(`/api/studio/articles/${encodeURIComponent(articleId)}/versions/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`);
         if(data?.project_id!==articleId||data?.kind!==kind||String(data?.id)!==String(id)||!data?.snapshot||typeof data.snapshot!=='object'){
             throw new Error(L('版本详情无法读取。','Version details could not be loaded.'));
         }
-        if(Number.isFinite(Number(data.current_revision))&&Number(data.current_revision)!==Number(state.revision)){
+        if(Number(state.revision)!==readRevision||!Number.isFinite(Number(data.current_revision))
+            ||Number(data.current_revision)!==readRevision){
             const error=new Error(L('文章版本已更新，正在读取当前状态。','The article changed while loading this version. Reloading current state.'));
             error.code='article-version-stale';
             throw error;
@@ -576,7 +696,7 @@
         if(!selected?.current||!selected.previewable||!state.selectedThemeId)return null;
         const html=String(selected.variant.body_html||'');
         const hash=String(selected.variant.html_sha256||'');
-        return {id:'',number:null,themeId:state.selectedThemeId,html,htmlHash:hash,key:`current:${state.selectedThemeId}:${hash||html}`};
+        return {id:'',number:null,compareCurrent:true,themeId:state.selectedThemeId,html,htmlHash:hash,key:`current:${state.selectedThemeId}:${hash||html}`};
     }
 
     function ensureCompareInitialized(){
@@ -608,6 +728,22 @@
         if(entry){
             frame.hidden=false;
             if(frame.dataset.compareKey!==entry.key){
+                const activeEdit=state.compareEditSessions.get(lane);
+                if(activeEdit){
+                    void finishCompareEdit(lane).then(saved=>{
+                        if(!saved)pane.entry=activeEdit.entry;
+                        renderComparePane(lane);
+                    });
+                    return;
+                }
+                const previousBinding=state.compareScrollBindings[lane];
+                if(previousBinding&&compareScrollBindingIsCurrent(lane,previousBinding)){
+                    const previousGeometry=compareScrollGeometry(previousBinding);
+                    state.compareScrollSavedProgress[lane]=previousGeometry.max>0?previousGeometry.top/previousGeometry.max:0;
+                }
+                cancelCompareScrollSync();
+                clearCompareScrollBinding(lane);
+                state.compareScrollPendingLane=lane;
                 frame.dataset.compareKey=entry.key;
                 frame.dataset.compareLoadedKey='';
                 frame.title=lane==='left'?L('左栏正文对比预览','Left article comparison preview'):L('右栏正文对比预览','Right article comparison preview');
@@ -618,19 +754,325 @@
             }
         }else{
             frame.hidden=true;
-            if(!pane.pending){frame.removeAttribute('srcdoc');frame.dataset.compareKey='';frame.dataset.compareLoadedKey='';}
+            if(!pane.pending){
+                const activeEdit=state.compareEditSessions.get(lane);
+                if(activeEdit){
+                    void finishCompareEdit(lane).then(saved=>{
+                        if(!saved)pane.entry=activeEdit.entry;
+                        renderComparePane(lane);
+                    });
+                    frame.hidden=false;
+                    return;
+                }
+                cancelCompareScrollSync();
+                clearCompareScrollBinding(lane);
+                if(state.compareScrollPendingLane===lane)state.compareScrollPendingLane='';
+                frame.removeAttribute('srcdoc');frame.dataset.compareKey='';frame.dataset.compareLoadedKey='';
+            }
         }
         status.hidden=!pane.pending&&!pane.error;
         status.dataset.state=pane.error?'error':pane.pending?'pending':'';
         status.textContent=pane.error||(pane.pending?L('正在读取历史排版…','Loading saved layout…'):'');
         root.querySelector(`[data-compare-content="${lane}"]`)?.setAttribute('aria-busy',pane.pending?'true':'false');
+        renderCompareScrollControl();
+    }
+
+    function comparePaneFrame(lane){
+        return $(`#articleCompare${lane==='left'?'Left':'Right'}Frame`);
+    }
+
+    function comparePaneIsLoaded(lane){
+        const pane=state.comparePanes[lane];
+        const frame=comparePaneFrame(lane);
+        if(!pane?.entry||pane.pending||pane.error||!frame||frame.hidden)return false;
+        if(frame.dataset.compareKey!==pane.entry.key||frame.dataset.compareLoadedKey!==pane.entry.key)return false;
+        try{return !!frame.contentDocument?.getElementById('articlePreviewContent')&&!!frame.contentDocument.scrollingElement;}
+        catch(error){return false;}
+    }
+
+    function comparePanesAreLoaded(){return comparePaneIsLoaded('left')&&comparePaneIsLoaded('right');}
+
+    function renderCompareScrollControl(){
+        const button=$('#articleCompareScrollToggle');
+        if(!button)return;
+        const label=$('#articleCompareScrollToggleLabel');
+        const hint=$('#articleCompareScrollHint');
+        const linked=state.compareScrollLinked;
+        const ready=comparePanesAreLoaded();
+        const action=linked?L('关闭左右滚动联动','Stop linking pane scroll'):L('开启左右滚动联动','Link pane scrolling');
+        button.disabled=!ready&&!linked;
+        button.setAttribute('aria-pressed',linked?'true':'false');
+        button.setAttribute('aria-label',action);
+        button.title=ready?action:L('两栏都成功加载正文后可开启联动','Available after both panes load valid article layouts');
+        if(label)label.textContent=linked?L('关闭联动','Unlink'):L('开启联动','Link');
+        if(hint)hint.textContent=L('左右两栏都成功加载有效正文后，可开启按滚动进度联动。对比以外暂停同步。','Enable after both panes load valid article layouts. Sync pauses outside comparison view.');
+        $('.article-compare-link-slot')?.setAttribute('aria-label',L('滚动联动控制','Scroll linking control'));
+    }
+
+    function cancelCompareScrollSync(){
+        if(state.compareScrollSyncRaf)window.cancelAnimationFrame(state.compareScrollSyncRaf);
+        state.compareScrollSyncRaf=0;
+        state.compareScrollScheduledLane='';
+    }
+
+    function clearCompareScrollBinding(lane){
+        const binding=state.compareScrollBindings[lane];
+        if(!binding)return;
+        binding.window?.removeEventListener('scroll',binding.onScroll);
+        binding.document?.removeEventListener('wheel',binding.onIntent,true);
+        binding.document?.removeEventListener('touchstart',binding.onIntent,true);
+        binding.document?.removeEventListener('pointerdown',binding.onIntent,true);
+        binding.document?.removeEventListener('mousedown',binding.onIntent,true);
+        binding.document?.removeEventListener('keydown',binding.onKeydown,true);
+        binding.document?.removeEventListener('load',binding.onResourceLoad,true);
+        binding.document?.removeEventListener('pointerdown',binding.onSelect);
+        binding.document?.removeEventListener('focusin',binding.onSelect);
+        binding.document?.removeEventListener('click',binding.onClick,true);
+        binding.document?.removeEventListener('dblclick',binding.onDoubleClick);
+        binding.document?.removeEventListener('input',binding.onInput);
+        binding.document?.removeEventListener('compositionstart',binding.onCompositionStart);
+        binding.document?.removeEventListener('compositionend',binding.onCompositionEnd);
+        binding.document?.removeEventListener('focusout',binding.onFocusOut);
+        binding.document?.removeEventListener('beforeinput',binding.onBeforeInput);
+        binding.document?.removeEventListener('paste',binding.onPaste,true);
+        binding.document?.removeEventListener('drop',binding.onDrop,true);
+        binding.window?.removeEventListener('blur',binding.onWindowBlur);
+        binding.document?.fonts?.removeEventListener?.('loadingdone',binding.onLayout);
+        binding.resizeObserver?.disconnect();
+        binding.window?.cancelAnimationFrame?.(binding.layoutRaf);
+        if(state.compareScrollBindings[lane]===binding)state.compareScrollBindings[lane]=null;
+    }
+
+    function compareScrollBindingIsCurrent(lane,binding){
+        if(!binding||state.compareScrollBindings[lane]!==binding)return false;
+        const pane=state.comparePanes[lane];
+        return !!pane?.entry&&pane.entry.key===binding.key&&binding.frame?.contentDocument===binding.document
+            &&binding.frame.dataset.compareKey===binding.key&&binding.frame.dataset.compareLoadedKey===binding.key;
+    }
+
+    function compareScrollGeometry(binding){
+        const scroller=binding?.scroller;
+        if(!scroller)return {top:0,max:0};
+        const clientHeight=Number(scroller.clientHeight||binding.window?.innerHeight||0);
+        const max=Math.max(0,Number(scroller.scrollHeight||0)-clientHeight);
+        const top=Math.max(0,Math.min(max,Number(scroller.scrollTop||0)));
+        return {top,max};
+    }
+
+    function scheduleCompareScrollSync(lane){
+        if(!['left','right'].includes(lane)||!state.compareScrollLinked||state.bodyView!=='compare'||!comparePanesAreLoaded())return;
+        state.compareScrollScheduledLane=lane;
+        if(state.compareScrollSyncRaf)return;
+        state.compareScrollSyncRaf=window.requestAnimationFrame(()=>{
+            state.compareScrollSyncRaf=0;
+            const sourceLane=state.compareScrollScheduledLane;
+            state.compareScrollScheduledLane='';
+            if(!sourceLane||!state.compareScrollLinked||state.bodyView!=='compare'||!comparePanesAreLoaded())return;
+            const source=state.compareScrollBindings[sourceLane];
+            const targetLane=sourceLane==='left'?'right':'left';
+            const target=state.compareScrollBindings[targetLane];
+            if(!source||!target||!compareScrollBindingIsCurrent(sourceLane,source)||!compareScrollBindingIsCurrent(targetLane,target))return;
+            const sourceGeometry=compareScrollGeometry(source);
+            const targetGeometry=compareScrollGeometry(target);
+            const progress=sourceGeometry.max>0?sourceGeometry.top/sourceGeometry.max:0;
+            const targetTop=Math.round(progress*targetGeometry.max);
+            if(Math.abs(targetGeometry.top-targetTop)<=1){target.expectedScrollTop=null;return;}
+            target.expectedScrollTop=targetTop;
+            target.expectedIntentSequence=target.userIntentSequence;
+            target.scroller.scrollTop=targetTop;
+        });
+    }
+
+    function noteCompareScrollLayout(lane,binding){
+        if(!compareScrollBindingIsCurrent(lane,binding))return;
+        binding.layoutChangedUntil=performance.now()+120;
+        if(state.compareScrollLinked&&state.bodyView==='compare'){
+            const sourceLane=state.compareScrollAnchorLane||state.compareScrollLastLane||state.compareScrollPendingLane||state.compareTarget;
+            scheduleCompareScrollSync(sourceLane);
+        }
+    }
+
+    function bindCompareScrollDocument(lane,frame,key){
+        const doc=frame?.contentDocument;
+        const win=frame?.contentWindow;
+        const scroller=doc?.scrollingElement;
+        if(!doc||!win||!scroller||!doc.getElementById('articlePreviewContent'))return null;
+        const existing=state.compareScrollBindings[lane];
+        if(existing?.document===doc&&existing.key===key){
+            frame.dataset.compareLoadedKey=key;
+            renderCompareScrollControl();
+            return existing;
+        }
+        cancelCompareScrollSync();
+        clearCompareScrollBinding(lane);
+        const binding={lane,frame,key,document:doc,window:win,scroller,expectedScrollTop:null,expectedIntentSequence:0,userIntentSequence:0,layoutChangedUntil:0,resizeObserver:null,layoutRaf:0};
+        binding.onIntent=()=>{binding.userIntentSequence+=1;};
+        binding.onKeydown=event=>{
+            const session=state.compareEditSessions.get(lane);
+            if(session&&session.leaf.contains(event.target)){
+                if(event.key==='Escape'){event.preventDefault();session.leaf.blur();return;}
+                if((event.metaKey||event.ctrlKey)&&['b','i','u'].includes(String(event.key).toLowerCase()))event.preventDefault();
+            }
+            if(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(event.key))binding.onIntent();
+        };
+        binding.onResourceLoad=event=>{if(event.target?.tagName==='IMG')noteCompareScrollLayout(lane,binding);};
+        binding.onLayout=()=>noteCompareScrollLayout(lane,binding);
+        binding.onScroll=()=>{
+            if(!compareScrollBindingIsCurrent(lane,binding))return;
+            const position=compareScrollGeometry(binding).top;
+            const now=performance.now();
+            const hasFreshUserIntent=binding.userIntentSequence>binding.expectedIntentSequence;
+            if(hasFreshUserIntent){
+                binding.expectedScrollTop=null;
+                binding.expectedIntentSequence=binding.userIntentSequence;
+            }else if(binding.expectedScrollTop!==null&&Math.abs(position-binding.expectedScrollTop)<=2){
+                binding.expectedScrollTop=null;
+                return;
+            }else{
+                binding.expectedScrollTop=null;
+                if(binding.layoutChangedUntil>=now){
+                    const sourceLane=state.compareScrollAnchorLane||state.compareScrollLastLane||state.compareScrollPendingLane||state.compareTarget;
+                    scheduleCompareScrollSync(sourceLane);
+                    return;
+                }
+            }
+            state.compareScrollLastLane=lane;
+            state.compareScrollAnchorLane=lane;
+            if(state.compareScrollLinked&&state.bodyView==='compare')scheduleCompareScrollSync(lane);
+        };
+        state.compareScrollBindings[lane]=binding;
+        frame.dataset.compareLoadedKey=key;
+        win.addEventListener('scroll',binding.onScroll,{passive:true});
+        doc.addEventListener('wheel',binding.onIntent,{passive:true,capture:true});
+        doc.addEventListener('touchstart',binding.onIntent,{passive:true,capture:true});
+        doc.addEventListener('pointerdown',binding.onIntent,{passive:true,capture:true});
+        doc.addEventListener('mousedown',binding.onIntent,{passive:true,capture:true});
+        doc.addEventListener('keydown',binding.onKeydown,true);
+        doc.addEventListener('load',binding.onResourceLoad,true);
+        doc.fonts?.addEventListener?.('loadingdone',binding.onLayout);
+        if(typeof win.ResizeObserver==='function'){
+            binding.resizeObserver=new win.ResizeObserver(()=>noteCompareScrollLayout(lane,binding));
+            const content=doc.getElementById('articlePreviewContent');
+            [content,doc.documentElement,doc.body].filter(Boolean).forEach(node=>binding.resizeObserver.observe(node));
+        }
+        if(doc.fonts?.ready?.then)doc.fonts.ready.then(binding.onLayout).catch(()=>{});
+        binding.onSelect=()=>selectCompareTarget(lane);
+        doc.addEventListener('pointerdown',binding.onSelect,{passive:true});
+        doc.addEventListener('focusin',binding.onSelect);
+        binding.onDoubleClick=event=>{
+            const leaf=event.target?.closest?.('span[leaf]');
+            const content=doc.getElementById('articlePreviewContent');
+            if(leaf&&content?.contains(leaf))void beginCompareLeafEdit(lane,leaf);
+        };
+        binding.onInput=event=>{
+            const session=state.compareEditSessions.get(lane);
+            if(!session||!session.leaf.contains(event.target))return;
+            session.dirty=true;
+            let persist=Promise.resolve(false);
+            try{
+                const html=cleanCompareEditHtml(session.root);
+                const prior=peekCompareEditDraft(session.key)||{project_id:articleId,version_id:session.identity.id,theme_id:session.identity.themeId,
+                    base_html_sha256:session.baseHash,base_revision:state.revision};
+                prior.draft_html=html;prior.updated_at=Date.now();persist=writeCompareEditDraft(session.key,prior);
+            }catch(error){persist=Promise.resolve(false);}
+            setCompareEditStatus(lane,L('编辑中；离开文字后自动保存。','Editing; changes save when you leave the text.'),'editing');
+            void persist.then(saved=>{
+                if(!saved&&state.compareEditSessions.get(lane)===session)setCompareEditStatus(lane,L('恢复草稿暂不可写入；文字仍留在当前页面。','The recovery draft could not be stored; text remains in this page.'),'error');
+            });
+        };
+        binding.onCompositionStart=event=>{
+            const session=state.compareEditSessions.get(lane);
+            if(session&&session.leaf.contains(event.target))session.composing=true;
+        };
+        binding.onCompositionEnd=event=>{
+            const session=state.compareEditSessions.get(lane);
+            if(!session||!session.leaf.contains(event.target))return;
+            session.composing=false;
+            if(session.deferredSave){
+                session.deferredSave=false;
+                void finishCompareEdit(lane).then(result=>session.resolveDeferredFinish?.(result));
+            }
+        };
+        binding.onFocusOut=event=>{
+            const session=state.compareEditSessions.get(lane);
+            if(!session||!session.leaf.contains(event.target))return;
+            win.setTimeout(()=>{
+                const current=state.compareEditSessions.get(lane);
+                if(current===session&&(!doc.activeElement||!session.leaf.contains(doc.activeElement)))void finishCompareEdit(lane);
+            },0);
+        };
+        binding.onBeforeInput=event=>{
+            const session=state.compareEditSessions.get(lane);
+            if(!session||!session.leaf.contains(event.target))return;
+            if(event.inputType==='insertParagraph'||event.inputType==='insertLineBreak'){
+                event.preventDefault();insertPlainText(doc,'\n');return;
+            }
+            if(/^format|^insertOrderedList|^insertUnorderedList|^insertHorizontalRule/i.test(String(event.inputType||'')))event.preventDefault();
+        };
+        binding.onPaste=event=>{
+            const session=state.compareEditSessions.get(lane);
+            if(!session||!session.leaf.contains(event.target))return;
+            event.preventDefault();insertPlainText(doc,event.clipboardData?.getData('text/plain')||'');
+        };
+        binding.onDrop=event=>{if(state.compareEditSessions.get(lane)?.leaf.contains(event.target))event.preventDefault();};
+        binding.onWindowBlur=()=>{if(state.compareEditSessions.has(lane))void finishCompareEdit(lane);};
+        doc.addEventListener('dblclick',binding.onDoubleClick);
+        doc.addEventListener('input',binding.onInput);
+        doc.addEventListener('compositionstart',binding.onCompositionStart);
+        doc.addEventListener('compositionend',binding.onCompositionEnd);
+        doc.addEventListener('focusout',binding.onFocusOut);
+        doc.addEventListener('beforeinput',binding.onBeforeInput);
+        doc.addEventListener('paste',binding.onPaste,true);
+        doc.addEventListener('drop',binding.onDrop,true);
+        win.addEventListener('blur',binding.onWindowBlur);
+        const savedProgress=state.compareScrollSavedProgress[lane];
+        if(Number.isFinite(savedProgress)){
+            const geometry=compareScrollGeometry(binding);
+            const restoredTop=Math.round(Math.max(0,Math.min(1,savedProgress))*geometry.max);
+            binding.expectedScrollTop=restoredTop;binding.expectedIntentSequence=binding.userIntentSequence;
+            binding.scroller.scrollTop=restoredTop;
+            state.compareScrollSavedProgress[lane]=null;
+        }
+        binding.onClick=event=>{
+            const link=event.target?.closest?.('a[href]');
+            if(link){event.preventDefault();event.stopPropagation();}
+        };
+        doc.addEventListener('click',binding.onClick,true);
+        renderCompareScrollControl();
+        const bothLoaded=comparePanesAreLoaded();
+        const changedLane=state.compareScrollPendingLane;
+        if(bothLoaded){
+            state.compareScrollPendingLane='';
+            const otherLane=changedLane?(changedLane==='left'?'right':'left'):'';
+            const sourceLane=otherLane&&compareScrollBindingIsCurrent(otherLane,state.compareScrollBindings[otherLane])
+                ?otherLane:state.compareScrollLastLane||state.compareScrollAnchorLane||state.compareTarget;
+            state.compareScrollAnchorLane=sourceLane;
+            if(state.compareScrollLinked&&state.bodyView==='compare')scheduleCompareScrollSync(sourceLane);
+        }
+        return binding;
+    }
+
+    function toggleCompareScrollLink(){
+        if(state.compareScrollLinked){
+            state.compareScrollLinked=false;
+            renderCompareScrollControl();
+            return;
+        }
+        if(!comparePanesAreLoaded())return;
+        state.compareScrollLinked=true;
+        const sourceLane=state.compareScrollLastLane||state.compareScrollAnchorLane||state.compareTarget;
+        state.compareScrollAnchorLane=sourceLane;
+        renderCompareScrollControl();
+        scheduleCompareScrollSync(sourceLane);
     }
 
     function renderComparePanel(){
         renderComparePane('left');
         renderComparePane('right');
+        renderCompareScrollControl();
+        renderCompareEditStatus('left');renderCompareEditStatus('right');
         const hint=$('#articleCompareActionHint');
-        if(hint)hint.textContent=L('正文对比为只读视图。切回排版预览后可复制或导出正文。','Body comparison is read-only. Return to layout preview to copy or export the article.');
+        if(hint)hint.textContent=L('双击任一正文文字可编辑，离开文字后自动保存到原版本；滚动联动可随时开关。','Double-click text to edit. Changes save to the existing version when you leave the text; scroll linking can be toggled at any time.');
     }
 
     function selectCompareTarget(lane){
@@ -644,36 +1086,72 @@
         const lane=state.compareTarget;
         const pane=state.comparePanes[lane];
         const preferred=String(state.selectedThemeId||'');
+        if(!await finishCompareEdit(lane))return;
         const sequence=++pane.sequence;
         pane.pending=true;
         pane.error='';
         renderComparePane(lane);
         try{
-            // Comparison reads immutable history directly and is not gated by the article's later revision.
-            const detail=await api(`/api/studio/articles/${encodeURIComponent(articleId)}/versions/body/${encodeURIComponent(id)}`);
-            if(sequence!==pane.sequence)return;
-            if(detail?.project_id!==articleId||detail?.kind!=='body'||String(detail?.id)!==String(id)||!detail?.snapshot||typeof detail.snapshot!=='object'){
-                throw new Error(L('正文历史详情无法确认。','The saved body details could not be verified.'));
-            }
-            const layouts=Array.isArray(detail.snapshot.layouts)?detail.snapshot.layouts:[];
-            const ordered=[...layouts].sort((a,b)=>Number(String(b?.theme_id||'')===preferred)-Number(String(a?.theme_id||'')===preferred));
-            let picked=null;
-            for(const layout of ordered){
-                if(layout?.available!==true||typeof layout.body_html!=='string'||!layout.body_html.trim())continue;
-                const digest=String(layout.html_sha256||'').toLowerCase();
-                if(!/^[a-f0-9]{64}$/.test(digest))continue;
-                const actual=await sha256Hex(layout.body_html);
+            let detail=null,picked=null;
+            for(let attempt=0;attempt<3;attempt++){
+                detail=await api(`/api/studio/articles/${encodeURIComponent(articleId)}/versions/body/${encodeURIComponent(id)}`);
                 if(sequence!==pane.sequence)return;
-                if(actual!==digest)continue;
-                try{
-                    const safeHtml=validateArticleHtml(layout.body_html);
-                    picked={themeId:String(layout.theme_id||''),html:safeHtml,htmlHash:digest};
-                    break;
-                }catch(error){}
+                if(detail?.project_id!==articleId||detail?.kind!=='body'||String(detail?.id)!==String(id)||!detail?.snapshot||typeof detail.snapshot!=='object'){
+                    throw new Error(L('正文历史详情无法确认。','The saved body details could not be verified.'));
+                }
+                const detailRevision=Number(detail.current_revision);
+                if(!Number.isFinite(detailRevision)||detailRevision!==Number(state.revision)){
+                    if(detailRevision>Number(state.revision)){
+                        await loadArticle({background:true,allowPending:true});
+                        await loadVersionManifest();
+                    }else if(!state.versionManifest||Number(state.versionManifest.revision)!==Number(state.revision)){
+                        await loadVersionManifest();
+                    }
+                    if(sequence!==pane.sequence)return;
+                    continue;
+                }
+                const layouts=Array.isArray(detail.snapshot.layouts)?detail.snapshot.layouts:[];
+                const ordered=[...layouts].sort((a,b)=>Number(String(b?.theme_id||'')===preferred)-Number(String(a?.theme_id||'')===preferred));
+                for(const layout of ordered){
+                    if(layout?.available!==true||typeof layout.body_html!=='string'||!layout.body_html.trim())continue;
+                    const digest=String(layout.html_sha256||'').toLowerCase();
+                    if(!/^[a-f0-9]{64}$/.test(digest))continue;
+                    const actual=await sha256Hex(layout.body_html);
+                    if(sequence!==pane.sequence)return;
+                    if(actual!==digest)continue;
+                    if(Number(detail.current_revision)!==Number(state.revision)){
+                        const error=new Error(L('正文在读取期间更新；请重新选择当前版本。','The body changed while loading. Select the current version again.'));
+                        error.code='article-version-stale';throw error;
+                    }
+                    if(!state.versionManifest||Number(state.versionManifest.revision)!==Number(state.revision))await loadVersionManifest();
+                    if(sequence!==pane.sequence)return;
+                    if(Number(detail.current_revision)!==Number(state.revision)
+                        ||Number(state.versionManifest?.revision)!==Number(state.revision)){
+                        const error=new Error(L('正文版本身份已更新；请重新选择。','The saved body identity changed. Select the version again.'));
+                        error.code='article-version-stale';throw error;
+                    }
+                    const manifestVersion=versionsFor('body').find(item=>String(item?.id||'')===String(id));
+                    if(!manifestVersion||String(manifestVersion.theme_id||'')!==String(layout.theme_id||'')
+                        ||String(manifestVersion.html_sha256||'').toLowerCase()!==digest
+                        ||Number(manifestVersion.content_revision)!==Number(layout.content_revision)){
+                        const error=new Error(L('正文已更新，当前读取结果已作废。','The body changed; this read is out of date.'));
+                        error.code='article-version-stale';throw error;
+                    }
+                    try{
+                        const safeHtml=validateArticleHtml(layout.body_html);
+                        picked={themeId:String(layout.theme_id||''),html:safeHtml,htmlHash:digest,contentRevision:Number(layout.content_revision||0)};
+                        break;
+                    }catch(error){}
+                }
+                if(picked)break;
             }
             if(sequence!==pane.sequence)return;
-            if(!picked)throw new Error(L('此正文历史没有通过完整性检查的排版。','This body version has no layout that passed integrity checks.'));
-            pane.entry={id:String(id),number:detail.number,themeId:picked.themeId,html:picked.html,htmlHash:picked.htmlHash,key:`history:${id}:${picked.themeId}:${picked.htmlHash}`};
+            if(!picked)throw new Error(L('此正文历史刚被更新或未通过完整性检查，请重新选择。','This body version changed or failed integrity checks. Select it again.'));
+            if(Number(detail?.current_revision)!==Number(state.revision)
+                ||Number(state.versionManifest?.revision)!==Number(state.revision)){
+                throw new Error(L('正文版本已更新，当前读取结果未采用。','The body changed; the loaded result was not applied.'));
+            }
+            pane.entry={id:String(id),number:detail.number,themeId:picked.themeId,html:picked.html,htmlHash:picked.htmlHash,contentRevision:picked.contentRevision,key:`history:${id}:${picked.themeId}:${picked.htmlHash}:${picked.contentRevision}`};
             pane.error='';
         }catch(error){
             if(sequence!==pane.sequence)return;
@@ -681,6 +1159,634 @@
         }finally{
             if(sequence===pane.sequence){pane.pending=false;renderComparePane(lane);}
         }
+    }
+
+    function normalizedArticleFragment(html){
+        const parsed=new DOMParser().parseFromString(String(html||''),'text/html');
+        return parsed.body.innerHTML.trim();
+    }
+
+    function cleanCompareEditHtml(root){
+        if(!root)throw new Error(L('正文编辑内容不可读取。','The edited article body could not be read.'));
+        const clone=root.cloneNode(true);
+        const session=[...state.compareEditSessions.values()].find(item=>item.root===root);
+        if(session){
+            const index=[...root.querySelectorAll('span[leaf]')].indexOf(session.leaf);
+            const clonedLeaf=clone.querySelectorAll('span[leaf]')[index];
+            restoreCompareEditAttributes(clonedLeaf,session);
+        }
+        const html=validateEditedArticleHtml(normalizedArticleFragment(clone.innerHTML));
+        return html;
+    }
+
+    function restoreCompareEditAttributes(node,session){
+        if(!node||!session?.originalAttributes)return;
+        for(const [name,value] of Object.entries(session.originalAttributes)){
+            if(value===null)node.removeAttribute(name);else node.setAttribute(name,value);
+        }
+    }
+
+    function validateEditedArticleHtml(value){
+        const html=validateArticleHtml(value);
+        const parsed=new DOMParser().parseFromString(html,'text/html');
+        if(parsed.body.querySelector('[leaf]:not(span)'))throw new Error(L('文字叶片标记位置错误。','The text-leaf marker is on an unsupported element.'));
+        const roots=[...parsed.body.childNodes].filter(node=>node.nodeType===1||String(node.textContent||'').trim());
+        if(roots.length!==1||roots[0].nodeType!==1||roots[0].tagName!=='SECTION')throw new Error(L('正文结构不符合已保存排版契约。','The body structure does not match the saved-layout contract.'));
+        const visit=(node,inLeaf=false)=>{
+            const isLeaf=inLeaf||(node.nodeType===1&&node.tagName==='SPAN'&&node.hasAttribute('leaf'));
+            if(node.nodeType===3&&node.nodeValue.trim()&&!isLeaf)throw new Error(L('正文文字必须保留在原有文字片段中。','Body text must remain inside its original text leaf.'));
+            for(const child of node.childNodes)visit(child,isLeaf);
+        };
+        visit(roots[0]);
+        return html;
+    }
+
+    function compareEditStorageKey(identity){
+        return `studio.article.body-edit.v1:${encodeURIComponent(articleId)}:${encodeURIComponent(identity.id)}:${encodeURIComponent(identity.themeId)}`;
+    }
+
+    function peekCompareEditDraft(key){
+        if(state.compareEditDraftMemory.has(key)){
+            const memory=state.compareEditDraftMemory.get(key);
+            return memory&&!memory.deleted?memory:null;
+        }
+        try{
+            const value=JSON.parse(window.localStorage.getItem(key)||'null');
+            if(value&&typeof value==='object'&&value.project_id===articleId){state.compareEditDraftMemory.set(key,value);return value.deleted?null:value;}
+        }catch(error){}
+        return null;
+    }
+
+    function compareEditDraftDatabase(){
+        if(state.compareEditDraftDb)return state.compareEditDraftDb;
+        if(!window.indexedDB)return Promise.resolve(null);
+        state.compareEditDraftDb=new Promise(resolve=>{
+            let request;
+            try{request=window.indexedDB.open('studio-article-edit-drafts',1);}catch(error){resolve(null);return;}
+            request.onupgradeneeded=()=>{
+                const db=request.result;
+                if(!db.objectStoreNames.contains('drafts'))db.createObjectStore('drafts',{keyPath:'key'});
+            };
+            request.onsuccess=()=>resolve(request.result);
+            request.onerror=()=>resolve(null);
+            request.onblocked=()=>resolve(null);
+        });
+        return state.compareEditDraftDb;
+    }
+
+    function readCompareEditDraft(key){
+        if(state.compareEditDraftMemory.has(key)){
+            const memory=state.compareEditDraftMemory.get(key);
+            return Promise.resolve(memory&&!memory.deleted?memory:null);
+        }
+        return compareEditDraftDatabase().then(db=>new Promise(resolve=>{
+            let dbValue=null;
+            const finish=()=>{
+                let localValue=null;
+                try{localValue=JSON.parse(window.localStorage.getItem(key)||'null');}catch(error){}
+                if(!localValue||typeof localValue!=='object'||localValue.project_id!==articleId)localValue=null;
+                if(!dbValue||typeof dbValue!=='object'||dbValue.project_id!==articleId)dbValue=null;
+                const dbTime=Number(dbValue?.updated_at||0),localTime=Number(localValue?.updated_at||0);
+                const value=localTime>dbTime?localValue:dbValue||localValue;
+                if(value&&typeof value==='object'&&value.project_id===articleId){
+                    state.compareEditDraftMemory.set(key,value);resolve(value.deleted?null:value);return;
+                }
+                resolve(null);
+            };
+            if(!db){finish();return;}
+            try{
+                const request=db.transaction('drafts','readonly').objectStore('drafts').get(key);
+                request.onsuccess=()=>{dbValue=request.result?.value||null;finish();};
+                request.onerror=()=>finish();
+            }catch(error){finish();}
+        }));
+    }
+
+    function writeCompareEditDraft(key,value){
+        const snapshot=JSON.parse(JSON.stringify(value));
+        const previousTimestamp=Number(state.compareEditDraftMemory.get(key)?.updated_at||0);
+        snapshot.updated_at=Math.max(Date.now(),previousTimestamp+1);
+        state.compareEditDraftMemory.set(key,snapshot);
+        const sequence=Number(state.compareEditDraftWriteSequence.get(key)||0)+1;
+        state.compareEditDraftWriteSequence.set(key,sequence);
+        let localSaved=false;
+        try{window.localStorage.setItem(key,JSON.stringify(snapshot));localSaved=true;}catch(error){}
+        if(localSaved)state.compareEditDraftDurabilityPending.delete(key);
+        else state.compareEditDraftDurabilityPending.add(key);
+        const previous=state.compareEditDraftWrites.get(key)||Promise.resolve(false);
+        const pending=previous.catch(()=>false).then(async()=>{
+            const db=await compareEditDraftDatabase();
+            let indexedSaved=false;
+            if(db){
+                indexedSaved=await new Promise(resolve=>{
+                    try{
+                        const transaction=db.transaction('drafts','readwrite');
+                        transaction.objectStore('drafts').put({key,value:snapshot});
+                        transaction.oncomplete=()=>resolve(true);
+                        transaction.onerror=()=>resolve(false);
+                        transaction.onabort=()=>resolve(false);
+                    }catch(error){resolve(false);}
+                });
+            }
+            if(state.compareEditDraftWriteSequence.get(key)===sequence){
+                if(indexedSaved||localSaved)state.compareEditDraftDurabilityPending.delete(key);
+                else state.compareEditDraftDurabilityPending.add(key);
+            }
+            return indexedSaved||localSaved;
+        });
+        state.compareEditDraftWrites.set(key,pending);
+        return pending;
+    }
+
+    function removeCompareEditDraft(key){
+        return writeCompareEditDraft(key,{project_id:articleId,deleted:true});
+    }
+
+    function setCompareEditStatus(lane,text,stateName='',retry=false,actions=[]){
+        const pairs=[
+            ['正在确认正文版本…','Checking the saved body version…'],
+            ['已恢复本地草稿，编辑后离开文字即保存。','Local draft restored. Leave the text to save your edits.'],
+            ['编辑中；离开文字后自动保存。','Editing; changes save when you leave the text.'],
+            ['有一笔未确认保存；离开文字后将以同一操作恢复。','A save is unconfirmed; leaving the text will retry the same operation.'],
+            ['正在保存正文…','Saving body…'],
+            ['已保存到原正文版本。','Saved to the existing body version.'],
+            ['没有未保存的修改。','No unsaved changes.'],
+            ['版本已被其他修改更新；本地草稿仍保留，请先查看当前版本。','This version changed elsewhere. Your local draft is preserved; review the current version first.'],
+            ['保存未确认；本地草稿与操作编号均已保留。','Save is unconfirmed; the local draft and operation ID are preserved.'],
+            ['版本冲突；本地草稿已保留。','Version conflict; local draft preserved.'],
+            ['服务器正文已有更新；本地草稿保留，可查看服务器版或恢复草稿。','The server body changed. Your local draft is preserved; view the server version or restore your draft.'],
+            ['当前显示服务器版本；本地草稿仍保留。','Showing the server version. The local draft is still preserved.'],
+            ['本地草稿已载入；核对后可明确保存到当前版本。','Local draft restored. Review it before explicitly saving it to the current version.'],
+            ['无法编辑此正文。','This body cannot be edited.'],
+        ];
+        const pair=pairs.find(item=>item.includes(text));
+        state.compareEditStatus[lane]={zh:pair?.[0]||text,en:pair?.[1]||text,stateName,retry,actions};
+        const node=$(`[data-compare-edit-status="${lane}"]`);
+        if(!node)return;
+        text=isEnglish()?state.compareEditStatus[lane].en:state.compareEditStatus[lane].zh;
+        node.replaceChildren();
+        node.dataset.state=stateName;
+        node.appendChild(document.createTextNode(text));
+        if(retry){
+            const button=document.createElement('button');
+            button.type='button';button.dataset.compareEditRetry=lane;
+            button.textContent=L('重试同一保存','Retry same save');
+            node.appendChild(button);
+        }
+        const actionLabels={
+            server:L('查看服务器版','View server'),
+            draft:L('恢复本地草稿','Restore draft'),
+            apply:L('以当前版本保存草稿','Apply draft to current version'),
+        };
+        for(const action of actions){
+            const button=document.createElement('button');button.type='button';
+            button.dataset.compareEditAction=action;button.dataset.compareEditLane=lane;
+            button.textContent=actionLabels[action]||action;node.appendChild(button);
+        }
+    }
+
+    function renderCompareEditStatus(lane){
+        const status=state.compareEditStatus[lane];
+        if(status)setCompareEditStatus(lane,isEnglish()?status.en:status.zh,status.stateName,status.retry,status.actions||[]);
+        else setCompareEditStatus(lane,L('双击正文文字可编辑。','Double-click body text to edit.'),'');
+    }
+
+    function compareEditIdentityKey(identity){return `${articleId}:${identity.id}:${identity.themeId}`;}
+
+    function bindCurrentCompareAlias(entry,identity){
+        if(!entry||entry.id||entry.themeId!==identity.themeId||String(entry.htmlHash||'').toLowerCase()!==identity.htmlHash)return false;
+        const active=state.versionManifest?.active_body_version;
+        if(!active||String(active.id||'')!==identity.id||String(active.theme_id||'')!==identity.themeId
+            ||String(active.html_sha256||'').toLowerCase()!==identity.htmlHash)return false;
+        entry.id=identity.id;entry.number=active.number??identity.number;entry.contentRevision=active.content_revision;
+        return true;
+    }
+
+    async function resolveCompareEditIdentity(entry){
+        if(!entry)throw new Error(L('当前没有可编辑的正文。','There is no body layout to edit.'));
+        const actualHash=await sha256Hex(entry.html);
+        if(actualHash!==String(entry.htmlHash||'').toLowerCase())throw new Error(L('正文摘要校验失败，无法编辑。','The body integrity check failed. Editing is unavailable.'));
+        let id=String(entry.id||'');
+        let number=entry.number;
+        let contentRevision=null;
+        if(!id){
+            if(!state.versionManifest||Number(state.versionManifest.revision)!==Number(state.revision)){
+                if(!await loadVersionManifest())throw new Error(L('正文版本身份暂不可读取，请重试。','The saved body identity is unavailable. Try again.'));
+            }
+            const active=state.versionManifest?.active_body_version;
+            const manifestItem=active&&versionsFor('body').find(item=>String(item?.id||'')===String(active.id||''));
+            if(!active||!active.id||String(active.theme_id||'')!==String(entry.themeId||'')
+                ||String(active.html_sha256||'').toLowerCase()!==actualHash
+                ||!manifestItem||manifestItem.layout_active!==true){
+                throw new Error(L('当前排版尚未对应到可编辑的已保存正文版本。','The current layout has no exact saved body version to edit.'));
+            }
+            id=String(active.id);number=active.number;contentRevision=active.content_revision;
+        }else{
+            const item=versionsFor('body').find(candidate=>String(candidate?.id||'')===id);
+            if(item&&item.layout_available!==true)throw new Error(L('此正文版本当前不可编辑。','This saved body version cannot be edited right now.'));
+            if(item&&String(item.theme_id||'')===String(entry.themeId||'')
+                &&(String(item.html_sha256||'').toLowerCase()!==actualHash
+                    ||(Number.isFinite(Number(entry.contentRevision))&&Number(item.content_revision)!==Number(entry.contentRevision)))){
+                throw new Error(L('此正文版本已被更新；请重新载入后编辑。','This body version changed. Reload it before editing.'));
+            }
+        }
+        return {id,number,themeId:String(entry.themeId||''),htmlHash:actualHash,contentRevision};
+    }
+
+    function compareLaneForDocument(doc){
+        for(const lane of ['left','right'])if(state.compareScrollBindings[lane]?.document===doc)return lane;
+        return '';
+    }
+
+    function insertPlainText(doc,text){
+        const selection=doc.getSelection();
+        let range=selection?.rangeCount?selection.getRangeAt(0):null;
+        if(!range)return;
+        range.deleteContents();
+        const lines=String(text||'').replace(/\r\n?/g,'\n').split('\n');
+        lines.forEach((line,index)=>{
+            if(index){const br=doc.createElement('br');range.insertNode(br);range.setStartAfter(br);}
+            if(line){const node=doc.createTextNode(line);range.insertNode(node);range.setStartAfter(node);}
+        });
+        range.collapse(true);selection.removeAllRanges();selection.addRange(range);
+    }
+
+    async function beginCompareLeafEdit(lane,leaf){
+        const pane=state.comparePanes[lane];
+        const binding=state.compareScrollBindings[lane];
+        const root=binding?.document?.getElementById('articlePreviewContent');
+        if(!pane?.entry||!binding||!root||!leaf?.isConnected||!root.contains(leaf)||leaf.tagName!=='SPAN'||!leaf.hasAttribute('leaf'))return;
+        if(state.compareEditSessions.has(lane)){
+            state.compareEditSessions.get(lane).leaf.focus({preventScroll:true});
+            return;
+        }
+        if(state.bodyView!=='compare')return;
+        const entry=pane.entry,entryKey=entry.key,sequence=pane.sequence,doc=binding.document;
+        const leafIndex=[...root.querySelectorAll('span[leaf]')].indexOf(leaf);
+        const selection=doc.getSelection();
+        const savedRange=selection?.rangeCount?selection.getRangeAt(0).cloneRange():null;
+        setCompareEditStatus(lane,L('正在确认正文版本…','Checking the saved body version…'),'pending');
+        try{
+            const identity=await resolveCompareEditIdentity(entry);
+            if(state.comparePanes[lane].entry?.key!==entryKey||state.comparePanes[lane].sequence!==sequence||binding.document!==doc||!compareScrollBindingIsCurrent(lane,binding))return;
+            if(!doc.hasFocus()||!leaf.isConnected)return;
+            const key=compareEditStorageKey(identity);
+            const stored=await readCompareEditDraft(key);
+            if(state.comparePanes[lane].entry!==entry||state.comparePanes[lane].sequence!==sequence
+                ||state.bodyView!=='compare'||!compareScrollBindingIsCurrent(lane,binding))return;
+            entry.id=identity.id;entry.number=identity.number??entry.number;entry.contentRevision=identity.contentRevision;
+            const suppressDraft=state.compareEditDraftSuppressed.has(key);
+            if(stored?.conflicted&&suppressDraft){
+                setCompareEditStatus(lane,L('当前显示服务器版本；本地草稿仍保留。','Showing the server version. The local draft is still preserved.'),'error',false,['draft','apply']);
+                return;
+            }
+            let targetLeaf=leaf;
+            let restored=false;
+            if(stored&&!suppressDraft&&typeof stored.draft_html==='string'){
+                const draftHtml=validateEditedArticleHtml(stored.draft_html);
+                if(normalizedArticleFragment(entry.html)!==draftHtml){
+                    const scrollTop=binding.scroller.scrollTop;
+                    root.innerHTML=draftHtml;
+                    binding.scroller.scrollTop=scrollTop;
+                    targetLeaf=root.querySelectorAll('span[leaf]')[Math.max(0,leafIndex)]||root.querySelector('span[leaf]');
+                    restored=true;
+                    noteCompareScrollLayout(lane,binding);
+                }
+                if(stored.base_html_sha256!==identity.htmlHash&&!stored.pending_payload){
+                    stored.conflicted=true;void writeCompareEditDraft(key,stored);
+                }
+            }
+            if(!targetLeaf?.isConnected)throw new Error(L('找不到可编辑的文字片段。','The editable text fragment could not be found.'));
+            const attributeNames=['contenteditable','tabindex','data-article-editing','spellcheck'];
+            const originalAttributes=Object.fromEntries(attributeNames.map(name=>[name,targetLeaf.hasAttribute(name)?targetLeaf.getAttribute(name):null]));
+            const session={lane,identity,key,entry,entryKey,document:doc,binding,root,leaf:targetLeaf,baseHtml:normalizedArticleFragment(entry.html),baseHash:identity.htmlHash,dirty:restored,composing:false,deferredSave:false,restored,paneSequence:sequence,originalAttributes};
+            state.compareEditSessions.set(lane,session);
+            targetLeaf.setAttribute('contenteditable','true');targetLeaf.setAttribute('tabindex','0');targetLeaf.setAttribute('data-article-editing','true');targetLeaf.spellcheck=true;
+            targetLeaf.focus({preventScroll:true});
+            if(!restored&&savedRange&&savedRange.startContainer.isConnected){
+                try{selection.removeAllRanges();selection.addRange(savedRange);}catch(error){}
+            }else if(restored){
+                try{const range=doc.createRange();range.selectNodeContents(targetLeaf);range.collapse(false);selection.removeAllRanges();selection.addRange(range);}catch(error){}
+            }
+            setCompareEditStatus(lane,stored?.conflicted?L('本地草稿基线已变化；草稿仍保留，请先核对。','The local draft is based on an older version; it is preserved for review.'):
+                restored?L('已恢复本地草稿，编辑后离开文字即保存。','Local draft restored. Leave the text to save your edits.'):L('编辑中；离开文字后自动保存。','Editing; changes save when you leave the text.'),stored?.conflicted?'error':'editing');
+            if(stored?.pending_payload&&!stored.conflicted)setCompareEditStatus(lane,L('有一笔未确认保存；离开文字后将以同一操作恢复。','A save is unconfirmed; leaving the text will retry the same operation.'),'pending');
+        }catch(error){
+            setCompareEditStatus(lane,error?.message||L('无法编辑此正文。','This body cannot be edited.'),'error');
+        }
+    }
+
+    function operationId(){
+        try{if(window.crypto?.randomUUID)return window.crypto.randomUUID();}catch(error){}
+        return `article-edit-${Date.now()}-${Math.random().toString(36).slice(2,14)}`;
+    }
+
+    function applySavedCompareBody(identity,html,htmlHash,contentRevision){
+        for(const lane of ['left','right']){
+            const pane=state.comparePanes[lane],entry=pane?.entry;
+            if(!entry||String(entry.themeId||'')!==identity.themeId)continue;
+            if(!entry.id)bindCurrentCompareAlias(entry,identity);
+            if(String(entry.id||'')!==identity.id)continue;
+            const session=state.compareEditSessions.get(lane);
+            if(session)continue;
+            entry.html=html;entry.htmlHash=htmlHash;entry.number=identity.number??entry.number;entry.contentRevision=contentRevision??entry.contentRevision;
+            const binding=state.compareScrollBindings[lane],root=binding?.document?.getElementById('articlePreviewContent');
+            if(root&&compareScrollBindingIsCurrent(lane,binding)){
+                const scrollTop=binding.scroller.scrollTop;
+                root.innerHTML=html;
+                binding.scroller.scrollTop=scrollTop;
+                noteCompareScrollLayout(lane,binding);
+            }
+            renderComparePane(lane);
+        }
+    }
+
+    async function sendCompareEditOperation(identity,key,lane){
+        const inflight=state.compareEditInFlight.get(key);
+        if(inflight)return inflight;
+        const promise=(async()=>{
+            const record=await readCompareEditDraft(key);
+            if(!record||record.conflicted)return false;
+            let payload=record.pending_payload;
+            if(!payload){
+                if(typeof record.draft_html!=='string'||!record.draft_html.trim())throw new Error(L('编辑后的正文不能为空。','The edited article body cannot be empty.'));
+                const html=validateEditedArticleHtml(record.draft_html);
+                if(await sha256Hex(html)===identity.htmlHash){await removeCompareEditDraft(key);return true;}
+                payload={expected_revision:Number(state.revision),theme_id:identity.themeId,expected_html_sha256:record.base_html_sha256,
+                    body_html:html,client_operation_id:operationId()};
+                record.pending_payload=payload;record.draft_html=html;
+                if(!await writeCompareEditDraft(key,record))throw new Error(L('浏览器无法保存恢复草稿，正文没有提交。','The browser could not preserve a recovery draft, so the body was not submitted.'));
+            }
+            state.pendingSaves++;
+            setCompareEditStatus(lane,L('正在保存正文…','Saving body…'),'saving');
+            try{
+                const response=await api(`/api/studio/articles/${encodeURIComponent(articleId)}/versions/body/${encodeURIComponent(identity.id)}`,{
+                    method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),
+                });
+                const version=response?.version;
+                const operation=response?.operation;
+                if(!response?.article||response.article.project_id!==articleId||String(version?.id||'')!==identity.id
+                    ||String(version?.theme_id||'')!==identity.themeId||typeof version?.body_html!=='string'
+                    ||operation?.client_operation_id!==payload.client_operation_id
+                    ||!Number.isFinite(Number(response.revision))||Number(response.article.revision)!==Number(response.revision)){
+                    throw new Error(L('正文保存回执无法确认；草稿已保留。','The body save could not be confirmed. The draft is preserved.'));
+                }
+                const serverHtml=validateArticleHtml(version.body_html);
+                const serverHash=await sha256Hex(serverHtml);
+                if(serverHash!==String(version.html_sha256||'').toLowerCase())throw new Error(L('保存回执摘要不匹配；草稿已保留。','The saved body digest did not match. The draft is preserved.'));
+                const submittedHash=await sha256Hex(payload.body_html);
+                const committedHash=String(operation.committed_html_sha256||'').toLowerCase();
+                const committedRevision=Number(operation.committed_revision);
+                if(committedHash!==submittedHash||!Number.isFinite(committedRevision)||committedRevision<1
+                    ||(operation.replayed!==true&&committedRevision!==Number(response.revision))){
+                    throw new Error(L('保存回执未能确认原操作提交内容；草稿已保留。','The receipt could not verify the original operation. The draft is preserved.'));
+                }
+                const responseRevision=Number(response.revision);
+                const newerRevisionAlreadySeen=Number(state.revision)>responseRevision;
+                const replayedVersionChanged=operation.replayed===true&&serverHash!==committedHash;
+                if(!newerRevisionAlreadySeen){
+                    state.revision=responseRevision;
+                    state.article=response.article;
+                    state.article.revision=state.revision;
+                }
+                state.versionDetails.clear();
+                const latest=await readCompareEditDraft(key);
+                if(latest?.pending_payload?.client_operation_id===payload.client_operation_id){
+                    if(newerRevisionAlreadySeen||replayedVersionChanged){
+                        latest.conflict_payload=payload;latest.pending_payload=null;latest.conflicted=true;
+                        latest.server_html_sha256=serverHash;latest.server_revision=responseRevision;
+                        await writeCompareEditDraft(key,latest);
+                    }else{
+                        latest.pending_payload=null;latest.base_html_sha256=serverHash;latest.base_revision=responseRevision;latest.conflicted=false;
+                        if(String(latest.draft_html||'')===String(payload.body_html||''))await removeCompareEditDraft(key);
+                        else await writeCompareEditDraft(key,latest);
+                    }
+                }
+                if(!newerRevisionAlreadySeen)applySavedCompareBody({...identity,number:version.number??identity.number},serverHtml,serverHash,version.content_revision);
+                const session=state.compareEditSessions.get(lane);
+                if(session?.identity.id===identity.id&&session?.identity.themeId===identity.themeId&&!session.dirty){
+                    session.baseHtml=serverHtml;session.baseHash=serverHash;
+                }
+                if(newerRevisionAlreadySeen||replayedVersionChanged){
+                    setCompareEditStatus(lane,L('保存已确认，但服务器版本随后又更新；本地草稿保留。','Your save was confirmed, but the server version changed afterward. The local draft is preserved.'),'error',false,['server','draft','apply']);
+                }else setCompareEditStatus(lane,L('已保存到原正文版本。','Saved to the existing body version.'),'saved');
+                state.versionManifest=null;state.versionLoadState='loading';
+                void loadVersionManifest();
+                if(latest&&String(latest.draft_html||'')!==String(payload.body_html||'')&&!latest.conflicted&&!newerRevisionAlreadySeen&&!replayedVersionChanged){
+                    window.setTimeout(()=>{if(!state.compareEditSessions.get(lane)?.dirty)void sendCompareEditOperation(identity,key,lane);},0);
+                }
+                return true;
+            }catch(error){
+                const current=await readCompareEditDraft(key);
+                if(current&&error?.status===409){current.conflicted=true;await writeCompareEditDraft(key,current);}
+                const message=error?.status===409
+                    ?L('版本已被其他修改更新；本地草稿仍保留，请先查看当前版本。','This version changed elsewhere. Your local draft is preserved; review the current version first.')
+                    :L('保存未确认；本地草稿与操作编号均已保留。','Save is unconfirmed; the local draft and operation ID are preserved.');
+                setCompareEditStatus(lane,message,'error',error?.status!==409,error?.status===409?['server','draft','apply']:[]);
+                if(error?.status===409&&error.detail?.article&&String(error.detail.article.project_id)===articleId){
+                    state.article=error.detail.article;state.revision=Number(error.detail.revision||error.detail.article.revision||state.revision);
+                    void loadVersionManifest();
+                }
+                return false;
+            }finally{
+                state.pendingSaves=Math.max(0,state.pendingSaves-1);
+                syncVersionRestoreButtons();
+            }
+        })();
+        state.compareEditInFlight.set(key,promise);
+        try{return await promise;}finally{if(state.compareEditInFlight.get(key)===promise)state.compareEditInFlight.delete(key);}
+    }
+
+    function queueCompareEditSave(session){
+        const identity=session.identity,key=session.key,lane=session.lane;
+        const html=cleanCompareEditHtml(session.root);
+        const existing=peekCompareEditDraft(key);
+        if(html===session.baseHtml&&!existing?.pending_payload){
+            setCompareEditStatus(lane,L('没有未保存的修改。','No unsaved changes.'),'saved');
+            restoreCompareEditAttributes(session.leaf,session);state.compareEditSessions.delete(lane);
+            return removeCompareEditDraft(key).then(()=>true);
+        }
+        const record=existing||{project_id:articleId,version_id:identity.id,theme_id:identity.themeId,
+            base_html_sha256:session.baseHash,base_revision:state.revision};
+        record.draft_html=html;record.updated_at=Date.now();record.conflicted=record.conflicted===true;
+        if(!record.pending_payload){record.base_html_sha256=session.baseHash;record.base_revision=state.revision;}
+        return writeCompareEditDraft(key,record).then(async saved=>{
+            if(!saved)throw new Error(L('浏览器无法保留本地草稿，正文没有提交。','The browser could not preserve the local draft, so the body was not submitted.'));
+            restoreCompareEditAttributes(session.leaf,session);
+            state.compareEditSessions.delete(lane);
+            noteCompareScrollLayout(lane,session.binding);
+            if(record.conflicted){
+                setCompareEditStatus(lane,L('版本冲突；本地草稿已保留。','Version conflict; local draft preserved.'),'error');
+                return true;
+            }
+            const previous=state.saveChain.catch(()=>{});
+            const pending=previous.then(()=>sendCompareEditOperation(identity,key,lane)).catch(error=>{
+                setCompareEditStatus(lane,error?.message||L('保存失败；本地草稿仍保留。','Save failed; the local draft is preserved.'),'error');
+                return false;
+            });
+            state.saveChain=pending.catch(()=>{});
+            await pending;
+            return true;
+        });
+    }
+
+    function finishCompareEdit(lane){
+        const session=state.compareEditSessions.get(lane);
+        if(!session)return Promise.resolve(true);
+        if(session.finishPromise)return session.finishPromise;
+        if(session.composing){
+            session.deferredSave=true;
+            if(!session.deferredFinish)session.deferredFinish=new Promise(resolve=>{session.resolveDeferredFinish=resolve;});
+            return session.deferredFinish;
+        }
+        session.finishPromise=Promise.resolve().then(()=>queueCompareEditSave(session)).catch(error=>{
+            session.finishPromise=null;
+            setCompareEditStatus(lane,error?.message||L('正文草稿仍在编辑区域；存储可用后再切换。','The draft remains in the editor. Wait for storage before switching views.'),'error');
+            return false;
+        });
+        return session.finishPromise;
+    }
+
+    function finishAllCompareEdits(){return Promise.all(['left','right'].map(finishCompareEdit));}
+
+    function retryCompareEdit(lane){
+        const pane=state.comparePanes[lane];
+        const entry=pane?.entry;
+        if(!entry)return;
+        void (async()=>{
+            let identity=null,key='',record=null;
+            if(entry.id){
+                key=compareEditStorageKey({id:String(entry.id),themeId:String(entry.themeId||'')});
+                record=await readCompareEditDraft(key);
+            }
+            if(record?.pending_payload&&!record.conflicted){
+                const payload=record.pending_payload;
+                const themeId=String(record.theme_id||payload.theme_id||'');
+                if(themeId!==String(payload.theme_id||'')||themeId!==String(entry.themeId||'')){
+                    throw new Error(L('待恢复保存与当前正文身份不一致。','The pending save does not match this saved body version.'));
+                }
+                identity={id:String(record.version_id||entry.id),number:entry.number,themeId,
+                    htmlHash:String(record.base_html_sha256||payload.expected_html_sha256||'').toLowerCase(),
+                    contentRevision:entry.contentRevision};
+            }else{
+                identity=await resolveCompareEditIdentity(entry);
+                key=compareEditStorageKey(identity);record=await readCompareEditDraft(key);
+                if(!record?.pending_payload||record.conflicted)return;
+            }
+            const pending=state.saveChain.catch(()=>{}).then(()=>sendCompareEditOperation(identity,key,lane));
+            state.saveChain=pending.catch(()=>{});
+            await pending;
+        })().catch(error=>setCompareEditStatus(lane,error?.message||L('无法恢复保存操作。','The save operation could not be resumed.'),'error'));
+    }
+
+    async function fetchLatestCompareBody(identity){
+        for(let attempt=0;attempt<3;attempt++){
+            const detail=await api(`/api/studio/articles/${encodeURIComponent(articleId)}/versions/body/${encodeURIComponent(identity.id)}`);
+            if(detail?.project_id!==articleId||detail?.kind!=='body'||String(detail?.id||'')!==identity.id||!detail?.snapshot){
+                throw new Error(L('服务器正文无法读取。','The server body could not be loaded.'));
+            }
+            const revision=Number(detail.current_revision);
+            if(!Number.isFinite(revision))throw new Error(L('服务器版本修订无法确认。','The server version revision could not be verified.'));
+            if(revision>Number(state.revision)){
+                await loadArticle({background:true,allowPending:true});
+                await loadVersionManifest();
+                continue;
+            }
+            if(revision<Number(state.revision)){
+                await loadVersionManifest();
+                continue;
+            }
+            const layout=(Array.isArray(detail.snapshot.layouts)?detail.snapshot.layouts:[]).find(item=>String(item?.theme_id||'')===identity.themeId);
+            if(layout?.available!==true||typeof layout.body_html!=='string'||!layout.body_html.trim())throw new Error(L('服务器主题排版暂不可用。','The server layout for this theme is unavailable.'));
+            const html=validateArticleHtml(layout.body_html);
+            const digest=await sha256Hex(html);
+            if(digest!==String(layout.html_sha256||'').toLowerCase())throw new Error(L('服务器正文摘要校验失败。','The server body digest did not match.'));
+            const version=versionsFor('body').find(item=>String(item?.id||'')===identity.id);
+            if(version&&String(version.theme_id||'')===identity.themeId
+                &&(String(version.html_sha256||'').toLowerCase()!==digest||Number(version.content_revision)!==Number(layout.content_revision||0))){
+                await loadVersionManifest();continue;
+            }
+            return {id:identity.id,number:detail.number,themeId:identity.themeId,html,htmlHash:digest,
+                contentRevision:Number(layout.content_revision||0),revision};
+        }
+        throw new Error(L('正文仍在更新；请刷新版本后再操作。','The body is still changing. Reload the version and try again.'));
+    }
+
+    function updateComparePanesWithServerBody(identity,body){
+        for(const lane of ['left','right']){
+            const pane=state.comparePanes[lane],entry=pane?.entry;
+            if(!entry||String(entry.themeId||'')!==identity.themeId)continue;
+            if(!entry.id)bindCurrentCompareAlias(entry,identity);
+            if(String(entry.id||'')!==identity.id)continue;
+            if(state.compareEditSessions.has(lane))continue;
+            entry.id=identity.id;entry.number=body.number;entry.themeId=body.themeId;
+            entry.html=body.html;entry.htmlHash=body.htmlHash;entry.contentRevision=body.contentRevision;
+            const binding=state.compareScrollBindings[lane],root=binding?.document?.getElementById('articlePreviewContent');
+            if(root&&compareScrollBindingIsCurrent(lane,binding)){
+                const scrollTop=binding.scroller.scrollTop;root.innerHTML=body.html;binding.scroller.scrollTop=scrollTop;
+                noteCompareScrollLayout(lane,binding);
+            }
+            renderComparePane(lane);
+        }
+    }
+
+    async function viewServerCompareBody(lane){
+        const entry=state.comparePanes[lane]?.entry;
+        if(!entry?.id)return;
+        try{
+            const identity={id:String(entry.id),number:entry.number,themeId:String(entry.themeId),htmlHash:String(entry.htmlHash||'').toLowerCase(),contentRevision:entry.contentRevision};
+            const body=await fetchLatestCompareBody(identity);
+            state.compareEditDraftSuppressed.add(compareEditStorageKey(identity));
+            updateComparePanesWithServerBody(identity,body);
+            setCompareEditStatus(lane,L('当前显示服务器版本；本地草稿仍保留。','Showing the server version. The local draft is still preserved.'),'error',false,['draft','apply']);
+        }catch(error){setCompareEditStatus(lane,error?.message||L('服务器正文读取失败。','Could not load the server body.'),'error');}
+    }
+
+    async function restoreLocalCompareDraft(lane){
+        const pane=state.comparePanes[lane],entry=pane?.entry,sequence=pane?.sequence;
+        if(!entry?.id)return;
+        try{
+            const identity={id:String(entry.id),number:entry.number,themeId:String(entry.themeId),htmlHash:String(entry.htmlHash||'').toLowerCase(),contentRevision:entry.contentRevision};
+            const key=compareEditStorageKey(identity),record=await readCompareEditDraft(key);
+            if(state.comparePanes[lane]!==pane||pane.entry!==entry||pane.sequence!==sequence
+                ||state.bodyView!=='compare')return;
+            if(!record||typeof record.draft_html!=='string')throw new Error(L('没有可恢复的本地正文草稿。','There is no local body draft to restore.'));
+            const html=validateEditedArticleHtml(record.draft_html);
+            const binding=state.compareScrollBindings[lane],root=binding?.document?.getElementById('articlePreviewContent');
+            if(!root||!compareScrollBindingIsCurrent(lane,binding))throw new Error(L('此正文栏尚未加载。','This comparison pane is not loaded yet.'));
+            const scrollTop=binding.scroller.scrollTop;root.innerHTML=html;binding.scroller.scrollTop=scrollTop;
+            state.compareEditDraftSuppressed.delete(key);noteCompareScrollLayout(lane,binding);
+            setCompareEditStatus(lane,L('本地草稿已载入；核对后可明确保存到当前版本。','Local draft restored. Review it before explicitly saving it to the current version.'),'error',false,['server','apply']);
+        }catch(error){setCompareEditStatus(lane,error?.message||L('本地草稿无法恢复。','The local draft could not be restored.'),'error');}
+    }
+
+    async function applyLocalCompareDraft(lane){
+        const entry=state.comparePanes[lane]?.entry;
+        if(!entry?.id)return;
+        if(!window.StudioDialog?.confirm){setCompareEditStatus(lane,L('确认窗口不可用；本地草稿仍保留。','Confirmation is unavailable; the local draft is still preserved.'),'error',false,['server','draft','apply']);return;}
+        const confirmed=await window.StudioDialog.confirm(
+            L('将用本地草稿原位替换服务器上此正文版本的当前内容。保留原版本 ID 和 V 编号，不创建新版本。','Replace this saved version’s current body in place with the local draft. Its ID and V number stay the same; no new version is created.'),
+            {title:L('保存到原正文版本','Save to the existing body version'),confirmText:L('保存到同一版本','Save to this version'),cancelText:L('继续对照','Keep comparing'),type:'danger'}
+        );
+        if(!confirmed)return;
+        try{
+            const identity={id:String(entry.id),number:entry.number,themeId:String(entry.themeId),htmlHash:String(entry.htmlHash||'').toLowerCase(),contentRevision:entry.contentRevision};
+            const key=compareEditStorageKey(identity),record=await readCompareEditDraft(key);
+            if(!record||typeof record.draft_html!=='string')throw new Error(L('没有可应用的本地正文草稿。','There is no local body draft to apply.'));
+            const server=await fetchLatestCompareBody(identity);
+            const localHtml=validateEditedArticleHtml(record.draft_html);
+            const previousPayload=record.pending_payload||record.conflict_payload||null;
+            record.conflict_payload=previousPayload;
+            record.conflicted=false;record.base_html_sha256=server.htmlHash;record.base_revision=server.revision;
+            record.pending_payload={expected_revision:server.revision,theme_id:identity.themeId,expected_html_sha256:server.htmlHash,
+                body_html:localHtml,client_operation_id:operationId()};
+            record.draft_html=localHtml;
+            if(!await writeCompareEditDraft(key,record))throw new Error(L('浏览器无法保存恢复草稿，未提交服务器。','The browser could not persist the recovery draft, so nothing was submitted.'));
+            updateComparePanesWithServerBody(identity,server);
+            const pending=state.saveChain.catch(()=>{}).then(()=>sendCompareEditOperation({...identity,htmlHash:server.htmlHash,number:server.number},key,lane));
+            state.saveChain=pending.catch(()=>{});
+            await pending;
+        }catch(error){setCompareEditStatus(lane,error?.message||L('本地草稿未能应用；草稿仍保留。','The local draft was not applied; it remains preserved.'),'error',false,['server','draft','apply']);}
     }
 
     async function sha256Hex(value){
@@ -703,6 +1809,17 @@
     }
 
     async function restoreArticleVersion(kind,id){
+        if(writingKind==='spoken'){
+            for(const field of writingDrafts.keys())if(!await saveWritingField(field))return;
+            if(kind==='title'||kind==='cover'){
+                const item=versionsFor(kind).find(entry=>entry.id===id);
+                if(!item||versionRestoreUnavailable(kind,item))return;
+                const field=kind==='title'?'spoken_title':'spokenCover/'+spokenCoverRatio;
+                changeWritingField(field,kind==='title'?item.label:id);
+                await saveWritingField(field);
+                return;
+            }
+        }
         if(!['title','cover','body'].includes(kind)||!id||!state.article||state.versionRestoreBusy||state.pendingSaves)return;
         const restoreBodyView=kind==='body'?'preview':'';
         const item=versionsFor(kind).find(entry=>String(entry.id)===String(id));
@@ -776,7 +1893,7 @@
         const baseAppearance = document.documentElement.dataset.studioAppearance === 'dark' ? 'dark' : 'light';
         const thumbnail=options.thumbnail===true;
         return `<!doctype html><html lang="${isEnglish()?'en':'zh-CN'}" data-appearance="${baseAppearance}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
-            *{box-sizing:border-box}html,body{margin:0;min-height:100%;background:#fff;color:#28252a;font:16px/1.8 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}body{padding:${thumbnail?'8px':'clamp(22px,5vw,68px)'}}#articlePreviewContent{max-width:${thumbnail?'340px':'760px'};margin:0 auto;overflow-wrap:anywhere}img{max-width:100%;height:auto}pre{max-width:100%;overflow:auto;padding:${thumbnail?'7px':'14px'};background:#f4f1ed;border-radius:8px;white-space:pre-wrap}code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}table{max-width:100%;border-collapse:collapse}blockquote{margin-inline:0;padding-inline:16px;border-inline-start:3px solid #c8bdd3;color:#595260}${thumbnail?'html,body{font-size:14px;line-height:1.4}h1{font-size:19px!important;margin-block:0 6px!important}h2{font-size:16px!important;margin-block:0 5px!important}p{margin-block:0 5px!important}ul,ol{margin-block:3px!important;padding-inline-start:20px!important}#articlePreviewContent>*:first-child{margin-top:0!important}':''}
+            *{box-sizing:border-box}html,body{margin:0;min-height:100%;background:#fff;color:#28252a;font:16px/1.8 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}body{padding:${thumbnail?'8px':'clamp(22px,5vw,68px)'}}#articlePreviewContent{max-width:${thumbnail?'340px':'760px'};margin:0 auto;overflow-wrap:anywhere}img{max-width:100%;height:auto}pre{max-width:100%;overflow:auto;padding:${thumbnail?'7px':'14px'};background:#f4f1ed;border-radius:8px;white-space:pre-wrap}code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}table{max-width:100%;border-collapse:collapse}blockquote{margin-inline:0;padding-inline:16px;border-inline-start:3px solid #c8bdd3;color:#595260}span[leaf][data-article-editing="true"]{outline:2px solid #795b9b;outline-offset:2px;border-radius:2px;background:rgba(121,91,155,.08);cursor:text}${thumbnail?'html,body{font-size:14px;line-height:1.4}h1{font-size:19px!important;margin-block:0 6px!important}h2{font-size:16px!important;margin-block:0 5px!important}p{margin-block:0 5px!important}ul,ol{margin-block:3px!important;padding-inline-start:20px!important}#articlePreviewContent>*:first-child{margin-top:0!important}':''}
         </style></head><body><main id="articlePreviewContent">${content}</main></body></html>`;
     }
 
@@ -800,7 +1917,6 @@
         const article=state.article;
         const title=$('#articleTitle');
         const compareTab=$('#articleCompareTab');
-        const selectedTitle=$('#articleSelectedTitle');
         const themeNameNode=$('#articlePreviewThemeName');
         const meta=$('#articlePreviewMeta');
         const badge=$('#articlePreviewBadge');
@@ -812,14 +1928,14 @@
         const selected=selectedVariant();
         const variant=selected?.variant||null;
         const html=variant?.body_html||'';
-        if(title)title.textContent=L('公众号文章','WeChat articles');
+        if(title)title.textContent=L('文章创作','Article Writing');
         if(compareTab)compareTab.disabled=!article;
-        document.title=L('公众号文章','WeChat articles');
+        document.title=L('文章创作','Article Writing');
         const titleText=currentTitle();
         const titleCopy=$('#articleCopyTitleButton');
         const titleChoices=$('#articleTitleChoices');
         const titleVariants=titleChoiceEntries(article);
-        if(selectedTitle)selectedTitle.textContent=titleText||L('暂无标题','No title');
+        renderWritingFields();
         const titleSummary=$('#articleTitleSummaryValue');
         if(titleSummary)titleSummary.textContent=titleText||L('暂无标题','No title');
         if(titleCopy)titleCopy.disabled=!titleText||state.busyActions.has('copy-title');
@@ -882,7 +1998,7 @@
         const root=$('#articleCoverHistory');
         const copyButton=$('#articleCopyCoverButton');
         const downloadButton=$('#articleDownloadCoverButton');
-        const covers=Array.isArray(state.article?.cover_variants)?state.article.cover_variants:[];
+        const covers=channelCovers();
         const selected=currentCover();
         const currentPreview=$('#articleCurrentCoverPreview');
         const summaryImage=$('#articleCoverSummaryImage');
@@ -914,7 +2030,7 @@
         state.coverPreviewOpener=opener||document.activeElement;
         dialog.dataset.coverId=String(item.id||'');
         image.src=url;
-        const usable=(state.article?.cover_variants||[]).filter(cover=>cover&&cover.valid===true&&/^image\//i.test(String(cover.mime||''))&&sameOriginUrl(cover.url));
+        const usable=channelCovers().filter(cover=>cover&&cover.valid===true&&/^image\//i.test(String(cover.mime||''))&&sameOriginUrl(cover.url));
         const index=usable.findIndex(cover=>String(cover.id)===String(item.id));
         const label=coverDisplayName(item,Math.max(0,index));
         image.alt=label;
@@ -1027,7 +2143,10 @@
         });
     }
 
-    function selectTheme(id){if(Object.prototype.hasOwnProperty.call(state.article?.variants||{},id))persistSelection('theme',id);}
+    async function selectTheme(id){
+        for(const field of writingDrafts.keys())if(!await saveWritingField(field))return;
+        if(Object.prototype.hasOwnProperty.call(state.article?.variants||{},id))persistSelection('theme',id);
+    }
     function selectTitleVariant(id){
         const item=state.article?.title_variants?.[id];
         if(item?.valid===true&&typeof item.title==='string'&&item.title.trim()){
@@ -1048,7 +2167,7 @@
     }
 
     function articleClipboardContent(){
-        if(state.bodyView==='compare')return null;
+        if(writingKind==='spoken'||state.bodyView==='compare')return null;
         const variant=currentVariant();
         const key=articlePreviewKey(state.selectedThemeId,variant);
         const doc = $('#articlePreviewFrame')?.contentDocument;
@@ -1208,11 +2327,11 @@
         if(!content?.html || !content.text){setActionFeedback('articleCopyFeedback','当前排版没有可复制的正文。','The current layout has no article content to copy.','error');return;}
         if(!beginAction('copy-article','articleCopyButton','articleCopyFeedback','正在复制正文…','Copying article…'))return;
         const snapshot=portableSnapshot(content);
-        let preparedPromise=null,copied=false;
+        let copied=false;
         try {
             const totalImages=(new DOMParser().parseFromString(content.html,'text/html')).querySelectorAll('img').length;
             if(totalImages)setActionFeedback('articleCopyFeedback',`正在准备图片 0/${totalImages}…`,`Preparing images 0/${totalImages}…`,'pending');
-            preparedPromise=preparePortableContent(content,snapshot,(done,total)=>setActionFeedback('articleCopyFeedback',`正在准备图片 ${done}/${total}…`,`Preparing images ${done}/${total}…`,'pending'));
+            const preparedPromise=preparePortableContent(content,snapshot,(done,total)=>setActionFeedback('articleCopyFeedback',`正在准备图片 ${done}/${total}…`,`Preparing images ${done}/${total}…`,'pending'));
             if(navigator.clipboard?.write && window.ClipboardItem){
                 const htmlBlob=preparedPromise.then(prepared=>new Blob([prepared.html],{type:'text/html'}));
                 htmlBlob.catch(()=>{});
@@ -1224,14 +2343,16 @@
                     await navigator.clipboard.write([item]);copied=true;
                 }catch(e){}
             }
-            const prepared=await (preparedPromise||preparePortableContent(content,snapshot));
+            const prepared=await preparedPromise;
             assertPortableSnapshot(snapshot);
             if(!copied)copied=await fallbackRichCopy(prepared);
-        if(copied){
-            finishAction('copy-article','articleCopyButton','articleCopyFeedback','正文已复制。粘贴到公众号编辑器后，请检查图片显示与排版。','Article copied. Check image rendering and layout after pasting into the WeChat editor.','success');
-        } else {
-            finishAction('copy-article','articleCopyButton','articleCopyFeedback','正文复制失败，未写入剪贴板；请重试或导出 HTML。','Article copy failed; nothing was written to the clipboard. Try again or export HTML.','error');
-        }
+            if(copied){
+                const zh='正文已复制。粘贴到公众号编辑器后，请检查图片显示与排版。';
+                const en='Article copied. Check image rendering and layout after pasting into the WeChat editor.';
+                finishAction('copy-article','articleCopyButton','articleCopyFeedback',zh,en,'success');
+            }else{
+                finishAction('copy-article','articleCopyButton','articleCopyFeedback','正文复制失败，未写入剪贴板；请重试或导出 HTML。','Article copy failed; nothing was written to the clipboard. Try again or export HTML.','error');
+            }
         }catch(error){
             const [zh,en]=portableFailureMessage(error,'copy');
             finishAction('copy-article','articleCopyButton','articleCopyFeedback',zh,en,'error');
@@ -1322,10 +2443,14 @@
         if(open)close?.focus();else button?.focus();
     }
 
-    function setArticleBodyView(view,focus=true){
+    async function setArticleBodyView(view,focus=true){
         const next=view==='compare'?'compare':'preview';
         if(next==='compare'&&!state.article)return;
         if(next==='compare'&&$('.article-preview-region.is-full-preview'))setFullPreview(false);
+        if(next!=='compare'&&state.bodyView==='compare'){
+            const finished=await finishAllCompareEdits();
+            if(finished.some(result=>result===false))return false;
+        }
         if(next==='compare')ensureCompareInitialized();
         state.bodyView=next;
         const preview=next==='preview';
@@ -1339,7 +2464,11 @@
         if(previewPanel)previewPanel.hidden=!preview;
         if(comparePanel)comparePanel.hidden=!compare;
         renderArticle();
+        if(compare&&state.versionLoadState==='ready'&&state.versionManifest){
+            reconcileInitializedComparePanes(state.versionManifest);
+        }
         if(focus)(preview?previewTab:compareTab)?.focus();
+        return true;
     }
 
     function syncManagementDrawer(){
@@ -1375,7 +2504,20 @@
     function applyLanguage(){
         const en=isEnglish();
         document.documentElement.lang=en?'en':'zh-CN';
-        $('#articleTitle').textContent=en?'WeChat articles':'公众号文章';
+        $('#articleTitle').textContent=en?'Article Writing':'文章创作';
+        $('#wechatKind').textContent=L('公众号文章','WeChat article');
+        $('#spokenKind').textContent=L('口播稿子','Narration script');
+        $('#spokenRead').textContent=L('朗读模式','Reading mode');
+        $('#spokenVoice').textContent=L('配音模式','Voice-over mode');
+        $('#spokenFromFile').textContent=L('导入文本','Import text file');
+        $('#spokenTitle').placeholder=L('口播标题','Narration title');
+        $('#spokenTitle').setAttribute('aria-label',$('#spokenTitle').placeholder);
+        $('#articleSelectedTitle').setAttribute('aria-label',L('公众号文章标题','WeChat article title'));
+        $('#spokenText').setAttribute('aria-label',L('朗读原稿','Reading manuscript'));
+        $('#spokenText').placeholder=L('在这里写或粘贴口播稿，可保留朗读标注。','Write or paste the narration script with its reading cues.');
+        $('#spokenVoiceText').setAttribute('aria-label',L('配音净稿','Voice-over text'));
+        $('#spokenVoiceText').placeholder=L('在这里编辑配音文字，修改会同步到朗读稿。','Edit the voice-over text here. Changes also update the reading manuscript.');
+        $('[data-writing-discard]').textContent=L('采用已保存内容','Use saved text');
         $('#articleLayoutsTitle').textContent=en?'Theme':'主题';
         $('#articleLayoutHint').textContent=en?'Choose a saved layout. HTML integrity is checked before copy or export.':'选择已保存的排版；复制或导出前会检查 HTML 完整性。';
         $('#articlePreviewFrame').title=en?'Article preview':'文章正文预览';
@@ -1419,7 +2561,206 @@
         renderArticle();
     }
 
+    function savedWritingValue(article,field){
+        if(field.startsWith('spokenCover/'))return article?.selected_spoken_covers?.[field.split('/')[1]]||'';
+        if(field==='title'){
+            const selected=article?.title_variants?.[article.selected_title_variant_id];
+            return selected?.valid && selected.title?.trim() || article?.title || '';
+        }
+        return article?.[field]??'';
+    }
+
+    function renderWritingFields(){
+        const spoken=writingKind==='spoken', voice=spokenMode==='voice';
+        $('.article-body-section').hidden=spoken;
+        $('#spokenPanel').hidden=!spoken;
+        $('#spokenCoverRatios').hidden=!spoken;
+        $('#wechatCoverRatio').hidden=spoken;
+        $('#legacySpokenDownload').hidden=!state.article?.legacy_spoken_text;
+        $('#legacySpokenDownload').textContent=L('下载原独立口播稿','Download earlier standalone script');
+        $('#spokenCoverRatios').setAttribute('aria-label',L('口播封面尺寸','Narration cover ratio'));
+        $('#articleCurrentCoverPreview').style.setProperty('--article-cover-ratio',(spoken?spokenCoverRatio:'21:9').replace(':',' / '));
+        for(const button of document.querySelectorAll('[data-cover-ratio]'))button.setAttribute('aria-pressed',String(button.dataset.coverRatio===spokenCoverRatio));
+        for(const [id,active] of [['wechatKind',!spoken],['spokenKind',spoken],['spokenRead',!voice],['spokenVoice',voice]]){
+            $('#'+id).setAttribute('aria-pressed',String(active));
+        }
+        for(const el of document.querySelectorAll('[data-writing-field]')){
+            const field=el.dataset.writingField;
+            const value=writingDrafts.get(field)?.value??(field==='title'?currentTitle()||'':savedWritingValue(state.article,field));
+            const prop=field==='title'?'textContent':'value';
+            if(el[prop]!==value)el[prop]=value;
+            if(field==='title'){
+                const editable=state.article?'plaintext-only':'false';
+                if(el.contentEditable!==editable)el.contentEditable=editable;
+            }
+            else el.disabled=!state.article;
+        }
+        $('#spokenText').hidden=voice;
+        $('#spokenVoiceText').hidden=!voice;
+        $('#spokenImports').hidden=voice||Boolean($('#spokenText').value);
+        $('#spokenFromFile').disabled=!state.article;
+        const issue=[...writingDrafts.values()].find(d=>d.message);
+        const box=$('#writingIssue');
+        box.hidden=!issue;
+        if(issue){
+            box.querySelector('span').textContent=issue.message;
+            box.dataset.field=issue.field;
+            box.querySelector('[data-writing-discard]').hidden=issue.remote===undefined;
+            box.querySelector('[data-writing-retry]').textContent=issue.remote===undefined?L('重试保存','Retry save'):L('保存我的修改','Save my edit');
+        }
+    }
+
+    function changeWritingField(field,value){
+        const existing=writingDrafts.get(field);
+        if(existing){existing.value=value;return;}
+        writingDrafts.set(field,{field,value,base:savedWritingValue(state.article,field),bodyId:state.article?.body_version_id});
+    }
+
+    async function saveWritingField(field){
+        const draft=writingDrafts.get(field);
+        if(!draft)return true;
+        if(draft.pending)return draft.pending;
+        if(draft.remote!==undefined)return false;
+        state.pendingSaves++;
+        const run=async()=>{
+            while(writingDrafts.get(field)===draft){
+                const value=draft.value;
+                const patch=field.startsWith('spokenCover/')?{selected_spoken_covers:{[field.split('/')[1]]:value}}:{[field]:value};
+                if(field==='spoken_voice_text' && draft.edges){
+                    const {prefix,suffix}=draft.edges;
+                    const codePoints=end=>Array.from(draft.base.slice(0,end)).length;
+                    patch.spoken_edit_span=[codePoints(prefix),codePoints(draft.base.length-suffix)];
+                }
+                if(field==='title' && (!value.trim()||value.length>240))throw new Error(L('标题须为 1 至 240 个字符。','Enter a title of 1 to 240 characters.'));
+                const path='/api/studio/articles/'+encodeURIComponent(articleId);
+                const {article:latest}=await api(path);
+                const remote=savedWritingValue(latest,field);
+                const versionChanged=['spoken_text','spoken_voice_text'].includes(field) && draft.bodyId!==latest.body_version_id;
+                if(versionChanged || (remote!==draft.base && remote!==value)){
+                    draft.remote=remote;
+                    draft.remoteBodyId=latest.body_version_id;
+                    throw new Error((versionChanged?L('已采用另一正文版本。保存本页修改将应用到当前版本，其文字为','The adopted version changed. Saving your edit will apply it to the currently selected version, whose text is'):L('同一处内容已有更新。本页草稿保留。已保存的内容为','This field changed. Your draft is retained. The saved value is'))+'\n'+remote);
+                }
+                let result=latest;
+                if(remote!==value){
+                    try{
+                        result=(await api(path,{method:'PUT',headers:{'Content-Type':'application/json'},
+                            body:JSON.stringify({expected_revision:latest.revision,...patch})})).article;
+                    }catch(error){
+                        if(error.status===409 && error.detail?.article?.revision>latest.revision)continue;
+                        throw error;
+                    }
+                }
+                draft.base=savedWritingValue(result,field);
+                draft.bodyId=result.body_version_id;
+                draft.edges=null;
+                if(draft.value===value)writingDrafts.delete(field);
+                if(result.revision>=state.revision){
+                    state.article=result;state.revision=result.revision;
+                    if(!state.unsavedSelection){
+                        state.selectedTitleVariantId=result.selected_title_variant_id||'';
+                        state.selectedCoverVariantId=result.selected_cover_variant_id||'';
+                        state.selectedThemeId=result.selected_theme_id||state.selectedThemeId;
+                    }
+                    state.loadSequence++;
+                    state.versionDetails.clear();
+                    renderArticle();
+                    await loadVersionManifest();
+                }
+            }
+            return true;
+        };
+        draft.pending=state.saveChain.catch(()=>{}).then(run).catch(error=>{
+            draft.message=error.message||L('保存失败，草稿保留在本页。','Save failed. Your draft is on this page.');
+            return false;
+        }).finally(()=>{
+            draft.pending=null;
+            state.pendingSaves--;
+            renderWritingFields();
+        });
+        state.saveChain=draft.pending;
+        return draft.pending;
+    }
+
+    async function switchWritingView(kind,mode){
+        for(const field of writingDrafts.keys())if(!await saveWritingField(field))return;
+        if(kind==='spoken' && state.bodyView==='compare' && !await setArticleBodyView('preview',false))return;
+        writingKind=kind;spokenMode=mode;
+        renderArticle();
+    }
+
+    function bindWritingFields(){
+        $('#spokenCoverRatios').onclick=event=>{
+            const button=event.target.closest('[data-cover-ratio]');
+            if(button){spokenCoverRatio=button.dataset.coverRatio;renderArticle();}
+        };
+        $('#legacySpokenDownload').onclick=()=>{
+            const url=URL.createObjectURL(new Blob([state.article.legacy_spoken_text],{type:'text/plain;charset=utf-8'}));
+            const link=document.createElement('a');link.href=url;link.download='原独立口播稿.txt';link.click();
+            setTimeout(()=>URL.revokeObjectURL(url),1000);
+        };
+        $('#wechatKind').onclick=()=>switchWritingView('wechat','read');
+        $('#spokenKind').onclick=()=>switchWritingView('spoken','read');
+        $('#spokenRead').onclick=()=>switchWritingView('spoken','read');
+        $('#spokenVoice').onclick=()=>switchWritingView('spoken','voice');
+        for(const el of document.querySelectorAll('[data-writing-field]')){
+            const field=el.dataset.writingField;
+            let selection;
+            if(field==='spoken_voice_text')el.addEventListener('beforeinput',()=>{
+                selection={text:el.value,start:el.selectionStart,end:el.selectionEnd};
+            });
+            el.addEventListener('input',()=>{
+                const previous=writingDrafts.get(field);
+                const before=previous?.value??savedWritingValue(state.article,field);
+                changeWritingField(field,field==='title'?el.textContent:el.value);
+                if(field!=='spoken_voice_text')return;
+                const draft=writingDrafts.get(field);
+                if(selection && selection.text===before && (!previous || draft.edges)){
+                    // Preserve which occurrence was edited when identical words have different cues.
+                    const prefix=Math.min(selection.start,el.selectionStart);
+                    const suffix=Math.min(before.length-selection.end,el.value.length-el.selectionEnd);
+                    const valid=el.value.startsWith(before.slice(0,prefix)) && el.value.endsWith(before.slice(before.length-suffix));
+                    draft.edges=valid?{prefix:Math.min(prefix,draft.edges?.prefix??prefix),suffix:Math.min(suffix,draft.edges?.suffix??suffix)}:null;
+                }else draft.edges=null;
+                selection=null;
+            });
+            el.addEventListener('blur',()=>{void saveWritingField(field);});
+            if(field==='title'||field==='spoken_title')el.addEventListener('keydown',event=>{
+                if(event.key==='Enter'&&!event.isComposing){event.preventDefault();el.blur();}
+            });
+        }
+        $('#writingIssue').addEventListener('click',async event=>{
+            const field=$('#writingIssue').dataset.field,draft=writingDrafts.get(field);
+            if(!draft)return;
+            if(event.target.closest('[data-writing-retry]')){
+                if(draft.remote!==undefined){draft.base=draft.remote;draft.bodyId=draft.remoteBodyId;draft.edges=null;delete draft.remote;}
+                draft.message='';await saveWritingField(field);
+            }else if(event.target.closest('[data-writing-discard]')){
+                if(await loadArticle({allowPending:true})){writingDrafts.delete(field);renderWritingFields();}
+            }
+        });
+        async function importText(value){
+            if(!value||$('#spokenText').value||writingKind!=='spoken'||spokenMode!=='read')return;
+            changeWritingField('spoken_text',value);renderWritingFields();
+            await saveWritingField('spoken_text');
+        }
+        $('#spokenFromFile').onclick=()=>$('#spokenFile').click();
+        $('#spokenFile').onchange=async event=>{
+            const file=event.target.files[0];
+            event.target.value='';
+            if(!file)return;
+            if(file.size>2*1024*1024){setStatus('口播文本文件上限为 2 MiB。','The narration file limit is 2 MiB.','error');return;}
+            const base=state.revision;
+            try{
+                const value=await file.text();
+                if(state.revision===base)await importText(value);
+                else setStatus('文章在读取文件期间已更新，请重新选择文本。','The project changed while reading the file. Please select it again.','error');
+            }catch(error){setStatus(error.message,error.message,'error');}
+        };
+    }
+
     function bindEvents(){
+        bindWritingFields();
         $('#articleThemeChoices')?.addEventListener('click',event=>{
             const button=event.target.closest('[data-theme-id]');
             if(button) selectTheme(button.dataset.themeId);
@@ -1428,6 +2769,16 @@
             const button=event.target.closest('[data-title-variant-id]');if(button)selectTitleVariant(button.dataset.titleVariantId);
         });
         $('.article-workspace')?.addEventListener('click',event=>{
+            const editAction=event.target.closest('[data-compare-edit-action]');
+            if(editAction){
+                const lane=editAction.dataset.compareEditLane;
+                if(editAction.dataset.compareEditAction==='server')void viewServerCompareBody(lane);
+                else if(editAction.dataset.compareEditAction==='draft')void restoreLocalCompareDraft(lane);
+                else if(editAction.dataset.compareEditAction==='apply')void applyLocalCompareDraft(lane);
+                return;
+            }
+            const editRetry=event.target.closest('[data-compare-edit-retry]');
+            if(editRetry){retryCompareEdit(editRetry.dataset.compareEditRetry);return;}
             const retry=event.target.closest('[data-retry-versions]');
             if(retry){void loadVersionManifest();return;}
             const compareSelect=event.target.closest('[data-compare-select]');
@@ -1483,6 +2834,7 @@
             [...document.querySelectorAll('[data-cover-preview-id]')].find(button=>String(button.dataset.coverPreviewId)===coverId)?.focus();
         });
         $('#articleRefreshButton')?.addEventListener('click',()=>loadArticle());
+        $('#articleCompareScrollToggle')?.addEventListener('click',toggleCompareScrollLink);
         $('#articleLanguageButton')?.addEventListener('click',()=>window.StudioI18n?.toggle?.());
         $('#articleThemeButton')?.addEventListener('click',()=>{
             const appearance=window.StudioTheme?.get?.()||'light';
@@ -1501,17 +2853,11 @@
                 const key=frame?.dataset.compareKey||'';
                 if(!frame||!key||entry?.key!==key)return;
                 try{
-                    const doc=frame.contentDocument;
-                    if(!doc?.getElementById('articlePreviewContent'))return;
-                    frame.dataset.compareLoadedKey=key;
-                    doc.addEventListener('pointerdown',()=>selectCompareTarget(lane),{passive:true});
-                    doc.addEventListener('focusin',()=>selectCompareTarget(lane));
-                    doc.addEventListener('click',event=>{
-                        const link=event.target?.closest?.('a[href]');
-                        if(link){event.preventDefault();event.stopPropagation();}
-                    },true);
+                    const binding=bindCompareScrollDocument(lane,frame,key);
+                    if(!binding)return;
                 }catch(error){
                     state.comparePanes[lane].error=L('此排版无法在安全预览中打开。','This layout could not be opened in the safe preview.');
+                    clearCompareScrollBinding(lane);
                     renderComparePane(lane);
                 }
             });
@@ -1525,7 +2871,16 @@
             if(event.data?.type==='studio-theme')window.StudioTheme?.applyPreference?.(event.data.preference);
         });
         window.addEventListener('focus',()=>loadArticle({background:true}));
-        document.addEventListener('visibilitychange',()=>{if(!document.hidden)loadArticle({background:true});});
+        window.addEventListener('beforeunload',event=>{
+            if(!state.compareEditDraftDurabilityPending.size&&!writingDrafts.size)return;
+            event.preventDefault();event.returnValue='';
+        });
+        document.addEventListener('visibilitychange',()=>{if(document.hidden)void finishAllCompareEdits();else loadArticle({background:true});});
+        window.addEventListener('blur',()=>{
+            void finishAllCompareEdits();
+            for(const field of writingDrafts.keys())void saveWritingField(field);
+        });
+        window.addEventListener('pagehide',()=>{void finishAllCompareEdits();});
         const managementMedia=window.matchMedia('(max-width: 850px)');
         syncManagementDrawer();
         managementMedia.addEventListener?.('change',syncManagementDrawer);

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import unittest
 from pathlib import Path
 
@@ -20,8 +21,8 @@ from studio_modules import (
 class StudioModuleIdentityTests(unittest.TestCase):
     def test_manuscript_catalog_labels_match_navigation_and_module_pages(self):
         root = Path(__file__).resolve().parents[1]
-        self.assertEqual(STUDIO_MODULES["script"].label_zh, "剧本创作")
-        self.assertEqual(STUDIO_MODULES["script"].label_en, "Script Writing")
+        self.assertEqual(STUDIO_MODULES["script"].label_zh, "短剧创作")
+        self.assertEqual(STUDIO_MODULES["script"].label_en, "Short Drama Writing")
         self.assertEqual(STUDIO_MODULES["novel"].label_zh, "小说创作")
         self.assertEqual(STUDIO_MODULES["novel"].label_en, "Novel Writing")
 
@@ -33,17 +34,30 @@ class StudioModuleIdentityTests(unittest.TestCase):
 
         translations = (root / "static/js/i18n/studio.js").read_text(encoding="utf-8")
         projects = (root / "static/js/studio-projects.js").read_text(encoding="utf-8")
-        self.assertIn('"nav.script": { zh: "剧本创作", en: "Script Writing" }', translations)
+        self.assertIn('"nav.script": { zh: "短剧创作", en: "Short Drama Writing" }', translations)
         self.assertIn('"nav.novel": { zh: "小说创作", en: "Novel Writing" }', translations)
-        self.assertIn("title:'Script Writing'", projects)
+        self.assertIn("title:'Short Drama Writing'", projects)
         self.assertIn("title:'Novel Writing'", projects)
+
+    def test_settings_navigation_follows_the_main_project_menu(self):
+        static = Path(__file__).resolve().parents[1] / "static"
+        shell = (static / "index.html").read_text(encoding="utf-8")
+        settings = (static / "api-settings.html").read_text(encoding="utf-8")
+        modules = [key for key in re.findall(r'data-i18n="nav\.([\w-]+)"', shell)
+                   if key in PROJECT_MODULE_IDS]
+        self.assertCountEqual(modules, PROJECT_MODULE_IDS)
+        ids = re.findall(r'<button\b[^>]*\bid="([^"]+)"', settings)
+        expected = ["canvasModelsNav" if key == "canvas" else f"{key}SettingsNav" for key in modules]
+        self.assertEqual([button for button in ids if button in expected], expected)
 
     def test_module_labels_are_single_source_for_model_descriptors(self):
         descriptors = module_descriptors()
-        self.assertEqual(set(descriptors), {"canvas", "hypit", "article", "music", "script", "novel"})
+        self.assertEqual(set(descriptors), {"canvas", "hypit", "motion", "article", "music", "script", "novel"})
         self.assertEqual(descriptors["canvas"]["label"], {"zh": "画布", "en": "Canvas"})
         self.assertEqual(descriptors["hypit"]["label"], {"zh": "视频克隆", "en": "Video Cloning"})
-        self.assertEqual(descriptors["article"]["label"], {"zh": "公众号文章", "en": "Article"})
+        self.assertEqual(descriptors["motion"]["label"], {"zh":"动画制作", "en":"Animation"})
+        self.assertEqual({s["id"] for s in descriptors["motion"]["slots"]}, {"voice","image","video","text","audio","music"})
+        self.assertEqual(descriptors["article"]["label"], {"zh": "文章创作", "en": "Article Writing"})
         self.assertEqual(descriptors["music"]["label"], {"zh": "音乐创作", "en": "Music Creation"})
         for module_id in ("script", "novel"):
             descriptor = descriptors[module_id]
@@ -55,19 +69,19 @@ class StudioModuleIdentityTests(unittest.TestCase):
             self.assertEqual(descriptor["label"], studio_module_label(module_id))
 
     def test_project_connection_and_settings_ids_are_closed_over_catalog(self):
-        expected_modules = {"canvas", "hypit", "article", "music", "script", "novel"}
+        expected_modules = {"canvas", "hypit", "motion", "article", "music", "script", "novel"}
         self.assertEqual(PROJECT_MODULE_IDS, expected_modules)
         self.assertEqual(CONNECTION_MODULE_IDS, expected_modules)
         self.assertEqual(PREPARATION_MODULE_IDS, expected_modules)
         self.assertEqual(
             dict(MODULE_SETTINGS_CANVAS_MODULES),
-            {"hypit-settings": "hypit", "article-settings": "article", "music-settings": "music",
+            {"motion-settings": "motion", "hypit-settings": "hypit", "article-settings": "article", "music-settings": "music",
              "script-settings": "script", "novel-settings": "novel"},
         )
         self.assertEqual(SETTINGS_CANVAS_MODULES, dict(MODULE_SETTINGS_CANVAS_MODULES))
         self.assertEqual(
             RESERVED_SETTINGS_CANVAS_IDS,
-            {"canvas-settings", "hypit-settings", "article-settings", "music-settings",
+            {"canvas-settings", "motion-settings", "hypit-settings", "article-settings", "music-settings",
              "script-settings", "novel-settings"},
         )
         for module_id in ("script", "novel"):

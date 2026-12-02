@@ -254,3 +254,17 @@ body.studio-theme-dark .pfield-bool-track:not(.on) .pfield-bool-thumb { backgrou
 .workflow-panel-comfy .side-title { color:var(--studio-muted); }
 .workflow-panel-comfy .upload-btn { border-color:var(--studio-line-strong); border-radius:var(--studio-radius-control); }
 .workflow-panel-comfy .upload-btn:hover { border-color:var(--studio-accent); background:var(--studio-accent-soft); color:var(--studio-text); }
+
+/* 本地工作流既可独立打开，也在 API 设置的纸框内打开。 */
+html:is([data-studio-theme="lamplit-bindery"],[data-studio-theme="tidal-atlas"],[data-studio-theme="crimson-court"],[data-studio-theme="peapod-garden"]) body:has(#comfyInstancesList) {
+    & .page { background:var(--studio-material); }
+    & .wrap > .page-head {
+        border-color:var(--studio-ornament); background:var(--studio-material); box-shadow:var(--studio-panel-rule);
+    }
+    & .page-head .title, & .side-title { color:var(--studio-accent-text); font-family:var(--studio-heading-font); }
+    & :is(.side-card,.content,.workflow-panel) {
+        border:1px solid var(--studio-line-strong); border-radius:var(--studio-radius-panel);
+        background:var(--studio-material);
+    }
+    & .side-title { border-inline-start:2px solid var(--studio-ornament); padding-inline-start:8px; }
+}

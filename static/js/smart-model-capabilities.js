@@ -64,6 +64,126 @@
         return limits;
     }
 
+    const PROMPTLESS_DRAFT_TO_VIDEO_IDS = new Set([
+        'seedance-2.5-standard-draft-to-video',
+        'seedance-2.5-global-standard-draft-to-video'
+    ]);
+    function isPromptlessDraftToVideo(model){
+        const id = String(model?.model_id || '').trim();
+        const taskId = model?.parameters?.draft_task_id || {};
+        const mapping = String(taskId.source_field || model?.request_mapping?.draft_task_id || '').trim();
+        return model?.node_type === 'video_generation'
+            && String(model?.operation || '').trim() === 'draft_to_video'
+            && PROMPTLESS_DRAFT_TO_VIDEO_IDS.has(id)
+            && !Object.keys(model?.inputs || {}).length
+            && String(taskId.type || '').toLowerCase() === 'string'
+            && (taskId.required === true || String(taskId.level || '').toLowerCase() === 'required')
+            && mapping === 'metadata.draft_task_id';
+    }
+
+    function promptInputSpec(model){
+        return Object.entries(model?.inputs || {}).find(([key, spec]) => {
+            const role = normalizeInputRole(spec?.role || key);
+            return String(spec?.media_type || '').trim() === 'text' && role === 'prompt';
+        })?.[1] || null;
+    }
+
+    function promptIsOptional(model){
+        const inputs = Object.values(model?.inputs || {});
+        if(inputs.some(spec => !String(spec?.media_type || '').trim())) return false;
+        const textInputs = inputs.filter(spec => String(spec?.media_type || '').trim() === 'text');
+        return textInputs.every(spec => Number(spec?.min) === 0
+            && spec?.required !== true
+            && String(spec?.level || '').toLowerCase() !== 'required');
+    }
+
+    function allowsEmptyPrompt(model){
+        const nodeType = String(model?.node_type || '').trim();
+        if(!['image_generation', 'video_generation'].includes(nodeType)
+            || model?.validation_mode !== 'strict'
+            || model?.readiness !== 'ready'
+            || model?.runnable !== true
+            || model?.selectable === false
+            || !model?.inputs
+            || typeof model.inputs !== 'object'
+            || Array.isArray(model.inputs)) return false;
+        return promptIsOptional(model);
+    }
+
+    function hasValue(value){
+        return value !== undefined && value !== null && value !== '' && value !== '__canvas_unset__';
+    }
+
+    function inputCountForRequirement(profile, inputKey, inputCounts=null, inputRoles=null){
+        if(inputCounts == null && inputRoles == null) return null;
+        const spec = profile?.inputs?.[inputKey];
+        if(!spec) return 0;
+        const role = normalizeInputRole(spec.role || inputKey);
+        if(role && Object.prototype.hasOwnProperty.call(inputRoles || {}, role)){
+            return Math.max(0, Number(inputRoles[role]) || 0);
+        }
+        const mediaType = String(spec.media_type || '').trim();
+        return Math.max(0, Number(inputCounts?.[mediaType]) || 0);
+    }
+
+    function parameterRelationIssues(profile, values={}, inputCounts=null, inputRoles=null){
+        const specs = profile?.parameters || {};
+        const issues = {};
+        Object.entries(specs).forEach(([key, spec]) => {
+            const value = values?.[key];
+            if(!hasValue(value)) return;
+            const companions = Array.isArray(spec?.requires_with)
+                ? spec.requires_with
+                : spec?.requires_with ? [spec.requires_with] : [];
+            companions.forEach(companionKey => {
+                if(!hasValue(values?.[companionKey])) issues[companionKey] = 'PARAM_REQUIRED';
+            });
+            const requiredInputs = spec?.options_require_input;
+            if(requiredInputs && typeof requiredInputs === 'object' && !Array.isArray(requiredInputs)){
+                const inputKey = requiredInputs[String(value)];
+                if(inputKey){
+                    const count = inputCountForRequirement(profile, String(inputKey), inputCounts, inputRoles);
+                    if(count != null && count < 1) issues[key] = 'INPUT_REQUIRED';
+                }
+            }
+        });
+
+        const width = Number(values?.width);
+        const height = Number(values?.height);
+        const resolutionIsSet = hasValue(values?.resolution);
+        if(!resolutionIsSet && Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0){
+            const widthSpec = specs.width || {};
+            const heightSpec = specs.height || {};
+            const minPixels = Number(widthSpec.paired_min_pixels ?? heightSpec.paired_min_pixels);
+            const maxPixels = Number(widthSpec.paired_max_pixels ?? heightSpec.paired_max_pixels);
+            const maxAspect = Number(widthSpec.paired_max_aspect_ratio ?? heightSpec.paired_max_aspect_ratio);
+            const pixels = width * height;
+            const aspect = Math.max(width / height, height / width);
+            if((Number.isFinite(minPixels) && pixels < minPixels)
+                || (Number.isFinite(maxPixels) && pixels > maxPixels)
+                || (Number.isFinite(maxAspect) && aspect > maxAspect)){
+                issues.width = 'PARAM_INVALID';
+            }
+        }
+
+        if(/^seedance-2\.5-(?:global-)?(?:flash|standard)-(?:t2v|i2v|multi)$/.test(String(profile?.model_id || '').trim())){
+            if(values?.draft === true && String(values?.resolution || '') !== '480p'){
+                issues.resolution = 'PARAM_INVALID';
+            }
+            const isMulti = String(profile?.model_id || '').endsWith('-multi');
+            const taskType = String(values?.omni_reference_task_type || '').trim();
+            if(isMulti && (taskType === 'edit' || taskType === 'extend')){
+                const sourceVideoCount = inputCountForRequirement(profile, 'source_video', inputCounts, inputRoles);
+                if(sourceVideoCount != null && sourceVideoCount < 1){
+                    issues.source_video = 'INPUT_REQUIRED';
+                }
+                if(String(values?.aspect_ratio || '') !== 'adaptive') issues.aspect_ratio = 'PARAM_INVALID';
+                if(taskType === 'edit' && Number(values?.duration) !== -1) issues.duration = 'PARAM_INVALID';
+            }
+        }
+        return issues;
+    }
+
     function modelSupportsParameters(model, parameters={}){
         if(model?.validation_mode !== 'strict') return false;
         const specs = model.parameters || {};
@@ -72,6 +192,8 @@
             if(value === undefined || value === null || value === '' || value === '__canvas_unset__') return true;
             const spec = specs[key];
             if(!spec) return false;
+            if(isPromptlessDraftToVideo(model) && key === 'draft_task_id'
+                && (value === undefined || value === null || String(value).trim() === '')) return true;
             return !parameterIssue(spec, value);
         });
     }
@@ -109,37 +231,65 @@
         if(model?.selectable === false) return false;
         if(!modelSupportsExecutionMode(model, parameters?.__execution_mode)) return false;
         if(!modelSupportsParameters(model, parameters)) return false;
+        let effectiveInputCounts = {...(inputCounts || {})};
+        let effectiveInputRoles = inputRoles || {};
+        const promptPresent = effectiveInputCounts.__prompt_present;
+        const draftPromptPresent = effectiveInputCounts.__draft_prompt_present;
+        delete effectiveInputCounts.__prompt_present;
+        delete effectiveInputCounts.__draft_prompt_present;
+        if(isPromptlessDraftToVideo(model)){
+            if(draftPromptPresent === true || promptPresent === true) return false;
+            if(draftPromptPresent === false || promptPresent === false){
+                effectiveInputCounts = {...effectiveInputCounts, text:0};
+                effectiveInputRoles = {...effectiveInputRoles, prompt:0};
+            }
+        } else if(promptPresent === false){
+            if(allowsEmptyPrompt(model)){
+                effectiveInputCounts = {...effectiveInputCounts, text:0};
+                effectiveInputRoles = {...effectiveInputRoles, prompt:0};
+            } else {
+                const prompt = promptInputSpec(model);
+                if(!prompt) return false;
+                const required = Number(prompt.min) > 0
+                    || prompt.required === true
+                    || String(prompt.level || '').toLowerCase() === 'required';
+                effectiveInputCounts = {...effectiveInputCounts, text:required ? 1 : 0};
+                effectiveInputRoles = {...effectiveInputRoles, prompt:required ? 1 : 0};
+            }
+        }
         const limits = mediaLimits(model.inputs);
-        for(const [mediaType, rawCount] of Object.entries(inputCounts || {})){
+        for(const [mediaType, rawCount] of Object.entries(effectiveInputCounts || {})){
             const count = Math.max(0, Number(rawCount) || 0);
             const limit = limits[mediaType];
             if(count > 0 && !limit) return false;
             if(limit && count > limit.max) return false;
         }
-        if(!Object.entries(limits).every(([mediaType, limit]) => (Number(inputCounts?.[mediaType]) || 0) >= limit.min)) return false;
+        if(!Object.entries(limits).every(([mediaType, limit]) => (Number(effectiveInputCounts?.[mediaType]) || 0) >= limit.min)) return false;
         const normalizedRoles = {};
-        Object.entries(inputRoles || {}).forEach(([rawRole, rawCount]) => {
+        Object.entries(effectiveInputRoles || {}).forEach(([rawRole, rawCount]) => {
             const role = normalizeInputRole(rawRole);
             const count = Math.max(0, Number(rawCount) || 0);
             if(role && count) normalizedRoles[role] = (normalizedRoles[role] || 0) + count;
         });
-        if(!Object.keys(normalizedRoles).length) return true;
         const declaredRoles = roleLimits(model.inputs);
         const roleMediaCounts = {};
-        for(const [role, count] of Object.entries(normalizedRoles)){
-            const limit = declaredRoles[role];
-            if(!limit){
-                const genericMediaType = role === 'reference' ? 'image' : '';
-                const hasAssignableRole = genericMediaType && Object.values(declaredRoles).some(item => item.media_type === genericMediaType);
-                if(hasAssignableRole && count <= (Number(inputCounts?.[genericMediaType]) || 0)) continue;
-                return false;
+        if(Object.keys(normalizedRoles).length){
+            for(const [role, count] of Object.entries(normalizedRoles)){
+                const limit = declaredRoles[role];
+                if(!limit){
+                    const genericMediaType = role === 'reference' ? 'image' : '';
+                    const hasAssignableRole = genericMediaType && Object.values(declaredRoles).some(item => item.media_type === genericMediaType);
+                    if(hasAssignableRole && count <= (Number(effectiveInputCounts?.[genericMediaType]) || 0)) continue;
+                    return false;
+                }
+                if(count > limit.max) return false;
+                if(limit.media_type) roleMediaCounts[limit.media_type] = (roleMediaCounts[limit.media_type] || 0) + count;
             }
-            if(count > limit.max) return false;
-            if(limit.media_type) roleMediaCounts[limit.media_type] = (roleMediaCounts[limit.media_type] || 0) + count;
+            const coveredMediaTypes = new Set(Object.keys(roleMediaCounts));
+            if(!Object.entries(declaredRoles).every(([role, limit]) => !coveredMediaTypes.has(limit.media_type) || (normalizedRoles[role] || 0) >= limit.min)) return false;
+            if(!Object.entries(roleMediaCounts).every(([mediaType, count]) => count <= (Number(effectiveInputCounts?.[mediaType]) || 0))) return false;
         }
-        const coveredMediaTypes = new Set(Object.keys(roleMediaCounts));
-        if(!Object.entries(declaredRoles).every(([role, limit]) => !coveredMediaTypes.has(limit.media_type) || (normalizedRoles[role] || 0) >= limit.min)) return false;
-        return Object.entries(roleMediaCounts).every(([mediaType, count]) => count <= (Number(inputCounts?.[mediaType]) || 0));
+        return Object.keys(parameterRelationIssues(model, parameters, effectiveInputCounts, effectiveInputRoles)).length === 0;
     }
 
     function modelsForInputs(catalog, nodeType, inputCounts={}, inputRoles={}, parameters={}, region=''){
@@ -352,8 +502,17 @@
     // 单字段合法性判定：返回原因码或空串。只判断，不修改用户值。
     function parameterIssue(spec, value){
         if(!spec) return 'PARAM_INVALID';
-        if(value === undefined || value === null) return spec.required || spec.level === 'required' ? 'PARAM_REQUIRED' : '';
         const type = String(spec.type || '').toLowerCase();
+        if(value === undefined || value === null) return spec.required || spec.level === 'required' ? 'PARAM_REQUIRED' : '';
+        if(['string','text','textarea'].includes(type)){
+            if(typeof value !== 'string') return 'PARAM_INVALID';
+            const trimmed = value.trim();
+            if(!trimmed) return spec.required || spec.level === 'required' ? 'PARAM_REQUIRED' : '';
+            const length = Array.from(value).length;
+            if(spec.min_chars != null && length < Number(spec.min_chars)) return 'PARAM_INVALID';
+            if(spec.max_chars != null && length > Number(spec.max_chars)) return 'PARAM_INVALID';
+            return '';
+        }
         const options = Array.isArray(spec.options) ? spec.options.map(String) : [];
         if(type === 'boolean'){
             // 只接受真实布尔值；已知字面量由迁移阶段转换，运行路径不做隐式强转（C18）。
@@ -382,13 +541,56 @@
     }
 
     // 报出非法或必填缺失的字段，供界面标红与运行前阻断使用。
-    function parameterIssues(profile, values={}){
+    function parameterIssues(profile, values={}, inputCounts=null, inputRoles=null){
         const specs = (profile && profile.parameters) || {};
         const issues = {};
         Object.entries(specs).forEach(([key, spec]) => {
             const value = values?.[key] ?? (spec.ui_hidden ? (spec.type === 'model' ? profile.model_id : spec.default) : undefined);
             const issue = parameterIssue(spec, value);
             if(issue) issues[key] = issue;
+        });
+        Object.assign(issues, parameterRelationIssues(profile, values, inputCounts, inputRoles));
+        return issues;
+    }
+
+    function inputIssues(profile, values={}){
+        const specs = profile?.inputs || {};
+        const issues = {};
+        Object.entries(specs).forEach(([key, spec]) => {
+            const mediaType = String(spec?.media_type || '').trim();
+            const role = normalizeInputRole(spec?.role || key);
+            if(mediaType !== 'text' && role !== 'prompt') return;
+            if(!Object.prototype.hasOwnProperty.call(values || {}, key)) return;
+            const value = values[key];
+            if(typeof value !== 'string'){
+                issues[key] = 'INPUT_INVALID';
+                return;
+            }
+            const trimmed = value.trim();
+            if(!trimmed){
+                if(Number(spec?.min) > 0 || spec?.required === true || String(spec?.level || '').toLowerCase() === 'required'){
+                    issues[key] = 'INPUT_REQUIRED';
+                }
+                return;
+            }
+            const length = Array.from(value).length;
+            if(spec?.min_chars != null && length < Number(spec.min_chars)){
+                issues[key] = 'INPUT_INVALID';
+                return;
+            }
+            if(spec?.max_chars != null && length > Number(spec.max_chars)){
+                issues[key] = 'INPUT_INVALID';
+                return;
+            }
+            if(spec?.min_bytes != null || spec?.max_bytes != null){
+                const bytes = typeof TextEncoder === 'function'
+                    ? new TextEncoder().encode(value).length
+                    : unescape(encodeURIComponent(value)).length;
+                if((spec.min_bytes != null && bytes < Number(spec.min_bytes))
+                    || (spec.max_bytes != null && bytes > Number(spec.max_bytes))){
+                    issues[key] = 'INPUT_INVALID';
+                }
+            }
         });
         return issues;
     }
@@ -510,6 +712,9 @@
         mediaLimits,
         normalizeInputRole,
         roleLimits,
+        isPromptlessDraftToVideo,
+        promptInputSpec,
+        allowsEmptyPrompt,
         modelSupportsParameters,
         modelExecutionMode,
         modelSupportsExecutionMode,
@@ -524,6 +729,8 @@
         effectiveParameters,
         parameterIssue,
         parameterIssues,
+        parameterRelationIssues,
+        inputIssues,
         familiesAcrossProviders,
         variantsAcrossProviders,
         variantSelectionKey,

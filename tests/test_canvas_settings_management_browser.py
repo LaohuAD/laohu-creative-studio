@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import shutil
 import socket
@@ -16,6 +17,7 @@ from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
+TASK_CACHE = ROOT / ".cache" / "tmp" / "conflict-dialog-clarity-20261117"
 
 
 def browser_binary():
@@ -92,6 +94,9 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
                         owner.state["delayed_api_started"].set()
                         owner.state["delayed_api_started_paths"].append(path)
                         gate.wait(15)
+                if path == "/api/static-revision":
+                    self._json(200, {"revision": owner.state.get("interface_revision", "initial")})
+                    return
                 if path == "/api/studio/canvas/settings-canvas":
                     type(self).owner.state["bootstrap_gets"] += 1
                     self._json(200, {
@@ -127,6 +132,10 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
                 if path == "/api/config":
                     self._json(200, {"api_providers": type(self).owner.state["providers"], "comfy_instances": []})
                     type(self).owner.state["api_responses"].append(path)
+                    return
+                if path == "/api/results":
+                    self._json(200, {"items": [{"id": "result-fixture", "kind": "text",
+                                                "name": "已保存的结果", "url": "/api/results/result-fixture"}]})
                     return
                 if path == "/api/model-capabilities":
                     self._json(200, type(self).owner.capability_payload())
@@ -186,6 +195,11 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
                     return
                 if path == "/api/canvases/canvas-settings":
                     canvas = type(self).owner.state["canvas"]
+                    if type(self).owner.state.get("concurrent_moves", 0):
+                        type(self).owner.state["concurrent_moves"] -= 1
+                        canvas["revision"] += 1
+                        canvas["updated_at"] += 1
+                        canvas["nodes"][1]["x"] += 10
                     if body.get("base_revision") != canvas["revision"]:
                         self._json(409, {"detail": {"canvas": canvas}})
                         return
@@ -299,7 +313,7 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             cls.debug_port = probe.getsockname()[1]
-        cache = ROOT / "cache" / "studio-tests" / "tmp"
+        cache = Path(os.environ.get("TMPDIR", str(TASK_CACHE))) / "browser-profile"
         cache.mkdir(parents=True, exist_ok=True)
         cls.profile = cache / f"canvas-settings-management-browser-{int(time.time())}"
         cls.profile.mkdir(parents=True, exist_ok=True)
@@ -385,6 +399,8 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
 
     @classmethod
     def catalog_payload(cls):
+        if "management_catalog" in cls.state:
+            return cls.state["management_catalog"]
         return {"options": json.loads(json.dumps(cls.state["options"])),
                 # 生产管理端点同时返回完整的严格能力投影；它与普通启用候选分开，
                 # 让管理画布能选择未启用项，而普通候选接口仍只返回 A。
@@ -393,6 +409,8 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
 
     @classmethod
     def capability_payload(cls):
+        if "capability_catalog" in cls.state:
+            return cls.state["capability_catalog"]
         profiles = []
         for option in cls.state["options"]:
             profiles.append({
@@ -596,11 +614,70 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
         return point
 
     def capture_acceptance_screenshot(self, name):
-        destination = ROOT / "cache" / "studio-tests" / name
+        destination = TASK_CACHE / "screenshots" / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         result = self.cdp("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": False})
         destination.write_bytes(base64.b64decode(result["data"]))
         return destination
+
+    def capture_frame_element_screenshot(self, selector, name, padding=20):
+        bounds = self.evaluate(
+            "(() => {"
+            "const frame=document.getElementById('canvasSettingsCanvasFrame');"
+            f"const element=frame?.contentWindow?.document.querySelector({json.dumps(selector)});"
+            "if(!frame||!element)return null;"
+            "const f=frame.getBoundingClientRect(),r=element.getBoundingClientRect();"
+            f"const p={int(padding)};"
+            "const left=Math.max(0,f.left+r.left-p),top=Math.max(0,f.top+r.top-p);"
+            "const right=Math.min(innerWidth,f.left+r.right+p),bottom=f.top+r.bottom+p;"
+            "return right>left&&bottom>top?{x:left,y:top,width:right-left,height:bottom-top}:null;"
+            "})()"
+        )
+        self.assertIsNotNone(bounds, f"找不到复核弹窗截图范围：{selector}")
+        scroll = self.evaluate("({x:scrollX,y:scrollY})") or {"x": 0, "y": 0}
+        result = self.cdp("Page.captureScreenshot", {
+            "format": "png", "captureBeyondViewport": True,
+            "clip": {**bounds, "x": bounds["x"] + scroll["x"], "y": bounds["y"] + scroll["y"], "scale": 1},
+        })
+        destination = TASK_CACHE / "screenshots" / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(base64.b64decode(result["data"]))
+        return destination
+
+    @classmethod
+    def conflict_canvas_fixture(cls):
+        return {
+            "id": "canvas-settings", "title": "画布模型设置", "project": "__canvas_settings__",
+            "revision": 1, "updated_at": 1791158400000, "node_schema_version": cls.canvas_schema_version,
+            "nodes": [
+                {"id": "fixture-node-a", "displayNumber": 1, "type": "smart-prompt", "title": "提示词 A",
+                 "promptDraftText": "原提示词", "x": 20, "y": 30, "w": 280, "h": 180},
+                {"id": "fixture-node-b", "displayNumber": 2, "type": "smart-prompt", "title": "提示词 B",
+                 "promptDraftText": "另一段原文", "x": 400, "y": 30, "w": 280, "h": 180},
+            ],
+            "connections": [], "viewport": {"x": 0, "y": 0, "scale": 1}, "logs": [], "settings": {},
+        }
+
+    def open_conflict_canvas_fixture(self):
+        type(self).state["canvas"] = self.conflict_canvas_fixture()
+        self.open_settings_canvas()
+        self.wait_for(
+            "(()=>{const w=document.getElementById('canvasSettingsCanvasFrame')?.contentWindow;"
+            "return !!w&&w.eval(\"canvas?.id==='canvas-settings'&&!canvasSyncInFlight&&"
+            "nodes?.some(n=>n.id==='fixture-node-a')&&nodes?.some(n=>n.id==='fixture-node-b')\")})()",
+            lambda: "隔离冲突画布没有完成加载：" + str(self.evaluate(
+                "JSON.stringify({canvas:document.getElementById('canvasSettingsCanvasFrame')?.contentWindow?.canvas,"
+                "body:document.body.innerText.slice(0,240)})"
+            )),
+        )
+        self.assertFalse(type(self).state["writes"], "加载隔离画布不能触发写入")
+
+    def publish_canvas_update(self, snapshot):
+        type(self).state["canvas"] = json.loads(json.dumps(snapshot))
+        self.frame_eval(
+            "handleCanvasUpdatedMessage({type:'canvas_updated',canvas_id:'canvas-settings',"
+            f"revision:{int(snapshot['revision'])},updated_at:{int(snapshot['updated_at'])}}});true"
+        )
 
     def drag_in_frame(self, source_selector, target_selector, target_x_ratio=0.5, target_y_ratio=0.5):
         coordinates = self.evaluate("(() => {\n"
@@ -657,6 +734,49 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
         return {"coordinates": coordinates, "after_hover": after_hover, "after_press": after_press,
                 "before_release": before_release, "after_release": after_release}
 
+    def test_marquee_and_select_all_delete_as_one_undo(self):
+        for embedded in (True, False):
+            with self.subTest(embedded=embedded):
+                if embedded:
+                    self.open_conflict_canvas_fixture()
+                    evaluate = self.frame_eval
+                else:
+                    self.setUp()
+                    type(self).state["canvas"] = self.conflict_canvas_fixture()
+                    self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id=canvas-settings"})
+                    self.wait_for("typeof nodes!=='undefined' && nodes.length===2", "普通画布没有加载节点")
+                    evaluate = self.evaluate
+                def key(name, modifiers=0):
+                    for phase in ("rawKeyDown", "keyUp"):
+                        self.cdp("Input.dispatchKeyEvent", {"type": phase, "key": name, "modifiers": modifiers})
+                evaluate("""(()=>{
+                    canvas.connections=[{from:'fixture-node-a',to:'fixture-node-b',kind:'story'}];
+                    const input=document.createElement('input');
+                    input.id='shortcut-test-field'; shell.append(input);input.focus();
+                    const a=world.querySelector('[data-id="fixture-node-a"]').getBoundingClientRect();
+                    const b=world.querySelector('[data-id="fixture-node-b"]').getBoundingClientRect();
+                    shell.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,ctrlKey:true,
+                        clientX:a.left-5,clientY:a.top-5}));
+                    window.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0,ctrlKey:true,
+                        clientX:b.right+5,clientY:b.bottom+5}));
+                })()""")
+                self.assertEqual(evaluate("selectedNodeIds().length"), 2)
+                key("Backspace")
+                self.assertEqual(evaluate("nodes.length"), 0)
+                self.assertEqual(evaluate("canvas.connections.length"), 0)
+                key("z", 4)
+                self.assertEqual(evaluate("canvas.connections.length"), 1)
+                self.assertEqual(evaluate("nodes.length"), 2)
+                evaluate("document.getElementById('shortcut-test-field').focus()")
+                key("a", 2)
+                key("Backspace")
+                self.assertEqual(evaluate("nodes.length"), 2)
+                evaluate("shell.focus()")
+                key("a", 2)
+                self.assertEqual(evaluate("selectedNodeIds().length"), 2)
+                key("Delete")
+                self.assertEqual(evaluate("nodes.length"), 0)
+
     def test_api_settings_opens_dedicated_graph_in_shared_canvas_shell(self):
         self.open_settings_canvas()
         details = self.evaluate("(() => {const frame=document.getElementById('canvasSettingsCanvasFrame');return {src:frame.src, hidden:frame.hidden, status:document.getElementById('canvasSettingsStatus')?.textContent||''}})()")
@@ -670,6 +790,59 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
         self.assertEqual(type(self).state["canvas"]["nodes"], [])
         self.assertEqual(type(self).state["canvas"]["connections"], [])
         self.assertFalse(type(self).state["agent_commands"], "只打开管理画布不能运行节点")
+
+    def test_canvas_toolbar_alignment_and_default_output_port(self):
+        self.open_settings_canvas()
+        self.wait_for("document.getElementById('canvasSettingsCanvasFrame').contentWindow.eval('!!canvas')",
+                      "管理画布未就绪")
+        geometry = """(()=>{
+            const title = document.getElementById('smartTitle').getBoundingClientRect();
+            const buttons = [...document.querySelectorAll('#settingsCanvasToolbar button')]
+                .map(button => button.getBoundingClientRect()).filter(rect => rect.width && rect.height);
+            return {count:buttons.length, aligned:buttons.every(rect =>
+                Math.abs(rect.y + rect.height/2 - title.y - title.height/2) <= 1),
+                spacing:buttons.slice(1).map((rect,i)=>Math.round(rect.left-buttons[i].right)),
+                separate:title.right <= buttons[0].left, old:!!document.getElementById('canvasAgentToggle')};
+        })()"""
+        def check(row):
+            self.assertTrue(row['aligned'] and row['separate'], row)
+            self.assertLessEqual(max(row['spacing']) - min(row['spacing']), 1, row)
+            self.assertFalse(row['old'])
+        def check_default_button():
+            button = self.frame_eval("""(()=>{
+                const b=hypitOutputDrawerToggle, label=b.querySelector('span');
+                const r=label.getBoundingClientRect(), bar=b.closest('.settings-canvas-toolbar').getBoundingClientRect();
+                return {text:b.innerText.trim(), name:b.getAttribute('aria-label'), title:b.title,
+                    visible:r.width>0 && r.left>=bar.left && r.right<=bar.right,
+                    emphasized:getComputedStyle(b).backgroundColor!==getComputedStyle(canvasProductionToggle).backgroundColor};
+            })()""")
+            self.assertEqual(button, dict(text='添加默认输出端口', name='添加默认输出端口',
+                                          title='添加默认输出端口', visible=True, emphasized=True))
+        self.frame_eval("document.documentElement.dataset.studioTheme='lamplit-bindery'; true")
+        check(self.frame_eval(geometry))
+        check_default_button()
+        self.frame_eval("hypitOutputDrawerToggle.click(); hypitOutputDrawer.querySelector('[data-hypit-slot=image]').click(); true")
+        self.assertEqual(self.frame_eval("nodes.filter(isHypitOutputNode).map(n=>n.hypitSlot)"), ["image"])
+        self.frame_eval("hypitOutputDrawer.querySelector('[data-hypit-slot=image]').click(); true")
+        self.assertEqual(self.frame_eval("nodes.filter(isHypitOutputNode).length"), 1)
+        self.assertTrue(self.frame_eval("""(async()=>{
+            const node = createExecutionNode(0, 0, SMART_NODE_TYPES.imageGenerator);
+            const output = nodes.find(isHypitOutputNode);
+            if(!connectInputToHypitOutput(node.id, output.id)) return false;
+            clearTimeout(saveTimer);
+            await saveCanvas();
+            return true;
+        })()"""))
+        self.assertEqual(len(type(self).state['canvas']['connections']), 1)
+        self.cdp("Emulation.setDeviceMetricsOverride", {"width":390, "height":844, "deviceScaleFactor":1, "mobile":False})
+        self.addCleanup(lambda: self.cdp("Emulation.clearDeviceMetricsOverride"))
+        check(self.frame_eval(geometry))
+        check_default_button()
+        self.assertFalse(type(self).state["agent_commands"])
+        self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id=normal"})
+        self.wait_for("document.readyState==='complete' && !!document.querySelector('.canvas-topbar')", "作品画布未加载")
+        check(self.evaluate(geometry))
+        self.assertTrue(self.evaluate("document.getElementById('hypitCanvasTools').hidden"))
 
     def test_runninghub_site_switches_show_red_off_green_on_without_saving_changes(self):
         self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.port}/static/api-settings.html"})
@@ -687,6 +860,322 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
             ("cn", False, "rgb(220, 38, 38)"),
         ], observed)
         self.assertFalse(type(self).state["writes"], "只读核对站点状态不能触发保存")
+
+    def test_model_text_fields_and_price_actions_keep_consistent_layout(self):
+        from main import build_model_capability_catalog
+        from provider_fixture import configured_providers
+
+        state = type(self).state
+        runninghub = next(item for item in state["providers"] if item["id"] == "runninghub")
+        runninghub["rh_regions"]["global"]["audio_models"] = ["minimax/music-2.5", "minimax/speech-02-hd"]
+        runninghub["rh_regions"]["global"]["video_models"] = ["MiniMax-H3 Text-to-Video", "alibaba/wan-2.6/text-to-video"]
+        laohu = next(item for item in configured_providers() if item["id"] == "ai-money")
+        laohu["audio_models"] = ["mureka-v9-song", "suno-generation"]
+        state["providers"] = [runninghub, laohu]
+        state["capability_catalog"] = build_model_capability_catalog(state["providers"])
+        state["options"] = [{**option, "enabled": True} for option in state["capability_catalog"]["options"]]
+        lyrics = "沿着长街走过\n把星光写进歌里\n到了副歌再唱一遍\n第四行仍然可以看见"
+        recipes = [
+            ("minimax/music-2.5", "runninghub", "music", {"lyrics": lyrics}),
+            ("minimax/speech-02-hd", "runninghub", "audio", {}),
+            ("mureka-v9-song", "ai-money", "music", {"style_prompt": "轻柔的民谣"}),
+            ("suno-generation", "ai-money", "music", {"custom": True, "style": "流行"}),
+            ("MiniMax-H3 Text-to-Video", "runninghub", "video", {}),
+            ("alibaba/wan-2.6/text-to-video", "runninghub", "video", {}),
+        ]
+        for index, (model, provider, kind, params) in enumerate(recipes):
+            option = next(item for item in state["options"] if item["catalog_model_id"] == model)
+            state["canvas"]["nodes"].append({
+                "id": f"field-fixture-{index}", "type": f"smart-{kind}-generator", "title": model, "x": 320, "y": 80,
+                "promptDraftText": "已填写的内容" if kind == "music" else "",
+                "runSettings": {"engine": "api", "apiKind": kind, f"{kind}Model": model, f"{kind}Provider": provider,
+                                "capabilityParameters": {model: params}},
+                "modelSelection": {"schema_version": 2, "option_id": option["option_id"], "connection_id": provider,
+                                   "region_id": option["region_id"], "operation": option["operation"], "parameters": params},
+            })
+
+        self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id=canvas-settings"})
+        self.wait_for(f"typeof nodes!=='undefined'&&nodes.length==={len(recipes)}&&modelCapabilityCatalog.options?.length>0",
+                      "共享画布未读取实际模型的隔离目录")
+        self.evaluate("selectedId='field-fixture-0';updateComposer();true")
+        self.wait_for("!!document.querySelector('.model-prompt-editor[data-capability-param=lyrics]')",
+                      lambda: "MiniMax 的歌词输入框未出现：" + str(self.evaluate("""JSON.stringify({
+                          node:selectedNode(),settingsMetadata:{music:settings.musicModel, provider:settings.musicProvider,
+                          region:settings.rhRegion, family:settings.musicFamilyId, kind:settings.apiKind},
+                          selection:activeSettingsSubject()?.id, params:dynamicParams?.textContent.trim().slice(0,300),
+                          options:modelCapabilityCatalog.options.filter(o=>o.node_type==='music_generation').map(o=>o.catalog_model_id)
+                      })""")))
+
+        observed = self.evaluate("""(()=>{
+            const lyrics=document.querySelector('.model-prompt-editor[data-capability-param=lyrics]');
+            const row=lyrics.closest('.prompt-row');
+            return {shared:!!row&&row.contains(promptInput),height:lyrics.clientHeight,value:lyrics.textContent,
+                label:composerPromptLabel.textContent,placeholder:promptInput.dataset.placeholder,
+                lyricsLabel:lyrics.getAttribute('aria-label')};
+        })()""")
+        self.assertTrue(observed["shared"])
+        self.assertGreaterEqual(observed["height"], 80)
+        self.assertEqual(observed["value"], lyrics)
+        self.assertEqual((observed["label"], observed["lyricsLabel"]), ("曲风与编配", "歌词"))
+        self.assertNotIn("歌词", observed["placeholder"])
+
+        self.addCleanup(lambda: self.cdp("Emulation.clearDeviceMetricsOverride"))
+        for width, height in ((1440, 900), (430, 720)):
+            self.cdp("Emulation.setDeviceMetricsOverride", {
+                "width": width, "height": height, "deviceScaleFactor": 1, "mobile": False,
+            })
+            for index, label in enumerate(("曲风与编配", "朗读文本", "歌词", "歌词", "")):
+                with self.subTest(width=width, model=recipes[index][0]):
+                    self.evaluate(f"selectedId='field-fixture-{index}';updateComposer();true")
+                    state_geometry = self.evaluate("""(()=>{
+                        const row=dynamicParams.querySelector('.capability-cost-estimate');
+                        const detail=row.querySelector('[data-canvas-cost-detail]');
+                        const compare=row.querySelector('[data-smart-price-jump]');
+                        const makeState=state=>{
+                            runCostState=state;
+                            syncRunCostLabels();
+                            return [Math.round(row.getBoundingClientRect().right-compare.getBoundingClientRect().right),detail.hidden];
+                        };
+                        return {
+                            idle:makeState({status:'idle'}),
+                            missing:makeState({status:'ready',quote:{reason_code:'missing_input'}}),
+                            unavailable:makeState({status:'ready',quote:{reason_code:'usage'}}),
+                            quoted:makeState({status:'ready',quote:{estimate_available:true,amount:0.12,currency:'CNY'}}),
+                            label:composerPromptLabel.textContent,
+                            actionsVisible:!!row.closest('.composer-cost-control')?.querySelector('.composer-cost-toggle')?.offsetWidth,
+                            icons:[...dynamicParams.querySelectorAll('.capability-help-btn,.capability-settings-pill,.composer-cost-toggle')].map(btn=>{
+                                const b=btn.getBoundingClientRect(),i=btn.querySelector('svg').getBoundingClientRect();
+                                return [b.width,b.height,i.width,i.height,i.x+i.width/2-b.x-b.width/2,i.y+i.height/2-b.y-b.height/2,
+                                    b.y+b.height/2,getComputedStyle(btn).borderTopLeftRadius];
+                            }),
+                            geometry:[runBtn, dynamicParams.querySelector('.capability-model-picker-pill'),
+                                dynamicParams.querySelector('.capability-summary-pill')].map(el=>el?.getBoundingClientRect().y??null),
+                            styleLabel:composer.querySelector('[data-capability-param=style_prompt],[data-capability-param=style]')?.getAttribute('aria-label')
+                        };
+                    })()""")
+                    self.assertEqual(state_geometry["label"], label)
+                    self.assertTrue(state_geometry["actionsVisible"])
+                    icons = state_geometry["icons"]
+                    self.assertGreaterEqual(len(icons), 2)
+                    for w, h, iw, ih, dx, dy, cy, radius in icons:
+                        self.assertAlmostEqual(w, h, delta=.5)
+                        self.assertAlmostEqual(w, icons[0][0], delta=.5)
+                        self.assertAlmostEqual(cy, icons[0][6], delta=1)
+                        self.assertEqual(radius, "50%")
+                        self.assertAlmostEqual(iw, ih, delta=.5)
+                        self.assertAlmostEqual(iw, icons[0][2], delta=.5)
+                        self.assertLess(max(abs(dx), abs(dy)), 1, icons)
+                    if index in (0, 2, 4):
+                        tops = [y for y in state_geometry["geometry"] if y is not None]
+                        self.assertLess(max(tops) - min(tops), 14 if width > 640 else 60, state_geometry)
+                    if index in (2, 3):
+                        self.assertEqual(state_geometry["styleLabel"], "曲风与编配")
+                    self.assertTrue(state_geometry["idle"][1])
+                    self.assertTrue(state_geometry["missing"][1])
+                    self.assertFalse(state_geometry["unavailable"][1])
+                    self.assertFalse(state_geometry["quoted"][1])
+                    offsets = [state_geometry[key][0] for key in ("idle", "missing", "unavailable", "quoted")]
+                    self.assertLessEqual(max(offsets), 4, offsets)
+                    self.assertEqual(len(set(offsets)), 1, offsets)
+
+        self.cdp("Emulation.setDeviceMetricsOverride", {
+            "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False,
+        })
+        self.evaluate("selectedId='field-fixture-5';updateComposer();true")
+        self.wait_for("!!modelPromptFields.querySelector('.model-prompt-editor[data-capability-param]') && !modelPromptFields.hidden",
+                      "Wan 视频没有显示并排的负向提示词")
+        routing = self.evaluate("""(()=>{
+            const node=selectedNode(),source={id:'avoid-text',type:'smart-material',title:'避开的元素',
+                displayNumber:31,x:20,y:10,images:[{kind:'text',text:'模糊'}]};
+            nodes.push(source);
+            const linked=connectInputNodeWithTargetField(source.id,node.id);
+            const input=modelPromptFields.querySelector('.model-prompt-editor'), key=input.dataset.capabilityParam;
+            input.focus();input.replaceChildren();document.execCommand('insertText',false,'避免@');
+            const choice=mentionPicker.querySelector('.mention-option');
+            const candidate=choice.textContent.trim();
+            choice.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true}));
+            const chip=input.querySelector('[contenteditable=false].mention-image-token');
+            const label=chip.dataset.name;
+            promptInput.textContent='海边日落';
+            const positive=buildPromptRequest(node).prompt;
+            const shared=inputMentionCandidateImages(node).find(ref=>ref.nodeId===source.id);
+            promptInput.insertAdjacentHTML('beforeend',mentionTokenHtml(shared));
+            const both=buildPromptRequest(node).prompt;
+            source.images[0].text='文字水印';
+            const model=settings.videoModel;
+            const negative=withConnectedModelTextInputs(node,settings).capabilityParameters[model][key];
+            return {linked,key,label,candidate,raw:settings.capabilityParameters[model][key],positive,both,negative};
+        })()""")
+        self.assertTrue(routing['linked'])
+        self.assertEqual(routing['key'].lower().replace('_', ''), 'negativeprompt')
+        self.assertEqual(routing['raw'].rstrip(), '避免@{text[i=0]:avoid-text}')
+        self.assertEqual((routing['label'],routing['candidate']), ('文本1','文本1'))
+        self.assertEqual(routing['positive'], '海边日落')
+        self.assertIn('模糊', routing['both'])
+        self.assertEqual(routing['negative'].rstrip(), '避免文字水印')
+        widths = []
+        for zoom in (.15, .5, 1, 2):
+            geometry = self.evaluate(f"""(()=>{{
+                viewport.scale={zoom};viewport.x=10;viewport.y=200;applyViewport();
+                const n=world.querySelector('.image-node[data-id="field-fixture-5"]');
+                const card=composer.getBoundingClientRect(), art=n.getBoundingClientRect();
+                const field=modelPromptFields.getBoundingClientRect(), main=promptInput.getBoundingClientRect();
+                return {{gap:card.top-art.bottom,width:card.width,split:field.left>=main.right-1}};
+            }})()""")
+            self.assertGreater(geometry['gap'], 0, geometry)
+            self.assertTrue(geometry['split'], geometry)
+            widths.append(geometry['width'])
+        self.assertLess(max(widths[1:]) - min(widths[1:]), 2)
+        self.assertAlmostEqual(widths[0] / widths[-1], .8, delta=.03)
+
+        # Reproduce the two Suno editors with real keyboard input, a mid-sentence
+        # caret and a saved legacy whole-source reference.
+        self.evaluate("""(()=>{
+            const source=nodes.find(n=>n.id==='avoid-text');
+            source.images=[{kind:'text',text:'第一段'},{kind:'text',text:'第二段'}];
+            selectedId='field-fixture-3';updateComposer();
+            connectInputNodeWithTargetField(source.id,selectedId);
+            const model=settings.musicModel, profile=modelTextProfileForNode(selectedNode(),settings);
+            setCapabilityParameter(profile,'style','@{text:avoid-text}');syncModelPromptFields();
+            return true;
+        })()""")
+        self.assertTrue(self.evaluate("modelPromptFields.querySelector('.mention-image-token')?.textContent==='文本1'"))
+        self.evaluate("""(()=>{
+            const ed=modelPromptFields.querySelector('.model-prompt-editor');
+            ed.focus();ed.textContent='开头结尾';
+            const range=document.createRange();range.setStart(ed.firstChild,2);range.collapse(true);
+            getSelection().removeAllRanges();getSelection().addRange(range);
+            return true;
+        })()""")
+        self.cdp("Input.insertText", {"text": "＠"})
+        self.assertEqual(self.evaluate("[...mentionPicker.querySelectorAll('.mention-option')].map(b=>b.textContent.trim())"), ["文本1", "文本2"])
+        for key in ("ArrowDown", "ArrowDown", "Enter"):
+            self.cdp("Input.dispatchKeyEvent", {"type": "keyDown", "key": key})
+            self.cdp("Input.dispatchKeyEvent", {"type": "keyUp", "key": key})
+        self.assertTrue(self.evaluate("modelPromptFields.querySelector('.mention-image-token')?.textContent==='文本2'"))
+        self.evaluate("""(()=>{
+            promptInput.textContent='';promptInput.focus();
+            getSelection().collapse(promptInput,0);return true;
+        })()""")
+        self.cdp("Input.insertText", {"text": "@"})
+        self.evaluate("mentionPicker.querySelector('.mention-option').dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true}));true")
+        def read_fields():
+            return self.evaluate("""(()=>{
+                const input=modelPromptFields.querySelector('.model-prompt-editor');
+                const style=withConnectedModelTextInputs(selectedNode(),settings).capabilityParameters[settings.musicModel].style;
+                return [promptInput.querySelector('.mention-image-token')?.dataset.name,
+                        input.querySelector('.mention-image-token')?.dataset.name,modelPromptValue(input),
+                        buildPromptRequest(selectedNode()).prompt,style];
+            })()""")
+        expected = ["文本1", "文本2", "开头@{text[i=1]:avoid-text} 结尾", "第一段", "开头第二段 结尾"]
+        self.assertEqual(read_fields(), expected)
+        self.evaluate("(async()=>{await saveCanvas();window.__beforeMentionReload=true;return true;})()")
+        self.cdp("Page.reload", {"ignoreCache": True})
+        self.wait_for("!window.__beforeMentionReload&&typeof updateComposer==='function'&&typeof nodes!=='undefined'&&nodes.some(n=>n.id==='avoid-text')&&modelCapabilityCatalog.options?.length",
+                      "保存后重开未读取已连接的素材或模型")
+        self.evaluate("selectedId='field-fixture-3';updateComposer();true")
+        self.wait_for("document.querySelector('.model-prompt-editor .mention-image-token')?.textContent==='文本2'",
+                      "重开后曲风栏没有恢复原引用标签")
+        self.assertEqual(read_fields(), expected)
+
+        self.cdp("Emulation.setDeviceMetricsOverride", {
+            "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False,
+        })
+        geometry = self.evaluate("""(()=>{
+            const picker=dynamicParams.querySelector('.capability-model-picker');
+            picker.querySelector('.capability-model-picker-pill').click();
+            const box=picker.querySelector('.capability-model-picker-popover').getBoundingClientRect();
+            const stages=[...picker.querySelectorAll('.capability-model-picker-stages > section')].map(el=>el.getBoundingClientRect());
+            picker.querySelector('.capability-model-picker-pill').click();
+            return {width:box.width,count:stages.length,unused:box.right-stages.at(-1).right};
+        })()""")
+        self.assertEqual(geometry['count'], 3)
+        self.assertGreater(geometry['width'], 300)
+        self.assertLessEqual(geometry['width'], 655)
+        self.assertLess(geometry['unused'], 25)
+
+        # Use the real picker on each field. An unsupported attachment must leave
+        # the saved Suno settings editable, identify the input, and recover on removal.
+        self.evaluate("""(()=>{
+            const ref=nodes.find(n=>n.id==='avoid-text');
+            for(const kind of ['image','video','audio'])ref.images.push({kind,url:'/api/results/'+kind});
+            assetLibrary={categories:[{id:'fixture',name:'素材',type:'image',
+                items:[{kind:'video',url:'/api/results/library-video',name:'参考片段'}]}]};
+            updateComposer();renderDynamicParams();return true;
+        })()""")
+        for editor in ('promptInput', "modelPromptFields.querySelector('.model-prompt-editor')"):
+            self.evaluate(f"""(()=>{{const ed={editor};ed.focus();getSelection().collapse(ed,ed.childNodes.length);return true;}})()""")
+            self.cdp("Input.insertText", {"text": "@"})
+            self.assertEqual(self.evaluate("mentionPicker._items.map(ref=>ref.kind)"), ['text','text','image','video','audio'])
+            self.assertFalse(self.evaluate("mentionPicker.querySelector('[data-mention-source=asset]').disabled"))
+            if editor == 'promptInput':
+                self.evaluate("closeMentionPicker();document.execCommand('delete');true")
+        self.evaluate("""(()=>{
+            mentionPicker.querySelector('[data-mention-source=asset]').dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true}));
+            mentionPicker.querySelector('.mention-option').dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true}));
+            renderDynamicParams();return true;
+        })()""")
+        self.assertTrue(self.evaluate("!!modelPromptFields.querySelector('.mention-image-token[data-kind=video]')"))
+        self.assertTrue(self.evaluate("buildPromptRequest(selectedNode()).refs.some(r=>r.url==='/api/results/library-video'&&r.kind==='video')"))
+        self.assertIn('不支持图片', self.evaluate("dynamicParams.querySelector('[data-picker-input-issue]').textContent"))
+        self.assertTrue(self.evaluate("runBtn.disabled && !!dynamicParams.querySelector('.capability-summary-pill')"))
+        self.assertEqual(self.evaluate("settings.musicModel"), "suno-generation")
+        self.evaluate("""(async()=>{await saveCanvas();window.__beforeMediaReload=true;return true;})()""")
+        self.cdp("Page.reload", {"ignoreCache": True})
+        self.wait_for("!window.__beforeMediaReload && typeof nodes!=='undefined' && nodes.some(n=>n.id==='avoid-text') && modelCapabilityCatalog.options?.length", "媒体引用未保存")
+        self.evaluate("selectedId='field-fixture-3';updateComposer();true")
+        self.wait_for("!!modelPromptFields.querySelector('.mention-image-token[data-kind=video]')", "重开后曲风栏未恢复视频引用")
+        self.evaluate("""(()=>{
+            const ed=modelPromptFields.querySelector('.model-prompt-editor');
+            ed.querySelector('[data-kind=video]').remove();ed.dispatchEvent(new Event('input'));
+            nodes.find(n=>n.id==='avoid-text').images.splice(2);updateComposer();renderDynamicParams();
+            return true;
+        })()""")
+        self.assertFalse(self.evaluate("runBtn.disabled || !!dynamicParams.querySelector('[data-picker-input-issue]')"))
+        self.assertEqual(self.evaluate("settings.musicModel"), "suno-generation")
+
+    def test_api_settings_shows_one_kling_family_with_distinct_modes_and_sites(self):
+        from main import _build_model_management_catalog, build_model_capability_catalog
+        from provider_fixture import configured_providers
+
+        state = type(self).state
+        runninghub = next(item for item in state["providers"] if item["id"] == "runninghub")
+        runninghub["rh_regions"]["cn"]["enabled"] = True
+        laohu = next(item for item in configured_providers() if item["id"] == "ai-money")
+        selected_id = "kling-lip-sync-video"
+        state["providers"] = [runninghub, laohu]
+        state["capability_catalog"] = build_model_capability_catalog(state["providers"])
+        state["management_catalog"] = _build_model_management_catalog(state["providers"])
+        options = state["management_catalog"]["options"]
+        state["options"] = options
+        selected = next(option for option in options if option["catalog_model_id"] == selected_id)
+        state["canvas"]["nodes"] = [{
+            "id": "kling-fixture", "type": "smart-video-generator", "title": "可灵对口型", "x": 320, "y": 80,
+            "runSettings": {"engine": "api", "apiKind": "video", "videoProvider": "ai-money",
+                            "videoModel": selected_id, "videoFamilyId": "series-video-kling"},
+            "modelSelection": {"schema_version": 2, "option_id": selected["option_id"], "connection_id": "ai-money",
+                               "operation": selected["operation"], "parameters": {}},
+        }]
+        self.open_settings_canvas()
+        self.wait_for("document.getElementById('canvasSettingsCanvasFrame').contentWindow.eval("
+                      "'typeof nodes!==\"undefined\"&&nodes.length===1&&canvasModelManagementCatalog.options.length>0')",
+                      "API 设置画布未读取管理目录")
+        self.frame_eval("selectedId='kling-fixture';updateComposer();true")
+        self.frame_eval("document.querySelector('.capability-model-picker-pill').click();true")
+        observed = self.frame_eval("""(()=>{
+            const stage=(name)=>Array.from(dynamicParams.querySelectorAll(
+                '[data-capability-picker-stage='+name+'] [data-capability-picker-option]'));
+            return {families:stage('family').map(item=>item.getAttribute('aria-label')),
+                platforms:stage('platform').map(item=>item.getAttribute('aria-label')),
+                modes:stage('variant').map(item=>[item.getAttribute('aria-label'),item.dataset.capabilityPickerOptionId]),
+                selected:activeSettingsSubject().modelSelection.option_id};
+        })()""")
+        self.assertEqual(observed["families"].count("Kling"), 1)
+        self.assertIn("RunningHub · AI", observed["platforms"])
+        self.assertIn("RunningHub · CN", observed["platforms"])
+        self.assertIn(selected["option_id"], [option_id for _, option_id in observed["modes"]])
+        self.assertTrue(any("文生视频" in label for label, _ in observed["modes"]))
+        self.assertEqual(observed["selected"], selected["option_id"])
 
     def test_formal_canvas_picker_keeps_model_and_parameter_order_read_only(self):
         # 旧版本只保存了节点布局；打开模型选择器时必须补齐新偏好映射，不能因缺 modelOrder 崩溃。
@@ -907,6 +1396,29 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
         self.assertEqual(state["activeSearch"], state["baselineActiveSearch"], state)
         self.assertTrue(state["pinned"], state)
         self.assertGreater(state["expectedScrollTop"], 0, state)
+
+    def test_management_directory_starts_while_formal_catalog_is_pending(self):
+        gate = threading.Event()
+        state = type(self).state
+        state["delayed_api"] = {"/api/model-capabilities": gate}
+        try:
+            self.open_settings_canvas()
+            deadline = time.monotonic() + 3
+            while not state["catalog_gets"] and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertGreater(state["catalog_gets"], 0)
+        finally:
+            gate.set()
+
+    def test_result_catalog_is_only_requested_when_results_are_visible(self):
+        self.open_settings_canvas()
+        self.wait_for("document.getElementById('canvasSettingsCanvasFrame').contentWindow.eval('!!canvas && !!canvasSyncBase')",
+                      "等待画布实际快照")
+        self.assertNotIn("/api/results", type(self).state["api_requests"])
+        self.frame_eval("toggleAssetLibrary(true);document.querySelector('[data-asset-tab=result]').click();true")
+        self.wait_for("document.getElementById('canvasSettingsCanvasFrame').contentDocument"
+                      ".querySelector('[data-asset-id=result-fixture]')?.textContent.includes('已保存的结果')",
+                      "打开生成结果后应显示服务端结果")
 
     def test_canvas_screen_load_does_not_wait_for_auxiliary_workflows_or_assets(self):
         state = type(self).state
@@ -1241,6 +1753,224 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
         shown = self.evaluate("(() => ({row:document.querySelector('[data-param-key=required_quality]')?.textContent||'',guard:document.querySelector('[data-required-parameter-guard=visible]')!==null}))()")
         self.assertIn("必填质量", shown["row"], shown)
         self.assertTrue(shown["guard"], shown)
+
+    def test_interface_update_leaves_canvas_open_until_manual_refresh(self):
+        self.open_settings_canvas()
+        self.evaluate("window.originalCanvasWindow = document.querySelector('#canvasSettingsCanvasFrame').contentDocument; true")
+        self.frame_eval("window.liveDraft='未提交输入'; true")
+        self.assertTrue(self.evaluate("document.querySelector('#interfaceUpdateNotice').hidden"))
+        type(self).state["interface_revision"] = "updated"
+        self.evaluate("window.dispatchEvent(new Event('focus'))")
+        self.wait_for("!document.querySelector('#interfaceUpdateNotice').hidden", "更新应就地提示手动刷新")
+        self.assertTrue(self.frame_eval("document.querySelector('#interfaceUpdateNotice').hidden"))
+        self.evaluate("document.dispatchEvent(new Event('focusout'))")
+        self.assertTrue(self.evaluate("originalCanvasWindow===document.querySelector('#canvasSettingsCanvasFrame').contentDocument"))
+        self.assertEqual(self.frame_eval("window.liveDraft"), "未提交输入")
+        self.assertFalse(self.frame_eval("!!document.querySelector('.studio-dialog-overlay')"))
+        self.cdp("Page.reload", {})
+        self.wait_for("document.readyState==='complete' && !window.originalCanvasWindow && document.querySelector('#interfaceUpdateNotice')?.hidden", "手动刷新后提示应清除")
+
+    def test_repeated_independent_canvas_updates_finish_saving_without_review(self):
+        self.open_conflict_canvas_fixture()
+        initial_x = type(self).state["canvas"]["nodes"][1]["x"]
+        type(self).state["concurrent_moves"] = 2
+        self.frame_eval("nodes[0].promptDraftText='本页编辑';canvas.nodes=nodes;void saveCanvas();true")
+        self.wait_for("document.getElementById('canvasSettingsCanvasFrame').contentWindow.eval('canvas.revision===4')",
+                      "连续两次独立更新后应自动保存合并结果")
+        saved = type(self).state["canvas"]
+        self.assertEqual(saved["nodes"][0]["promptDraftText"], "本页编辑")
+        self.assertEqual(saved["nodes"][1]["x"], initial_x + 20)
+        self.assertTrue(self.frame_eval("!canvasSyncSaveBlocked && document.querySelector('#canvasSyncConflictBanner').hidden"))
+
+    def test_canvas_sync_applies_remote_only_and_disjoint_edits_without_conflict_dialog(self):
+        self.open_conflict_canvas_fixture()
+        base = json.loads(json.dumps(type(self).state["canvas"]))
+        remote_only = json.loads(json.dumps(base))
+        remote_only["revision"] = 2
+        remote_only["updated_at"] += 1
+        remote_only["nodes"][1]["title"] = "另一窗口标题"
+        self.publish_canvas_update(remote_only)
+        self.wait_for(
+            "(()=>{const w=document.getElementById('canvasSettingsCanvasFrame').contentWindow;"
+            "return w.eval(\"canvas?.revision===2&&nodes?.find(n=>n.id==='fixture-node-b')?.title==='另一窗口标题'\")})()",
+            "另一窗口的独立修改没有自动同步",
+        )
+        self.assertTrue(self.frame_eval("document.getElementById('canvasSyncConflictBanner').hidden"))
+        self.assertFalse(self.frame_eval("!!document.querySelector('.studio-dialog-overlay')"))
+        self.assertFalse(type(self).state["writes"], "只有远端修改时不应回写或弹冲突框")
+
+        self.frame_eval("nodes.find(n=>n.id==='fixture-node-a').promptDraftText='本页独立提示';canvas.nodes=nodes;true")
+        disjoint = json.loads(json.dumps(type(self).state["canvas"]))
+        disjoint["revision"] = 3
+        disjoint["updated_at"] += 1
+        disjoint["nodes"][1]["x"] = 515
+        self.publish_canvas_update(disjoint)
+        self.wait_for(
+            "(()=>{const w=document.getElementById('canvasSettingsCanvasFrame').contentWindow;"
+            "return w.eval(\"nodes?.find(n=>n.id==='fixture-node-a')?.promptDraftText==='本页独立提示'&&"
+            "nodes?.find(n=>n.id==='fixture-node-b')?.x===515&&!canvasSyncSaveBlocked\")})()",
+            "不同节点/字段的并行修改没有自动合并",
+        )
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            saved = type(self).state["canvas"]
+            if saved["revision"] >= 4 and saved["nodes"][0].get("promptDraftText") == "本页独立提示":
+                break
+            time.sleep(0.03)
+        saved = type(self).state["canvas"]
+        self.assertEqual(saved["revision"], 4)
+        saved_nodes = {node["id"]: node for node in saved["nodes"]}
+        self.assertEqual(saved_nodes["fixture-node-a"]["promptDraftText"], "本页独立提示")
+        self.assertEqual(saved_nodes["fixture-node-b"]["title"], "另一窗口标题")
+        self.assertEqual(saved_nodes["fixture-node-b"]["x"], 515)
+        self.assertTrue(self.frame_eval("document.getElementById('canvasSyncConflictBanner').hidden"))
+        self.assertFalse(self.frame_eval("!!document.querySelector('.studio-dialog-overlay')"))
+
+    def test_canvas_sync_pending_conflict_survives_repeated_poll_and_user_choice(self):
+        self.open_conflict_canvas_fixture()
+        base = json.loads(json.dumps(type(self).state["canvas"]))
+        self.frame_eval(
+            "nodes.find(n=>n.id==='fixture-node-a').promptDraftText='本页初稿';"
+            "nodes.find(n=>n.id==='fixture-node-b').promptDraftText='本页独立字段';canvas.nodes=nodes;true"
+        )
+        first_remote = json.loads(json.dumps(base))
+        first_remote["revision"] = 2
+        first_remote["updated_at"] += 1
+        first_remote["nodes"][0]["promptDraftText"] = "已保存初稿"
+        first_remote["nodes"][1]["x"] = 480
+        self.publish_canvas_update(first_remote)
+        self.wait_for(
+            "(()=>{const w=document.getElementById('canvasSettingsCanvasFrame').contentWindow;"
+            "return w.eval(\"canvas?.revision===2&&canvasSyncSaveBlocked===true&&"
+            "canvasSyncConflictState?.conflicts?.length===1\")})()",
+            "真实字段冲突没有进入保留草稿的阻塞状态",
+        )
+        self.assertTrue(self.frame_eval("!document.getElementById('canvasSyncConflictBanner').hidden"))
+        banner_summary = self.frame_eval("document.querySelector('[data-conflict-summary]')?.textContent")
+        self.assertIn("有 1 处内容同时被修改", banner_summary)
+        self.assertIn("自动保存已暂停", banner_summary)
+        self.assertIn("本页修改仍保留", banner_summary)
+        self.assertIn("其他不冲突更新已合并", banner_summary)
+        self.assertFalse(self.frame_eval("!!document.querySelector('.studio-dialog-overlay')"), "冲突应只显示入口，不自动弹选择框")
+        self.assertFalse(type(self).state["writes"], "未明确选择前不能自动写入冲突")
+        self.scroll_frame_into_outer_view()
+        self.capture_acceptance_screenshot("canvas-conflict-banner.png")
+
+        self.frame_eval("mergeReloadCanvasNow();true")
+        self.wait_for(
+            "(()=>{const w=document.getElementById('canvasSettingsCanvasFrame').contentWindow;"
+            "return w.eval(\"canvas?.revision===2&&canvasSyncSaveBlocked===true&&canvasSyncConflictState?.conflicts?.length===1\")})()",
+            "同一服务器修订的轮询清掉了未解决冲突",
+        )
+        self.frame_eval(
+            "nodes.find(n=>n.id==='fixture-node-a').promptDraftText='本页最新手动值';"
+            "nodes.find(n=>n.id==='fixture-node-b').promptDraftText='阻塞期间新增的本页值';canvas.nodes=nodes;true"
+        )
+        later_remote = json.loads(json.dumps(first_remote))
+        later_remote["revision"] = 3
+        later_remote["updated_at"] += 1
+        later_remote["nodes"][1]["title"] = "后来的另一窗口标题"
+        self.publish_canvas_update(later_remote)
+        self.wait_for(
+            "(()=>{const w=document.getElementById('canvasSettingsCanvasFrame').contentWindow;"
+            "return w.eval(\"canvas?.revision===3&&canvasSyncSaveBlocked===true&&"
+            "canvasSyncConflictState?.conflicts?.length===1&&"
+            "nodes?.find(n=>n.id==='fixture-node-a')?.promptDraftText==='本页最新手动值'&&"
+            "nodes?.find(n=>n.id==='fixture-node-b')?.promptDraftText==='阻塞期间新增的本页值'&&"
+            "nodes?.find(n=>n.id==='fixture-node-b')?.title==='后来的另一窗口标题'\")})()",
+            "阻塞期间本页新改动或远端独立改动被丢失，或原冲突被轮询解除",
+        )
+        self.assertFalse(type(self).state["writes"], "复核前不能因为冲突暂时消失而自动提交")
+        button = self.frame_eval("document.querySelector('[data-conflict-review]')?.textContent")
+        self.assertIn("查看并合并更新", button)
+        self.frame_eval("document.querySelector('[data-conflict-review]').click();true")
+        self.wait_for(
+            "!!document.getElementById('canvasSettingsCanvasFrame')?.contentWindow?.document.querySelector('.studio-dialog-overlay')&&"
+            "document.getElementById('canvasSettingsCanvasFrame').contentWindow.document.querySelector('.studio-dialog-message')?.textContent.includes('本页最新手动值')",
+            lambda: "复核对话框没有列出当前冲突值：" + str(self.frame_eval(
+                "JSON.stringify({blocked:canvasSyncSaveBlocked,state:canvasSyncConflictState?.conflicts?.map(item=>({path:item.path,local:String(item.local),remote:String(item.remote)})),"
+                "dialog:document.querySelector('.studio-dialog-overlay')?.innerText||'',toasts:[...document.querySelectorAll('.toast')].map(item=>item.innerText),"
+                "button:document.querySelector('[data-conflict-review]')?.outerHTML})"
+            )),
+        )
+        time.sleep(0.2)
+        self.capture_acceptance_screenshot("canvas-conflict-review.png")
+        self.capture_frame_element_screenshot(".studio-dialog-panel", "canvas-conflict-dialog-detail.png", padding=60)
+        dialog_message = self.frame_eval("document.querySelector('.studio-dialog-message')?.textContent")
+        self.assertIn("以下 1 处冲突", dialog_message)
+        self.assertIn("全部 1 处保留本页内容", self.frame_eval("[...document.querySelectorAll('.studio-dialog-actions button')].map(button=>button.textContent).join('|')"))
+        self.assertIn("本页最新手动值", dialog_message)
+        self.assertIn("已保存初稿", dialog_message)
+        self.assertFalse(type(self).state["writes"], "对话框展示期间不能先写入")
+        self.frame_eval("[...document.querySelectorAll('.studio-dialog-actions button')].find(button=>button.textContent==='稍后处理').click();true")
+        self.wait_for(
+            "(()=>{const w=document.getElementById('canvasSettingsCanvasFrame').contentWindow;"
+            "return !w.document.querySelector('.studio-dialog-overlay')&&w.eval('canvasSyncSaveBlocked===true')&&"
+            "!w.document.getElementById('canvasSyncConflictBanner').hidden})()",
+            "选择稍后处理后应保留本地草稿和唯一复核入口",
+        )
+        self.assertFalse(type(self).state["writes"], "稍后处理不得写入")
+        self.frame_eval("document.querySelector('[data-conflict-review]').click();true")
+        self.wait_for(
+            "!!document.getElementById('canvasSettingsCanvasFrame')?.contentWindow?.document.querySelector('.studio-dialog-overlay')",
+            "稍后处理后不能再次打开冲突复核",
+        )
+        self.frame_eval(
+            "nodes.find(n=>n.id==='fixture-node-a').promptDraftText='复核期间再次修改的本页值';canvas.nodes=nodes;true"
+        )
+        stale_dialog_remote = json.loads(json.dumps(later_remote))
+        stale_dialog_remote["revision"] = 4
+        stale_dialog_remote["updated_at"] += 1
+        stale_dialog_remote["nodes"][0]["promptDraftText"] = "复核期间更新的已保存值"
+        type(self).state["canvas"] = stale_dialog_remote
+        self.frame_eval(
+            "[...document.querySelectorAll('.studio-dialog-actions button')].find(button=>"
+            "button.textContent.includes('全部 1 处保留本页内容')).click();true"
+        )
+        self.wait_for(
+            "(()=>{const w=document.getElementById('canvasSettingsCanvasFrame').contentWindow;"
+            "return !w.document.querySelector('.studio-dialog-overlay')&&w.eval(\"canvas?.revision===4&&"
+            "canvasSyncSaveBlocked===true&&canvasSyncConflictState?.conflicts?.[0]?.local==='复核期间再次修改的本页值'&&"
+            "canvasSyncConflictState?.conflicts?.[0]?.remote==='复核期间更新的已保存值'\")})()",
+            "同一冲突值在弹窗打开期间变化后，旧选择必须作废并保留最新双方值",
+        )
+        self.assertFalse(type(self).state["writes"], "冲突值变化后的过时选择不得提交")
+        self.assertIn("冲突值又有变化", self.frame_eval("document.querySelector('[data-conflict-summary]')?.textContent"))
+        self.frame_eval("document.querySelector('[data-conflict-review]').click();true")
+        self.wait_for(
+            "!!document.getElementById('canvasSettingsCanvasFrame')?.contentWindow?.document.querySelector('.studio-dialog-overlay')&&"
+            "document.getElementById('canvasSettingsCanvasFrame').contentWindow.document.querySelector('.studio-dialog-message')?.textContent.includes('复核期间更新的已保存值')",
+            "刷新后的复核没有显示最新保存值",
+        )
+        refreshed_message = self.frame_eval("document.querySelector('.studio-dialog-message')?.textContent")
+        self.assertIn("复核期间再次修改的本页值", refreshed_message)
+        self.assertIn("复核期间更新的已保存值", refreshed_message)
+        time.sleep(0.2)
+        self.capture_acceptance_screenshot("canvas-conflict-review.png")
+        self.frame_eval(
+            "[...document.querySelectorAll('.studio-dialog-actions button')].find(button=>"
+            "button.textContent.includes('全部 1 处保留本页内容')).click();true"
+        )
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            writes = [body for method, path, body in type(self).state["writes"]
+                      if method == "PUT" and path == "/api/canvases/canvas-settings"]
+            saved = type(self).state["canvas"]
+            if writes and saved["revision"] == 5:
+                break
+            time.sleep(0.03)
+        writes = [body for method, path, body in type(self).state["writes"]
+                  if method == "PUT" and path == "/api/canvases/canvas-settings"]
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0]["base_revision"], 4)
+        saved = type(self).state["canvas"]
+        saved_nodes = {node["id"]: node for node in saved["nodes"]}
+        self.assertEqual(saved_nodes["fixture-node-a"]["promptDraftText"], "复核期间再次修改的本页值")
+        self.assertEqual(saved_nodes["fixture-node-b"]["promptDraftText"], "阻塞期间新增的本页值")
+        self.assertEqual(saved_nodes["fixture-node-b"]["title"], "后来的另一窗口标题")
+        self.assertEqual(saved_nodes["fixture-node-b"]["x"], 480)
+        self.assertFalse(self.frame_eval("canvasSyncSaveBlocked"))
+        self.assertTrue(self.frame_eval("document.getElementById('canvasSyncConflictBanner').hidden"))
 
 
 if __name__ == "__main__":

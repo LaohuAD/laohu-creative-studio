@@ -65,7 +65,7 @@ class StudioMusicGenerationBridge:
         async with self._operation_locks.hold(operation_id):
             return await self._submit_locked(project_id, payload, accepted)
 
-    async def _submit_locked(self, project_id: str, payload: Mapping[str, Any], accepted: Mapping[str, Any]) -> dict[str, Any]:
+    async def _submit_locked(self, project_id: str, payload: Mapping[str, Any], accepted: Mapping[str, Any], *, quote_canvas=None, quote_node=None) -> dict[str, Any]:
         purpose = str(payload.get("purpose") or "").strip().lower()
         slot = str(payload.get("slot") or "").strip().lower()
         output_node_id = str(payload.get("output_node_id") or "").strip()
@@ -76,7 +76,7 @@ class StudioMusicGenerationBridge:
             raise HTTPException(400, "缺少有效的 output_node_id 或 client_operation_id")
         client_request = payload.get("request") if isinstance(payload.get("request"), Mapping) else {}
         client_request_hash = self._fingerprint(dict(client_request))
-        prior = self._prior_run(operation_id)
+        prior = None if quote_node else self._prior_run(operation_id)
         if prior:
             prior_context = prior.get("trusted_context") if isinstance(prior.get("trusted_context"), Mapping) else {}
             if (prior_context.get("module_id") != "music"
@@ -114,7 +114,7 @@ class StudioMusicGenerationBridge:
             source_snapshot["score_refs"] = copy.deepcopy(current.get("score_refs") or [])
             source_snapshot.update({"source_sha256": str(current["source_sha256"]),
                                     "accepted_revision": int(current["revision"])})
-            canvas = self.settings_service.ensure_canvas()
+            canvas = quote_canvas if quote_node else self.settings_service.ensure_canvas()
             settings_revision = max(1, int(canvas.get("revision") or 1))
             context = {
                 "module_id": "music", "project_id": str(project_id), "purpose": purpose, "slot": slot,
@@ -133,8 +133,10 @@ class StudioMusicGenerationBridge:
             # 持久受信快照确保重放使用原输入，即使当前歌词或配置图已改变。
             context["resolved_request"] = copy.deepcopy(flow_request)
 
-        canvas = self.settings_service.ensure_canvas()
+        canvas = quote_canvas if quote_node else self.settings_service.ensure_canvas()
         runner_payload = {"request": copy.deepcopy(dict(flow_request)), "base_revision": settings_revision}
+        if quote_node:
+            return await self.runner.estimate(canvas, slot, output_node_id, runner_payload, quote_node)
         value = await self._await(self.runner.submit(
             slot, output_node_id, operation_id, runner_payload, test=False, trusted_context=context,
         ))
@@ -280,6 +282,8 @@ class StudioMusicGenerationBridge:
                 key: str(item.get(key) or "")[:160]
                 for key in ("node_id", "type", "status") if item.get(key) is not None
             }
+            if isinstance(item.get("settled_usage"), Mapping):
+                step["settled_usage"] = copy.deepcopy(item["settled_usage"])
             if category:
                 step["error_category"] = category[:80]
                 message = self._safe_error(category)

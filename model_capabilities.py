@@ -1,6 +1,7 @@
 import json
 import re
 from copy import deepcopy
+from canvas_core.json_store import write_json as atomic_write_json
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
@@ -16,7 +17,25 @@ def generation_visibility_issue(profile: Dict[str, Any]) -> str:
     if model_id.startswith('marble') or operation in {'text_to_3d', 'image_to_3d'}:
         return '3D 场景输入与结果尚未接入'
     if not profile.get('inputs'):
-        return '生成输入契约尚未完整登记'
+        parameters = profile.get('parameters') if isinstance(profile.get('parameters'), dict) else {}
+        draft_task = parameters.get('draft_task_id') if isinstance(parameters.get('draft_task_id'), dict) else {}
+        draft_mapping = (profile.get('request_mapping') or {}).get('draft_task_id')
+        output_type = (profile.get('output') or {}).get('media_type') or str(profile.get('output_contract') or '').split(',')[0]
+        exact_draft_exception = (
+            model_id in {
+                'seedance-2.5-standard-draft-to-video',
+                'seedance-2.5-global-standard-draft-to-video',
+            }
+            and profile.get('node_type') == 'video_generation'
+            and operation == 'draft_to_video'
+            and profile.get('inputs') == {}
+            and str(draft_task.get('type') or '').strip().lower() == 'string'
+            and (draft_task.get('required') is True or str(draft_task.get('level') or '').strip().lower() == 'required')
+            and draft_mapping == 'metadata.draft_task_id'
+            and output_type == 'video'
+        )
+        if not exact_draft_exception:
+            return '生成输入契约尚未完整登记'
     expected = {'text_generation': 'text', 'image_generation': 'image', 'video_generation': 'video',
                 'audio_generation': 'audio', 'music_generation': 'audio'}.get(profile.get('node_type'))
     actual = (profile.get('output') or {}).get('media_type') or str(profile.get('output_contract') or '').split(',')[0]
@@ -24,6 +43,100 @@ def generation_visibility_issue(profile: Dict[str, Any]) -> str:
         actual = 'text'
     if expected and actual and expected != actual:
         return '输出类型不属于该生成节点'
+    return ''
+
+
+def _parameter_relation_issue(profile, parameters, counts, roles):
+    """Validate the small declarative cross-field rules shared by profile consumers."""
+    parameters = parameters or {}
+    counts = counts or {}
+    roles = roles or {}
+    input_specs = profile.get('inputs') or {}
+    parameter_specs = profile.get('parameters') or {}
+
+    def has_value(value):
+        return value is not None and value != ''
+
+    def input_count(input_key):
+        spec = input_specs.get(str(input_key)) if isinstance(input_specs, dict) else None
+        if isinstance(spec, dict):
+            role = str(spec.get('role') or input_key).strip().lower().replace('-', '_')
+            role = INPUT_ROLE_ALIASES.get(role, role)
+            if roles.get(role, 0) > 0:
+                return roles[role]
+            media_type = str(spec.get('media_type') or '').strip().lower()
+            return counts.get(media_type, 0)
+        normalized = INPUT_ROLE_ALIASES.get(str(input_key).strip().lower().replace('-', '_'), str(input_key).strip().lower().replace('-', '_'))
+        return roles.get(normalized, counts.get(str(input_key), 0))
+
+    for key, spec in parameter_specs.items():
+        if not isinstance(spec, dict):
+            continue
+        value = parameters.get(key)
+        if not has_value(value):
+            continue
+        required_with = spec.get('requires_with')
+        if isinstance(required_with, str):
+            required_with = [required_with]
+        for peer in required_with or []:
+            if not has_value(parameters.get(str(peer))):
+                return f'模型 {profile.get("model_id")} 的参数 {key} 需要同时提供 {peer}'
+        option_requirements = spec.get('options_require_input')
+        if isinstance(option_requirements, dict):
+            required_input = option_requirements.get(str(value))
+            if required_input and input_count(required_input) < 1:
+                return f'模型 {profile.get("model_id")} 的参数 {key}={value} 需要连接 {required_input} 输入'
+
+    width = parameters.get('width')
+    height = parameters.get('height')
+    if has_value(width) and has_value(height):
+        try:
+            width_value, height_value = float(width), float(height)
+        except (TypeError, ValueError):
+            return f'模型 {profile.get("model_id")} 的 width 和 height 必须为数值'
+        pair_spec = next((
+            spec for spec in parameter_specs.values()
+            if isinstance(spec, dict) and any(name in spec for name in ('paired_min_pixels', 'paired_max_pixels', 'paired_max_aspect_ratio'))
+        ), {})
+        # Seedream 5.5 uses resolution in preference to custom dimensions. Keep
+        # pair and per-side limits, but only evaluate the inactive pair when
+        # resolution is omitted.
+        if not has_value(parameters.get('resolution')):
+            pixels = width_value * height_value
+            if pair_spec.get('paired_min_pixels') is not None and pixels < float(pair_spec['paired_min_pixels']):
+                return f'模型 {profile.get("model_id")} 的 width×height 不能小于 {pair_spec["paired_min_pixels"]} 像素'
+            if pair_spec.get('paired_max_pixels') is not None and pixels > float(pair_spec['paired_max_pixels']):
+                return f'模型 {profile.get("model_id")} 的 width×height 不能超过 {pair_spec["paired_max_pixels"]} 像素'
+            max_ratio = pair_spec.get('paired_max_aspect_ratio')
+            if max_ratio is not None and max(width_value / max(height_value, 1), height_value / max(width_value, 1)) > float(max_ratio):
+                return f'模型 {profile.get("model_id")} 的 width:height 不能超过 {max_ratio}:1'
+
+    model_id = str(profile.get('model_id') or '')
+    seedance_25 = {
+        'seedance-2.5-standard-t2v', 'seedance-2.5-standard-i2v', 'seedance-2.5-standard-multi',
+        'seedance-2.5-global-standard-t2v', 'seedance-2.5-global-standard-i2v', 'seedance-2.5-global-standard-multi',
+    }
+    if model_id in seedance_25:
+        if parameters.get('draft') is True and parameters.get('resolution') != '480p':
+            return f'模型 {model_id} 的 draft=true 必须设置 resolution=480p'
+        task_type = str(parameters.get('omni_reference_task_type') or '').strip().lower()
+        if task_type:
+            if not model_id.endswith('-multi'):
+                return f'模型 {model_id} 的 omni_reference_task_type 仅适用于多模态模式'
+            if task_type not in {'reference', 'edit', 'extend', 'auto'}:
+                return f'模型 {model_id} 的 omni_reference_task_type 无效'
+            if task_type in {'edit', 'extend'}:
+                if input_count('source_video') < 1:
+                    return f'模型 {model_id} 的 {task_type} 模式需要 source_video 输入'
+                if parameters.get('aspect_ratio') != 'adaptive':
+                    return f'模型 {model_id} 的 {task_type} 模式需要 aspect_ratio=adaptive'
+            if task_type == 'edit':
+                try:
+                    is_auto_duration = float(parameters.get('duration')) == -1
+                except (TypeError, ValueError):
+                    is_auto_duration = False
+                if not is_auto_duration:
+                    return f'模型 {model_id} 的 edit 模式需要 duration=-1'
     return ''
 
 
@@ -1953,7 +2066,7 @@ def jimeng_profile_from_model_id(model_id: str, node_type: str) -> Dict[str, Any
                 "resolution": {
                     "level": "optional",
                     "type": "enum",
-                    "options": ["480p", "720p"] if is_seedance_25 else (["720p", "1080p", "4k"] if normalized == "seedance2.0_vip" else ["720p"]),
+                    "options": ["480p", "720p", "1080p"] if is_seedance_25 else (["720p", "1080p", "4k"] if normalized == "seedance2.0_vip" else ["720p"]),
                 },
             },
             "request_mapping": {
@@ -2066,6 +2179,15 @@ def agnes_profile_from_model_id(model_id: str, node_type: str) -> Dict[str, Any]
 
 def dynamic_profile_for_model(provider_id: str, model_id: str, node_type: str) -> Optional[Dict[str, Any]]:
     try:
+        if provider_id == "gemini-cli" and node_type == "text_generation" and model_id and model_id != "auto":
+            manifest_path = Path(__file__).parent / "data/model_capabilities/providers/gemini-cli.json"
+            manifest = _laohu_documented_profiles(str(manifest_path), manifest_path.stat().st_mtime_ns)
+            base = next(p for p in manifest["models"] if p["node_type"] == node_type and p["model_id"] == "auto")
+            profile = deepcopy(base)
+            profile.update(model_id=model_id, family_id="gemini-cli", family_name="Antigravity CLI",
+                           variant_id=model_id, variant_name=model_id, display_name=model_id)
+            profile["request_mapping"]["model"] = "--model"
+            return profile
         if provider_id == "codex-cli":
             normalized = str(model_id or "").strip()
             if node_type != "text_generation" or not normalized:
@@ -2124,6 +2246,24 @@ def dynamic_profile_for_model(provider_id: str, model_id: str, node_type: str) -
     except ModelCapabilityError:
         return None
     return None
+
+
+_CREATIVE_TEXT_PARAMETERS = {
+    "lyrics", "style", "style_prompt", "title", "tags", "instruction", "instructions", "description",
+    "negative_prompt", "negativeprompt", "negative_tags", "context_texts", "ssml", "name",
+}
+
+
+def model_content_text_fields(profile, parameters=None):
+    """Creative text already declared by the exact model, excluding IDs and transport settings."""
+    if (profile or {}).get("model_id") == "suno-generation" and parameters is not None and parameters.get("custom") is not True:
+        return {}
+    return {
+        key: spec for key, spec in ((profile or {}).get("parameters") or {}).items()
+        if key.lower() in _CREATIVE_TEXT_PARAMETERS
+        and spec.get("ui_hidden") is not True
+        and spec.get("type") in {"text", "string", "textarea"}
+    }
 
 
 class ModelCapabilityError(ValueError):
@@ -2185,6 +2325,11 @@ def save_provider_catalog_snapshot(
     }
     path = Path(root) / "data" / "model_capabilities" / "snapshots" / f"{safe_provider_id}-catalog.json"
     if safe_provider_id == "ai-money":
+        previous = _read_json(path) if path.exists() else {}
+        if "source_document" in previous:
+            payload["source_document"] = previous["source_document"]
+        if "unclassified_models" in catalog:
+            payload["unclassified_models"] = _unique_strings(catalog["unclassified_models"])
         raw = (catalog or {}).get("source_models")
         if isinstance(raw, list) and raw:
             payload["source_models"] = [{k: item[k] for k in ("id", "object", "created", "owned_by", "supported_endpoint_types") if k in item} for item in raw if isinstance(item, dict) and item.get("id")]
@@ -2192,12 +2337,10 @@ def save_provider_catalog_snapshot(
             from datetime import datetime, timezone
             payload["source_retrieved_at"] = datetime.now(timezone.utc).isoformat()
         elif path.exists():
-            previous = _read_json(path)
             for key in ("source_models", "source_model_count", "source_retrieved_at", "unclassified_models"):
-                if key in previous:
+                if key in previous and key not in payload:
                     payload[key] = previous[key]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(path, payload)
     return path
 
 
@@ -2597,6 +2740,8 @@ class ModelCapabilityRegistry:
                     item["variant_id"] = str(item.get("variant_id") or item.get("operation") or item["model_id"]).strip()
                     item["inputs"] = deepcopy(item.get("inputs") or {})
                     item["parameters"] = deepcopy(item.get("parameters") or {})
+                    for spec in model_content_text_fields(item).values():
+                        spec["ui_model_text_input"] = True
                     item["selection_unavailable_reason"] = generation_visibility_issue(item)
                     item["selectable"] = item["runnable"] and not item["selection_unavailable_reason"]
                     if capability_id == "runninghub":
@@ -2788,6 +2933,7 @@ class ModelCapabilityRegistry:
         input_roles: Optional[Dict[str, int]] = None,
         parameters: Optional[Dict[str, Any]] = None,
         operation: str = "",
+        input_metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         catalog = self.build_catalog(providers)
         provider = next((item for item in catalog["providers"] if item["id"] == provider_id), None)
@@ -2810,6 +2956,7 @@ class ModelCapabilityRegistry:
                     input_counts=input_counts,
                     input_roles=input_roles,
                     parameters=parameters,
+                    input_metadata=input_metadata,
                     operation=str(variant.get("operation") or variant.get("variant_id") or ""),
                 ))
             except ModelCapabilityError as exc:
@@ -2963,6 +3110,12 @@ class ModelCapabilityRegistry:
                 "text": "text",
             }.get(str(key), str(key))
             counts[media_type] = counts.get(media_type, 0) + count
+        if profile.get("model_id") == "flowmusic-generation" and not counts.get("text") and not str(parameters.get("lyrics") or "").strip():
+            raise ModelCapabilityError("FlowMusic 需要填写风格提示词或歌词")
+        if profile.get("model_id") == "suno-generation" and not counts.get("text") and not (
+            parameters.get("custom") is True and parameters.get("instrumental") is True
+        ):
+            raise ModelCapabilityError("Suno 需要填写灵感描述或歌词")
         limits = self._media_limits(profile.get("inputs") or {})
         labels = {"text": "文本", "image": "图片", "video": "视频", "audio": "音频"}
         for media_type, count in counts.items():
@@ -3017,6 +3170,10 @@ class ModelCapabilityRegistry:
             for media_type, role_count in role_media_counts.items():
                 if role_count > counts.get(media_type, 0):
                     raise ModelCapabilityError(f"输入角色数量超过实际{labels.get(media_type, media_type)}输入数量")
+
+        relation_issue = _parameter_relation_issue(profile, parameters, counts, normalized_roles)
+        if relation_issue:
+            raise ModelCapabilityError(relation_issue)
 
         if input_metadata is not None:
             self.validate_input_metadata(profile, input_metadata)

@@ -39,7 +39,7 @@ class ProductionTests(unittest.TestCase):
             self.assertIn(layout, panel)
         self.assertIn(".canvas-production-panel.open", css)
         self.assertIn(".canvas-production-panel.open {opacity:1;visibility:visible;pointer-events:auto;transform:translateY(0);}", css)
-        self.assertNotIn("place-items:center", css[css.index("/* 创作进度沿用价格对比"):])
+        self.assertNotIn("place-items:center", panel)
 
 class ModelClientTests(unittest.TestCase):
     run_js = ProductionTests.run_js

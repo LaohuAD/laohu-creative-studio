@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, create_model
 from starlette.concurrency import run_in_threadpool
 
 from canvas_core.json_store import DataFileError, write_json
+from studio_production_parts import ProductionPart, VideoMeta, episode_track, project_episode, set_episode_parts
 from studio_projects import (
     StudioProjectConflict,
     StudioProjectError,
@@ -51,6 +52,18 @@ DEFAULT_SETTING_CATEGORIES = (
 
 class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class _PromptAssetRef(_StrictModel):
+    media_type: Literal["image", "audio", "video"]
+    slot: int = Field(strict=True, ge=1, le=MAX_ITEMS)
+    asset_id: str = Field(pattern=ID_PATTERN.pattern)
+
+
+def _asset_media_type(category):
+    if not category:
+        return None
+    return {"voice": "audio", "video": "video"}.get(category, "image")
 
 
 class _ChapterBasisRef(_StrictModel):
@@ -183,9 +196,20 @@ _OPT = None
 _SCRIPT_ARG_FIELDS: dict[str, dict[str, tuple[Any, Any]]] = {
     "import_markdown": {"body_markdown": (str, _REQ), "replace": (StrictBool, _REQ)},
     "set_draft": {"body_markdown": (str, _REQ)},
+    "set_creative_notes": {"body_markdown": (str, _REQ)},
     "structure_draft": {"episodes": (list[_EpisodeSpec], _REQ)},
     "restore_draft": {"source_sha256": (str, Field(..., pattern=HASH_PATTERN.pattern)),
                        "replace_structured": (Literal[True], _REQ)},
+    "save_asset_prompt": {"asset_id": (Optional[str], _OPT), "client_ref": (Optional[str], _OPT), "name": (str, Field(min_length=1, max_length=160)),
+                          "category": (Optional[Literal["character", "scene", "prop", "state", "voice", "video"]], _OPT),
+                          "body_markdown": (str, _REQ)},
+    "archive_asset_prompt": {"asset_id": (str, _REQ)},
+    "set_video_prompt": {"episode_id": (str, _REQ), "part_id": (str, _REQ), "body_markdown": (str, _REQ),
+                         "prompt_note": (str, Field(default="", max_length=12000)),
+                         "asset_refs": (list[_PromptAssetRef], Field(default_factory=list, max_length=MAX_ITEMS))},
+    "set_part_working_text": {"episode_id": (str, _REQ), "part_id": (str, _REQ), "body_markdown": (str, _REQ)},
+    "set_production_parts": {"episode_id": (str, _REQ), "parts": (list[ProductionPart], Field(max_length=MAX_ITEMS))},
+    "update_segment_meta": {"segment_id": (str, _REQ), "video_meta": (VideoMeta, _REQ)},
     "set_episode_outline": {"episode_id": (str, _REQ), "body_markdown": (str, _REQ)},
     "create_episode": {"title": (str, _REQ), "after_episode_id": (Optional[str], _OPT), "client_ref": (Optional[str], _OPT)},
     "create_scene": {"episode_id": (str, _REQ), "title": (str, _REQ), "body_markdown": (str, _REQ), "after_scene_id": (Optional[str], _OPT), "client_ref": (Optional[str], _OPT)},
@@ -906,7 +930,8 @@ class StudioManuscriptStore:
             old = preserved.get(index - 1)
             result.append({"id": old.get("id") if old else _new_id("segment"), "order": index,
                            "title": _clean_title(old.get("title"), f"第 {index} 段") if old else f"第 {index} 段",
-                           "start": start, "end": end, "source_sha256": digest})
+                           "start": start, "end": end, "source_sha256": digest,
+                           **({"video_meta": old["video_meta"]} if old and old.get("video_meta") else {})})
         return result
 
     @staticmethod
@@ -1068,7 +1093,7 @@ class StudioManuscriptStore:
             "created_at": _now_ms()})
         new_digest = self._stage_blob(new_body, staged)
         restored_segments = self._segments_from_ranges(new_body, new_digest, [
-            {"id": value["id"], "title": value.get("title"), "start": begin, "end": finish}
+            {**value, "start": begin, "end": finish}
             for value, (begin, finish) in zip(segments, ranges)])
         scene.update({"content_sha256": new_digest, "char_count": len(new_body),
                       "revision": scene_revision + 1, "segments": restored_segments,
@@ -1081,7 +1106,8 @@ class StudioManuscriptStore:
         for index, item in enumerate(specs, 1):
             result.append({"id": item["id"], "order": index,
                            "title": _clean_title(item.get("title"), f"第 {index} 段"),
-                           "start": item["start"], "end": item["end"], "source_sha256": digest})
+                           "start": item["start"], "end": item["end"], "source_sha256": digest,
+                           **({"video_meta": item["video_meta"]} if item.get("video_meta") else {})})
         return result
 
     def _import_script_markdown(self, script: dict[str, Any], body: str, replace: bool, staged: dict[str, bytes]) -> list[str]:
@@ -1254,7 +1280,92 @@ class StudioManuscriptStore:
                        aliases: dict[str, str], staged: dict[str, bytes]) -> tuple[list[str], dict[str, str]]:
         changed: list[str] = []
         created: dict[str, str] = {}
-        if action == "set_episode_outline":
+        if action == "set_production_parts":
+            _, episode = self._script_episode(script, self._resolve(args["episode_id"], aliases, "集 ID"))
+            other_ids = {p["id"] for ep in script["episodes"] if ep is not episode for p in episode_track(ep)}
+            set_episode_parts(episode, args["parts"], other_ids)
+            changed.append(episode["id"])
+        elif action == "save_asset_prompt":
+            assets = script.setdefault("asset_prompts", [])
+            name = args["name"].strip()
+            if not name:
+                raise StudioProjectError("请填写资产名称")
+            if args.get("asset_id") is not None:
+                asset = self._entry(assets, self._resolve(args["asset_id"], aliases, "资产 ID"), "资产")
+            else:
+                if len(assets) >= MAX_ITEMS:
+                    raise StudioProjectError("资产数量已达上限")
+                asset = {"id": _new_id("asset")}
+                assets.append(asset)
+                ref = args.get("client_ref")
+                if ref:
+                    if not ID_PATTERN.fullmatch(ref) or ref in aliases:
+                        raise StudioProjectError("client_ref 无效或重复")
+                    aliases[ref] = asset["id"]
+                created[ref or asset["id"]] = asset["id"]
+            if "category" in args:
+                asset["category"] = args["category"]
+            asset.update(name=name, content_sha256=self._stage_blob(_body(args["body_markdown"]), staged))
+            changed.append(asset["id"])
+        elif action == "archive_asset_prompt":
+            assets = script.get("asset_prompts", [])
+            asset = self._entry(assets, self._resolve(args["asset_id"], aliases, "资产 ID"), "资产")
+            script.setdefault("archive", []).append({"kind": "asset_prompt", "item": asset, "created_at": _now_ms()})
+            assets.remove(asset)
+            changed.append(asset["id"])
+        elif action == "set_part_working_text":
+            _, episode = self._script_episode(script, self._resolve(args["episode_id"], aliases, "集 ID"))
+            part = self._entry(episode_track(episode), args["part_id"], "视频分段")
+            episode.setdefault("part_working_texts", {})[part["id"]] = {
+                "content_sha256": self._stage_blob(_body(args["body_markdown"]), staged),
+                "source_spans": copy.deepcopy(part["source_spans"]),
+            }
+            changed.append(part["id"])
+        elif action == "set_video_prompt":
+            _, episode = self._script_episode(script, self._resolve(args["episode_id"], aliases, "集 ID"))
+            part = self._entry(episode_track(episode), args["part_id"], "视频分段")
+            prompts = episode.setdefault("video_prompts", {})
+            body = _body(args["body_markdown"])
+            previous = prompts.get(part["id"], {})
+            note = _body(args.get("prompt_note", previous.get("prompt_note", "")))
+            refs = previous.get("asset_refs", [])
+            if "asset_refs" in args:
+                active = {a["id"]: a for a in script.get("asset_prompts", [])}
+                previous_slots = {(r["media_type"], r["slot"]): r["asset_id"] for r in refs}
+                refs = []
+                seen = set()
+                for ref in args["asset_refs"]:
+                    media, slot = ref["media_type"], ref["slot"]
+                    key = (media, slot)
+                    if key in seen:
+                        raise StudioProjectError("同一类型的引用编号不能重复")
+                    seen.add(key)
+                    asset_id = self._resolve(ref["asset_id"], aliases, "资产 ID")
+                    if previous_slots.get(key) != asset_id:
+                        asset = active.get(asset_id)
+                        if not asset:
+                            raise StudioProjectNotFound("引用的资产不在当前作品的资产目录中")
+                        if _asset_media_type(asset.get("category")) not in (None, media):
+                            raise StudioProjectError("引用媒体类型与资产分类不符")
+                    refs.append({"media_type": media, "slot": slot, "asset_id": asset_id})
+                refs.sort(key=lambda r: (("image", "audio", "video").index(r["media_type"]), r["slot"]))
+            if body or note or refs:
+                digest = self._stage_blob(body, staged)
+                metadata_changed = note != previous.get("prompt_note", "") or refs != previous.get("asset_refs", [])
+                metadata_only = digest == previous.get("content_sha256") and metadata_changed
+                spans = previous["source_spans"] if metadata_only else part["source_spans"]
+                working_hash = (episode.get("part_working_texts", {}).get(part["id"]) or {}).get("content_sha256")
+                prompts[part["id"]] = {"content_sha256": digest, "prompt_note": note, "asset_refs": refs,
+                                      "source_spans": copy.deepcopy(spans),
+                                      "working_text_sha256": previous.get("working_text_sha256") if metadata_only else working_hash}
+            else:
+                prompts.pop(part["id"], None)
+            changed.append(part["id"])
+        elif action == "update_segment_meta":
+            _, scene, segment = self._segment(script, self._resolve(args["segment_id"], aliases, "分段 ID"))
+            segment["video_meta"] = VideoMeta.model_validate(args["video_meta"]).model_dump(exclude_none=True)
+            changed.extend([scene["id"], segment["id"]])
+        elif action == "set_episode_outline":
             _need_keys(args, {"episode_id", "body_markdown"}, {"episode_id", "body_markdown"})
             episode_id = self._resolve(args["episode_id"], aliases, "集 ID")
             _, episode = self._script_episode(script, episode_id)
@@ -1263,6 +1374,10 @@ class StudioManuscriptStore:
         elif action == "import_markdown":
             _need_keys(args, {"body_markdown", "replace"}, {"body_markdown", "replace"})
             changed.extend(self._import_script_markdown(script, _body(args["body_markdown"]), args["replace"], staged))
+        elif action == "set_creative_notes":
+            body = _body(args["body_markdown"])
+            script["creative_notes_sha256"] = self._stage_blob(body, staged) if body else ""
+            changed.append("creative-notes")
         elif action == "set_draft":
             _need_keys(args, {"body_markdown"}, {"body_markdown"})
             if script.get("state") == "structured" and script.get("episodes"):
@@ -1517,7 +1632,7 @@ class StudioManuscriptStore:
             if len(ranges) != len(old_segments):
                 raise DataFileError("新建分段后的分段边界校验失败；原项目记录已保留。")
             segments = self._segments_from_ranges(new_body, digest, [
-                {"id": value["id"], "title": value.get("title"), "start": start, "end": end}
+                {**value, "start": start, "end": end}
                 for value, (start, end) in zip(old_segments, ranges)])
             scene.update({"content_sha256": digest, "char_count": len(new_body),
                           "revision": int(scene.get("revision", 1)) + 1,
@@ -1669,7 +1784,9 @@ class StudioManuscriptStore:
                 if archive is None:
                     raise StudioProjectNotFound("没有可恢复的剧本条目")
                 kind, item = archive["kind"], archive["item"]
-                if kind == "episode":
+                if kind == "asset_prompt":
+                    collection = script.setdefault("asset_prompts", [])
+                elif kind == "episode":
                     collection = script.setdefault("episodes", [])
                 elif kind == "scene":
                     _, parent = self._script_episode(script, archive.get("parent_id"))
@@ -1717,17 +1834,31 @@ class StudioManuscriptStore:
             for episode in script.get("episodes") or []:
                 scenes = []
                 outline_revision, outline_digest, outline_count, _ = self._outline_state(episode)
+                timing = {}
+                for part in episode_track(episode):
+                    for span in part["source_spans"]:
+                        timing.setdefault(span["scene_id"], []).append((part, span))
                 for scene in episode.get("scenes") or []:
                     segments = scene.get("segments") or []
                     scene_count += 1
                     segment_count += len(segments)
                     char_count += int(scene.get("char_count") or 0)
-                    scenes.append({"id": scene["id"], "title": scene.get("title") or "未命名场次",
+                    timings = timing.get(scene["id"], [])
+                    duration = {}
+                    if timings and all(len(p["source_spans"]) == 1 and p.get("estimate_max_sec") is not None
+                                       and span["scene_sha256"] == scene["content_sha256"] for p, span in timings):
+                        ranges = [span for _, span in timings]
+                        if (ranges[0]["start"] == 0 and ranges[-1]["end"] == scene["char_count"] and
+                                all(a["end"] == b["start"] for a, b in zip(ranges, ranges[1:]))):
+                            duration = {"estimate_sec": [sum(p["estimate_min_sec"] for p, _ in timings),
+                                                         sum(p["estimate_max_sec"] for p, _ in timings)]}
+                    scenes.append({**duration, "id": scene["id"], "title": scene.get("title") or "未命名场次",
                                    "order": scene.get("order", 0), "revision": scene.get("revision", 1),
-                                   "char_count": int(scene.get("char_count") or 0),
+                                   "char_count": int(scene.get("char_count") or 0), "content_sha256": scene.get("content_sha256"),
                                    "segment_state": scene.get("segment_state") or ("structured" if segments else "unsegmented"),
                                    "segments": [{"id": item["id"], "title": item.get("title") or "未命名分段",
-                                                 "order": item.get("order", index), "start": item.get("start"), "end": item.get("end")}
+                                                 "order": item.get("order", index), "start": item.get("start"), "end": item.get("end"),
+                                                 **({"video_meta": item["video_meta"]} if item.get("video_meta") else {})}
                                                 for index, item in enumerate(segments, 1)]})
                 episodes.append({"id": episode["id"], "title": episode.get("title") or "未命名剧集",
                                  "order": episode.get("order", 0), "scenes": scenes,
@@ -1769,8 +1900,76 @@ class StudioManuscriptStore:
                               "content_sha256": digest, "body_markdown": body,
                               "editable_markdown": self._script_editable_text(selected_scene, body),
                               "selected_revision": selected,
+                              "edit_revisions": [scene.get("revision", 1), *sorted({item["revision"]
+                                  for item in scene.get("history", []) if isinstance(item.get("revision"), int)
+                                  and item["revision"] != scene.get("revision", 1)}, reverse=True)],
                               "segments": [{**item, "body_markdown": body[item["start"]:item["end"]]}
                                            for item in selected_segments]}}
+
+    def production_source_status(self, project_id: str) -> dict[str, Any]:
+        """Lightweight source check for open progress panels, without reading body blobs."""
+        with self.projects.lock:
+            record = self._record(project_id, "script")
+            return {"episodes": {ep["id"]: {"scenes": {scene["id"]: scene["content_sha256"]
+                    for scene in ep["scenes"]}, "parts": {part["id"]: part["source_spans"]
+                    for part in episode_track(ep)}} for ep in record["script"].get("episodes", [])}}
+
+    def search_script_scenes(self, project_id: str, query: str) -> dict[str, Any]:
+        needle = query.strip().casefold()
+        with self.projects.lock:
+            record = self._record(project_id, "script")
+            return {"revision": self._revision(record), "scene_ids": [
+                scene["id"] for _, scene in self._all_script_scenes(record["script"])
+                if needle and needle in self._read_blob(scene["content_sha256"]).casefold()]}
+
+    def production_assets(self, project_id: str) -> dict[str, Any]:
+        with self.projects.lock:
+            record = self._record(project_id, "script")
+            return {"project_id": project_id, "revision": self._revision(record), "assets": [
+                {**asset, "category": asset.get("category"), "body_markdown": self._read_blob(asset["content_sha256"])}
+                for asset in record["script"].get("asset_prompts", [])]}
+
+    def production_parts(self, project_id: str) -> dict[str, Any]:
+        with self.projects.lock:
+            record = self._record(project_id, "script")
+            script = record["script"]
+            active = {a["id"]: a for a in script.get("asset_prompts", [])}
+            archived = {entry["item"]["id"]: entry["item"] for entry in script.get("archive", []) if entry.get("kind") == "asset_prompt"}
+            episodes = []
+            for ep in record["script"].get("episodes", []):
+                _, parts = project_episode(ep, self._read_blob)
+                scenes = {scene["id"]: scene for scene in ep["scenes"]}
+                for part in parts:
+                    source_segments = []
+                    for span in part["source_spans"]:
+                        scene = scenes.get(span["scene_id"], {})
+                        numbers = [i for i, seg in enumerate(scene.get("segments", []), 1)
+                                   if seg.get("source_sha256") == span["scene_sha256"]
+                                   and seg["start"] < span["end"] and span["start"] < seg["end"]]
+                        source_segments.append(numbers)
+                    part["source_segment_numbers"] = source_segments
+                    working = ep.get("part_working_texts", {}).get(part["id"])
+                    part["working_body_markdown"] = self._read_blob(working["content_sha256"]) if working else part["body_markdown"]
+                    part["working_text_needs_review"] = bool(working and (
+                        part["status"] == "needs_recheck" or working["source_spans"] != part["source_spans"]))
+                    prompt = ep.get("video_prompts", {}).get(part["id"])
+                    part["video_prompt"] = self._read_blob(prompt["content_sha256"]) if prompt else ""
+                    part["video_prompt_note"] = prompt.get("prompt_note", "") if prompt else ""
+                    part["asset_refs"] = []
+                    for ref in (prompt or {}).get("asset_refs", []):
+                        asset = active.get(ref["asset_id"])
+                        saved = asset or archived.get(ref["asset_id"]) or {}
+                        state = "unavailable" if not asset else "current"
+                        if asset and _asset_media_type(asset.get("category")) not in (None, ref["media_type"]):
+                            state = "category_changed"
+                        part["asset_refs"].append({**ref, "name": saved.get("name", ""), "status": state})
+                    part["video_prompt_needs_review"] = bool(prompt and (
+                        part["status"] != "current" or prompt["source_spans"] != part["source_spans"]
+                        or prompt.get("working_text_sha256") != (working or {}).get("content_sha256")))
+                episodes.append({"id": ep["id"], "title": ep["title"], "parts": parts})
+            return {"project_id": project_id, "revision": self._revision(record), "episodes": episodes,
+                    "reference_assets": [{"id": asset["id"], "name": asset["name"], "category": asset.get("category"),
+                                          "media_type": _asset_media_type(asset.get("category"))} for asset in active.values()]}
 
     def script_import_snapshot(self, project_id: str, source_revision: int, scope: Mapping[str, Any]) -> dict[str, Any]:
         """Return an immutable, hash-checked script selection with codepoint ranges."""
@@ -1780,8 +1979,8 @@ class StudioManuscriptStore:
         if unknown:
             raise StudioProjectError(f"scope 含未知字段：{', '.join(sorted(unknown))}")
         scope_type = str(scope.get("type") or "")
-        if scope_type not in {"project", "episode", "scene", "segments"}:
-            raise StudioProjectError("scope.type 必须是 project、episode、scene 或 segments")
+        if scope_type not in {"project", "episode", "scene", "segments", "parts"}:
+            raise StudioProjectError("scope.type 必须是 project、episode、scene、segments 或 parts")
         ids = scope.get("ids")
         if scope_type == "project":
             if "ids" in scope:
@@ -1808,7 +2007,8 @@ class StudioManuscriptStore:
             scene_ids = {str(scene.get("id") or "") for ep in script.get("episodes") or [] for scene in ep.get("scenes") or []}
             segment_ids = {str(seg.get("id") or "") for ep in script.get("episodes") or []
                            for scene in ep.get("scenes") or [] for seg in scene.get("segments") or []}
-            valid_ids = {"episode": episode_ids, "scene": scene_ids, "segments": segment_ids}
+            part_ids = {p["id"] for ep in script["episodes"] for p in episode_track(ep)}
+            valid_ids = {"parts": part_ids, "episode": episode_ids, "scene": scene_ids, "segments": segment_ids}
             if scope_type != "project" and not requested.issubset(valid_ids[scope_type]):
                 raise StudioProjectNotFound("所选集、场或分段不存在于当前剧本")
 
@@ -1817,6 +2017,31 @@ class StudioManuscriptStore:
             for episode in script.get("episodes") or []:
                 episode_id = str(episode.get("id") or "")
                 if scope_type == "episode" and episode_id not in requested:
+                    continue
+                native = "production_parts" in episode
+                legacy_meta = not native and any(seg.get("video_meta") for scene in episode["scenes"]
+                                                for seg in scene.get("segments", []))
+                if scope_type == "parts" or legacy_meta or (native and scope_type in {"episode", "project"}):
+                    source, parts = project_episode(episode, self._read_blob, include_defaults=scope_type != "parts")
+                    chosen = []
+                    for part in parts:
+                        members = ({span["scene_id"] for span in part["source_spans"]} if scope_type == "scene"
+                                   else set(part.get("legacy_segment_ids", [])) if scope_type == "segments"
+                                   else {part["id"]})
+                        if scope_type in {"parts", "segments", "scene"}:
+                            if not members & requested:
+                                continue
+                            if not members <= requested:
+                                raise StudioProjectConflict("所选范围只包含合并 P 段的一部分，请选完整 P 段后导入。")
+                        chosen.append(part)
+                    for part in chosen:
+                        if part["status"] != "current":
+                            raise StudioProjectConflict({"code": "PART_NEEDS_RECHECK" if part["status"] == "needs_recheck" else "EMPTY_SCRIPT_SEGMENT",
+                                "message": part["title"] + " 的来源已变化或正文为空，请复核后导入。"})
+                    if chosen:
+                        selected_segment_count += len(chosen)
+                        selected_episodes.append({"id": episode_id, "title": episode["title"],
+                            "body_markdown": source, "content_sha256": _digest(source), "segments": chosen})
                     continue
                 scene_rows = []
                 selected_segments = []
@@ -1889,7 +2114,8 @@ class StudioManuscriptStore:
                         "content_sha256": _digest(episode_body), "scenes": scene_rows,
                         "segments": selected_segments})
             if scope_type == "segments":
-                actual = {item["id"] for episode in selected_episodes for item in episode["segments"]}
+                actual = {sid for ep in selected_episodes for item in ep["segments"]
+                          for sid in item.get("legacy_segment_ids", [item["id"]])}
                 if actual != requested:
                     raise StudioProjectNotFound("所选分段不存在或尚未关联到有效来源场次")
             if not selected_episodes or selected_segment_count == 0:
@@ -1904,8 +2130,14 @@ class StudioManuscriptStore:
             record = self._record(str(project_id), "script")
             script = record["script"]
             revision = self._revision(record)
+            if scope == "creative-notes":
+                digest = script.get("creative_notes_sha256") or ""
+                body = self._read_blob(digest) if digest else ""
+                return {"project_id": record["id"], "revision": revision, "scope": scope,
+                        "blocks": [{"id": scope, "content_sha256": digest, "body_markdown": body}],
+                        "has_more": False, "next_cursor": None}
             if scope not in {"root", "episode", "scene", "segment"}:
-                raise StudioProjectError("scope 必须为 root、episode、scene 或 segment")
+                raise StudioProjectError("scope 必须为 root、episode、scene、segment 或 creative-notes")
             page_size = max(1, min(int(limit or DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE))
             offset = _cursor_decode(cursor, revision) if cursor else 0
             if scope == "root" and script.get("state") == "draft":
@@ -3190,6 +3422,34 @@ def create_studio_manuscripts_router(store: StudioManuscriptStore) -> APIRouter:
                           cursor: str = "", limit: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE)):
         try:
             return await run_in_threadpool(store.script_view, project_id, scope, node_id, cursor, limit)
+        except Exception as exc:
+            _raise_manuscript_error(exc)
+
+    @router.get("/api/studio/scripts/{project_id}/scene-search")
+    async def search_script_scenes(project_id: str, q: str = Query(min_length=1, max_length=200)):
+        try:
+            return await run_in_threadpool(store.search_script_scenes, project_id, q)
+        except Exception as exc:
+            _raise_manuscript_error(exc)
+
+    @router.get("/api/studio/scripts/{project_id}/production-source-status")
+    async def production_source_status(project_id: str):
+        try:
+            return await run_in_threadpool(store.production_source_status, project_id)
+        except Exception as exc:
+            _raise_manuscript_error(exc)
+
+    @router.get("/api/studio/scripts/{project_id}/production-assets")
+    async def read_production_assets(project_id: str):
+        try:
+            return await run_in_threadpool(store.production_assets, project_id)
+        except Exception as exc:
+            _raise_manuscript_error(exc)
+
+    @router.get("/api/studio/scripts/{project_id}/production-parts")
+    async def read_production_parts(project_id: str):
+        try:
+            return await run_in_threadpool(store.production_parts, project_id)
         except Exception as exc:
             _raise_manuscript_error(exc)
 

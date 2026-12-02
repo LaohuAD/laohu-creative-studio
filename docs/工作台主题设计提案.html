@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="paper"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>老胡画梦枋 · 工作区试用</title>
+<style>
+*{box-sizing:border-box} [hidden]{display:none!important}
+:root{--bg:#f3eef5;--panel:#fffcff;--ink:#302c41;--muted:#645f72;--edge:#ded5e3;--soft:#eee7f2;--accent:#66458a;--action:#694a87;--on:#fff;--r:15px;--rail:#272038;--shadow:0 6px 24px #3e214711;font:15px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--bg)}
+:root[data-theme=garden]{--bg:#262c22;--panel:#fff8e9;--ink:#292c22;--muted:#5c6052;--edge:#d3cbb8;--soft:#eee8d7;--accent:#52613d;--action:#435132;--r:8px;--rail:#22261c;--shadow:0 4px 20px #15180e20}
+body{margin:0}button,input,textarea,select{font:inherit;color:inherit}button,a{touch-action:manipulation}button{cursor:pointer}button:disabled{opacity:.55;cursor:default}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid #ac7928;outline-offset:3px}
+button{background:transparent;border:0}p,h1,h2,h3,figure{margin:0}a{color:inherit}
+.frame{display:grid;grid-template-columns:197px minmax(0,1fr);min-height:100vh}
+aside.rail{display:flex;flex-direction:column;gap:27px;padding:32px 16px 22px;background:linear-gradient(160deg,var(--rail),#352c43);color:#faf3fc}
+.brand{font-family:"Songti SC",STSong,serif;font-size:26px;font-weight:800;letter-spacing:.03em;white-space:nowrap}
+.nav{display:grid;gap:6px}.nav button,.original{display:flex;align-items:center;gap:11px;text-align:left;padding:10px 12px;color:#e7deed;font-size:14px;border-radius:8px}
+.nav button[aria-pressed=true]{background:#705889;color:white}.nav .badge{margin-left:auto;font-size:12px;font-variant-numeric:tabular-nums}
+.rail footer{margin-top:auto}.original{color:#fff4d9;text-decoration:none}.smallprint{font-size:12px;color:#d9cfdf;padding:5px 12px}
+svg.lucide{width:17px;height:17px;stroke-width:1.7;flex:none}
+main{min-width:0;position:relative}
+.hero{position:relative;min-height:clamp(260px,25vw,380px);padding:22px clamp(20px,3.3vw,54px) 33px;display:flex;flex-direction:column;justify-content:space-between;gap:34px;color:white;background:linear-gradient(90deg,#19152b66,transparent 65%),url("主题试样/月窗画室.webp") center/cover}
+.hero-top{display:flex;align-items:center;justify-content:flex-end;gap:10px}
+.themes{display:inline-flex;align-items:center;gap:3px;padding:3px;background:#201a2de8;color:#f4edf6;border:1px solid #ffffff39;border-radius:20px}
+.themes button{font-size:13px;padding:5px 13px;border-radius:18px}.themes button[aria-pressed=true]{background:#fff4e0;color:#36283e;font-weight:650}
+.hero h1{font:650 clamp(30px,3.4vw,53px)/1.24 "Songti SC",STSong,serif;letter-spacing:.025em;text-shadow:0 1px 8px #19132d}
+.hero-buttons,.toolbar,.row,.tabs,.foot-actions,.dialog-buttons,.inspect-head,.editorbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.hero-buttons{margin-top:20px}.btn,.hero-action,.help-link{display:inline-flex;align-items:center;justify-content:center;gap:7px;border-radius:8px;padding:8px 14px;font-weight:550;font-size:14px;line-height:1.45}
+.hero-action{font-size:15px;padding:12px 20px;color:#3d2630;background:#ffd8a6;box-shadow:0 3px 18px #40232935}
+.hero-action.sub{background:#262236e8;color:#fff7fc;border:1px solid #ffffff63;box-shadow:none}
+.body{padding:clamp(18px,2.7vw,42px) clamp(18px,3.3vw,54px);max-width:1600px;margin:auto}
+.toolbar{justify-content:space-between;margin-bottom:19px}.sectionname{font-size:clamp(22px,2.1vw,32px);letter-spacing:-.02em;line-height:1.3}
+.title-count{font:500 14px/1.4 ui-monospace,monospace;color:var(--muted);margin-left:9px;vertical-align:middle}
+.search{display:flex;align-items:center;gap:8px;background:var(--panel);color:var(--muted);border:1px solid var(--edge);border-radius:22px;padding:7px 14px}
+.search input{background:transparent;border:0;width:clamp(110px,17vw,235px);min-width:0;outline:none}.search:focus-within{outline:2px solid var(--accent)}
+.collection{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(min(100%,248px),1fr));align-items:stretch}
+.card{background:var(--panel);color:var(--ink);border:1px solid var(--edge);border-radius:var(--r);overflow:hidden;min-width:0;display:flex;flex-direction:column;box-shadow:var(--shadow)}
+.card-main{display:flex;flex:1;flex-direction:column;align-items:flex-start;gap:12px;width:100%;text-align:left;padding:21px 21px 13px;min-height:142px;border-radius:var(--r);overflow-wrap:anywhere}
+.card-main:hover h3{color:var(--accent)}.card-main:focus-visible{outline-offset:-4px}
+.info-line,.subtext,.time,.content-label{font-size:12px;color:var(--muted);line-height:1.5}.info-line{display:flex;align-items:center;gap:7px}
+.card-main h3{font-size:clamp(20px,1.8vw,26px);font-weight:690;line-height:1.35;letter-spacing:-.015em}
+.note-text{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:var(--muted);font-size:14px;white-space:pre-line}.time{margin-top:auto;font-variant-numeric:tabular-nums}
+.photo{width:100%;height:150px;object-fit:contain;background:var(--soft);display:block}
+.foot-actions{margin:0 19px;padding:10px 0 13px;border-top:1px solid var(--edge);gap:8px}
+.btn{background:var(--soft);color:var(--accent)}.btn.primary{background:var(--action);color:var(--on)}.btn.quiet{background:none;color:var(--muted)}
+.foot-actions .btn{font-size:13px;padding:6px 9px}.danger{color:#963d36!important}
+.empty{padding:clamp(24px,5vw,65px) 20px;text-align:center;border:1px dashed var(--edge);border-radius:var(--r);background:var(--panel)}
+.empty h3{font-size:25px;margin-bottom:6px}.empty p{color:var(--muted);margin-bottom:16px}
+[data-theme=garden] .frame{background:linear-gradient(90deg,#17221780,#1620170a),url("主题试样/竹影书斋.webp") center/cover fixed}
+[data-theme=garden] aside.rail{background:#171d15eb}[data-theme=garden] .nav button[aria-pressed=true]{background:#526240}
+[data-theme=garden] .hero{background:linear-gradient(90deg,#1d291eaa,transparent 70%);min-height:clamp(210px,21vw,330px)}
+[data-theme=garden] .themes{background:#20271ee8}[data-theme=garden] .hero-action{border-radius:6px;background:#f6e5b8;color:#333720}[data-theme=garden] .hero-action.sub{background:#242e22df;color:#f7f3df}
+[data-theme=garden] .body{margin:0 clamp(12px,2vw,32px) 36px;padding:clamp(16px,2.3vw,32px);background:#20291fe8;border:1px solid #d9debd40;border-radius:17px;color:#fbf5dd}
+[data-theme=garden] .title-count{color:#d2d8bd}[data-theme=garden] .sectionname,[data-theme=garden] .card h3{font-family:"Songti SC",STSong,serif}
+[data-theme=garden] .collection{display:flex;flex-direction:column;gap:8px}
+[data-theme=garden] .card{display:grid;grid-template-columns:minmax(0,1fr) auto}
+[data-theme=garden] .card-main{min-height:100px;gap:4px;padding:13px 18px}[data-theme=garden] .foot-actions{align-self:center;border:0;border-left:1px solid var(--edge);padding-left:12px;margin:12px}
+[data-theme=garden] .photo{height:100px;grid-column:1/-1}
+.editorbar{margin-bottom:18px}.workspace{display:grid;grid-template-columns:minmax(160px,.62fr) minmax(0,1.65fr);gap:16px}
+.panel,.empty,.editorbar .btn{color:var(--ink)}.panel{background:var(--panel);border:1px solid var(--edge);padding:clamp(16px,2.2vw,28px);border-radius:var(--r);min-width:0}
+.panel h2{font-size:21px;margin-bottom:12px}.panel h3{font-size:24px;overflow-wrap:anywhere}.panel select,.panel textarea,dialog input{display:block;width:100%;padding:10px 12px;color:var(--ink);background:var(--panel);border:1px solid var(--edge);border-radius:7px;margin:10px 0}
+.panel textarea{min-height:130px;resize:vertical}.inspect-head{justify-content:space-between;align-items:flex-start}.pane-title{margin:0 0 20px;overflow-wrap:anywhere}.editor-photo{max-width:100%;max-height:280px;display:block;object-fit:contain}.nodes li{margin:6px 0}
+[data-theme=garden] .workspace{grid-template-columns:minmax(0,1.65fr) minmax(160px,.62fr)}[data-theme=garden] .workspace>.directory{grid-column:2;grid-row:1}
+dialog{color:var(--ink);background:var(--panel);border:1px solid var(--edge);border-radius:15px;box-shadow:0 22px 90px #0004;padding:24px;width:min(420px,92vw)}dialog::backdrop{background:#15132480}dialog h2{margin:0 0 12px}.dialog-buttons{justify-content:flex-end;margin-top:18px}
+.status{font-size:13px;color:var(--accent);min-height:1.5em;margin-top:8px}
+@media(prefers-reduced-motion:no-preference){.btn,.hero-action{transition:background-color .12s,transform .12s}.btn:active,.hero-action:active{transform:translateY(1px)}.appear{animation:arrive .18s ease-out}@keyframes arrive{from{opacity:.55;transform:translateY(4px)}to{opacity:1;transform:none}}}
+@media(max-width:850px){.frame{grid-template-columns:155px minmax(0,1fr)}aside.rail{padding:22px 10px}.brand{font-size:22px}.foot-actions{gap:3px}}
+@media(max-width:650px){.frame{display:block}aside.rail{padding:9px 12px;gap:9px;flex-direction:row;align-items:center}.brand{font-size:18px}.nav{display:flex;flex:1;justify-content:flex-end;gap:2px}.nav button{font-size:12px;padding:6px;gap:3px}.nav .badge,.nav svg,aside.rail footer{display:none}.hero,[data-theme=garden] .hero{min-height:225px;padding:11px 16px 22px;background-position:62% center}.hero h1{font-size:30px}.hero-buttons{margin-top:12px;gap:7px}.hero-action{padding:9px 12px}.toolbar{align-items:start}.search{max-width:100%}.collection{grid-template-columns:1fr}[data-theme=garden] .card{display:flex}[data-theme=garden] .foot-actions{align-self:stretch;border-left:0;border-top:1px solid var(--edge);margin:0 14px;padding:8px 0}.workspace,[data-theme=garden] .workspace{display:flex;flex-direction:column}.body{padding:20px 14px}.card-main{min-height:110px}.mobile-ref{display:inline-flex!important}}
+.mobile-ref{display:none;color:white;background:#211e23ca;padding:5px 9px;border-radius:12px;font-size:12px;text-decoration:none}
+:root[data-theme=paper] {
+  --bg:#f8f3eb;--rail:#f4ece0;--panel:#fffcf7;--ink:#332b33;--muted:#706372;--edge:#dcd0c7;--soft:#eee3ed;--accent:#704675;--action:#704675;--r:11px;--shadow:0 2px 5px #4b334009;
+  --letter:"Kaiti SC","STKaiti","Songti SC",STSong,serif;
+}
+[data-theme=paper] {
+  & .frame {grid-template-columns:clamp(170px,17vw,250px) minmax(0,1fr)}
+  & aside.rail {background:var(--rail);border-right:1px solid var(--edge);color:var(--ink);padding-top:48px}
+  & .brand {font:700 clamp(22px,2.3vw,34px)/1.3 var(--letter);padding:0 10px}
+  & .brand::after {content:"";display:block;background:#d9b75f;width:36px;height:3px;margin:9px 0;border-radius:65%;transform:rotate(-6deg)}
+  & .nav button,& .original,& .smallprint {color:var(--muted)}
+  & .nav button[aria-pressed=true] {background:#e9dceb;color:#56365c}
+  & main {width:100%;max-width:1320px;margin:auto;align-self:start;padding:0 clamp(18px,4vw,72px) 40px}
+  & .hero {min-height:0;padding:26px 0 18px;gap:20px;border-bottom:1px solid var(--edge);color:var(--ink);background:none}
+  & .hero-top {min-height:26px}
+  & .themes {background:var(--panel);color:var(--muted);border:1px solid var(--edge)}
+  & .themes button[aria-pressed=true] {background:var(--soft);color:var(--accent)}
+  & .hero>div:last-child {background:url("主题试样/atelier-window.webp") right center / auto 180px no-repeat}
+  & .hero h1 {display:table;position:relative;margin:6px 0 30px;font:700 clamp(46px,5vw,74px)/1.2 var(--letter);color:var(--ink);text-shadow:none}
+  & .hero h1::after {position:absolute;content:"";bottom:3px;right:-.12em;width:1.1em;height:5px;background:#edc25a;border-radius:100% 10% 80% 20%;transform:rotate(-6deg)}
+  & .hero-action {background:var(--action);color:white;box-shadow:none;border-radius:7px}
+  & .hero-action.sub {background:var(--panel);color:var(--ink);border:1px solid var(--edge)}
+  & .body {padding:24px 0}
+  & .sectionname,& .card-main h3,& #kind {font-family:var(--letter)}
+  & .sectionname {font-size:24px}
+  & .search {border-radius:7px}
+  & .collection {grid-template-columns:minmax(0,1fr);gap:10px}
+  & .card {display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;padding:16px 20px;column-gap:17px;transition:border-color .15s}
+  & .card:hover,& .card:focus-within {border-color:var(--accent)}
+  & .card-mark {display:grid;place-items:center;width:45px;height:45px;border-radius:12px;background:var(--soft);color:var(--accent)}
+  & .card-mark svg {width:23px;height:23px}
+  & .photo {width:52px;height:52px;grid-column:1;grid-row:1;object-fit:contain}
+  & .card-main {min-height:0;gap:3px;padding:0}
+  & .card h3 {order:-1;font-size:22px}
+  & .foot-actions {margin:0;padding:0;border:0}
+  & .foot-actions button:first-child {background:var(--action);color:white;padding:8px 13px}
+  & .card:has(.photo) .card-mark {display:none}
+  & .editorbar {margin-bottom:14px}
+  & .pane-title {font-size:clamp(24px,3.1vw,42px);margin-bottom:16px}
+  & .workspace {background:radial-gradient(#d1c6ba 0.75px,transparent 1px) 0 0 / 21px 21px,var(--panel);border:1px solid var(--edge);border-radius:12px;min-height:54vh;padding:clamp(13px,2vw,28px);align-items:start}
+  & .panel {background:var(--panel)}
+  & #editor[data-blank=true] .workspace {display:grid;align-items:center;justify-items:center}
+  & #editor[data-blank=true] .workspace {grid-template-columns:1fr}
+  & #editor[data-blank=true] .directory {display:none}
+  & #editor[data-blank=true] .panel:not(.directory) {background:transparent;border:0;text-align:center}
+  & #editor[data-blank=true] .inspect-head {flex-direction:column;align-items:center;gap:13px}
+  & #editor[data-blank=true] .inspect-head::before {content:"";width:86px;height:54px;background:url("主题试样/atelier-window.webp") center/contain no-repeat}
+  & #editor[data-blank=true] #description {margin-top:12px}
+  & #editor[data-blank=true] #add {background:var(--action);color:white}
+  & main:has(#editor:not([hidden])) .hero>div:last-child {display:none}
+  & .mobile-ref {background:var(--soft);color:var(--accent)}
+}
+html:not([data-theme=paper]) .card-mark {display:none}
+@media(max-width:700px){
+ [data-theme=paper] {
+  & .frame {display:block}
+  & aside.rail {padding:9px 12px;border:0;border-bottom:1px solid var(--edge);flex-direction:row;align-items:center}
+  & .brand {font-size:18px;padding:0}
+  & .brand::after {display:none}
+  & main {padding-inline:14px}
+  & .hero {padding-top:12px;gap:10px}
+  & .hero>div:last-child {background-size:auto 110px}
+  & .hero h1 {font-size:43px;margin-bottom:24px}
+  & .themes button {font-size:12px;padding:5px 8px}
+  & .hero-top {justify-content:space-between}
+  & .card {grid-template-columns:34px minmax(0,1fr);gap:7px 12px;padding:14px}
+  & .card-mark {width:34px;height:36px}
+  & .card-main h3 {font-size:19px}
+  & .foot-actions {grid-column:2}
+  & .workspace {grid-template-columns:1fr}
+  & .photo {width:34px;height:38px}
+ }
+}
+</style>
+<body><div class="frame"><aside class="rail"><div class="brand">老胡画梦枋</div><nav class="nav" aria-label="作品范围"><button data-view="sample" aria-pressed="true"><i data-lucide="library"></i>示例作品<span class="badge"></span></button><button data-view="mine" aria-pressed="false"><i data-lucide="notebook-pen"></i>我的试用<span class="badge"></span></button></nav><footer><a class="original" target="_blank" rel="noopener"><i data-lucide="image"></i>查看生图原稿 ↗</a><p class="smallprint">本页为交互样稿。试用内容仅在当前页面保留。</p></footer></aside><main>
+<header class="hero"><div class="hero-top"><a class="mobile-ref" target="_blank" rel="noopener">原稿 ↗</a><div class="themes" role="group" aria-label="主题"><button data-skin="paper" aria-pressed="false">紫墨纸窗</button><button data-skin="moon" aria-pressed="true">月窗画室</button><button data-skin="garden" aria-pressed="false">竹影书斋</button></div></div><div><h1 id="headline"></h1><div class="hero-buttons"><button class="hero-action" id="create"><i data-lucide="plus"></i>新建画布</button><button class="hero-action sub" id="find"><i data-lucide="search"></i>查找作品</button></div></div></header>
+<div class="body"><section id="library"><div class="toolbar"><h2 class="sectionname"><span id="view-title"></span><span class="title-count"></span></h2><label class="search"><i data-lucide="search"></i><input type="search" id="search" placeholder="搜索作品名称" aria-label="搜索作品名称"></label></div><div class="collection"></div><div class="empty" id="empty" hidden><h3></h3><p></p><button class="btn primary"></button></div></section>
+<section id="editor" hidden><div class="editorbar"><button id="back" class="btn">← 返回作品</button></div><h2 class="pane-title sectionname"></h2><div class="workspace"><div class="panel directory"><h2>画布内容</h2><label for="nodes" class="content-label">选择节点</label><select id="nodes"></select><p class="subtext" id="node-count"></p></div><div class="panel"><div class="inspect-head"><h3 id="kind"></h3><div class="row"><button id="add" class="btn">＋ 添加文字素材</button><button id="upload" class="btn">添加图片素材</button><input id="file" type="file" accept="image/*" hidden></div></div><p class="subtext" id="description"></p><div id="text-edit" hidden><label class="content-label" for="draft">素材文字</label><textarea id="draft" placeholder="在这里写下第一段素材"></textarea><button id="save" class="btn primary">保存文字</button></div><img id="photo" class="editor-photo" alt="添加的图片素材" hidden><p id="feedback" role="status" class="status"></p></div></div></section>
+</div></main></div>
+<dialog id="name-dialog"><form id="name-form"><h2 id="dialog-heading"></h2><label for="name">作品名称</label><input id="name" required autocomplete="off"><p class="subtext">此操作仅作用于当前试用页面，刷新后会重置。</p><div class="dialog-buttons"><button type="button" id="cancel" class="btn quiet">取消</button><button id="confirm" class="btn primary">创建</button></div></form></dialog>
+<script src="../static/vendor/js/lucide.js"></script><script>
+const samples = [{"id":"sample-0","title":"新画布项目","date":"2026/11/18 09:24","nodes":["图片生成","图片生成","图片生成"],"edges":[[1,2]]},{"id":"sample-1","title":"五层蛋糕｜AI博主口播对比","date":"2026/11/18 08:46","nodes":["AI 应用","AI 应用","AI 应用","AI 应用","AI 应用","AI 应用","AI 应用","AI 应用","AI 应用","AI 应用","AI 应用","AI 应用","AI 应用","AI 应用","AI 应用","AI 应用","AI 应用","AI 应用"],"edges":[]},{"id":"sample-2","title":"智能画布 19:19","date":"2026/10/05 10:22","nodes":["图片生成","文本生成","素材","图片生成","图片生成","图片生成","素材","图片生成","图片生成","图片生成","图片生成","图片生成","文本生成","AI 应用","素材","图片生成","素材","工作流","AI 应用","素材","AI 应用","素材","素材","图片生成","素材","图片生成","文本生成","素材","音乐生成","文本生成","图片生成","素材","素材","素材","图片生成","图片生成","图片生成","AI 应用","图片对比","素材","AI 应用","图片对比","视频生成","素材","音乐生成","音乐生成","图片生成","视频生成","AI 应用","图片生成","图片生成","图片生成","视频生成","素材","角度控制","素材","素材","AI 应用","工作流","AI 应用","视频生成","文本生成","视频生成","图片生成","图片生成","视频生成","音频生成","音乐生成","视频生成","视频生成","视频生成","视频生成","素材","音乐生成","素材","素材","素材","AI 应用","图片生成","素材"],"edges":[[2,0],[3,5],[3,4],[4,5],[6,4],[3,7],[7,8],[3,8],[3,9],[7,9],[3,10],[4,10],[5,11],[5,10],[3,11],[4,11],[10,12],[7,12],[3,15],[4,15],[5,15],[10,13],[11,23],[24,23],[27,28],[0,20],[21,20],[0,29],[19,29],[31,30],[32,30],[33,30],[29,20],[6,35],[2,36],[36,37],[36,38],[37,38],[39,40],[39,41],[40,41],[40,43],[39,52],[36,54],[54,55],[54,56],[2,59],[2,27],[30,60],[32,62],[33,62],[32,64],[32,68],[33,68],[32,69],[33,69],[32,70],[33,70],[32,71],[33,71],[12,34],[12,15],[12,10],[12,14],[12,3],[12,5],[12,6],[24,33],[24,32],[72,10],[72,11],[72,3],[16,15],[16,10],[16,11],[16,4],[16,7]]}];
+const $ = selector => document.querySelector(selector);
+const worksets = { sample:samples, mine:[] };
+const names = { sample:'示例作品', mine:'我的试用' };
+const queries = { sample:'', mine:'' };
+const remembered = new Map();
+const drafts = new WeakMap();
+let view='sample', active=null, nodeIndex=0, renaming=null, sequence=0, uploadTo=null;
+const pictureURLs=[];
+const skins = {
+  paper:{headline:'画布',reference:'纸窗作品目录.webp'},
+  moon:{headline:'今天，在画布上做什么梦？',reference:'月窗原稿.webp'},
+  garden:{headline:'欢迎回到老胡画梦枋',reference:'竹影原稿.webp'}
+};
+function chooseSkin(skin){
+  document.documentElement.dataset.theme=skin;
+  $('#headline').textContent=skins[skin].headline;
+  document.querySelectorAll('[data-skin]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.skin===skin)));
+  syncReference();
+}
+document.querySelectorAll('[data-skin]').forEach(b=>b.onclick=()=>chooseSkin(b.dataset.skin));
+function syncReference(){
+  const skin=document.documentElement.dataset.theme;
+  const file=skin==='paper'&&active&&!active.nodes.length?'纸窗空白画布.webp':skins[skin].reference;
+  document.querySelectorAll('.original,.mobile-ref').forEach(link=>link.href='主题试样/'+file);
+}
+function makeButton(label,className,action){
+  const b=document.createElement('button');b.type='button';b.className=className;b.textContent=label;b.onclick=action;return b;
+}
+function textElement(tag,cl,text){
+  const el=document.createElement(tag);el.className=cl;el.textContent=text;return el;
+}
+function timestamp(){return new Intl.DateTimeFormat('sv-SE',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).format(new Date()).replaceAll('-','/');}
+function count(w){return w.nodes.length+' 个节点 · '+w.edges.length+' 条连线';}
+function savedItem(w,kind){return (w.materials||[]).findLast(m=>m.kind===kind && (kind!=='text'||m.text.trim()));}
+function showLibrary(next=view,focusId){
+  if(active) remembered.set(active.id,nodeIndex);
+  view=next;active=null;syncReference();$('#editor').hidden=true;$('#library').hidden=false;
+  $('#search').value=queries[view];renderList();
+  if(focusId) document.getElementById('open-'+focusId)?.focus();
+}
+function renderList(){
+  const items=worksets[view];
+  const query=queries[view].trim().toLocaleLowerCase();
+  const matching=items.filter(w=>w.title.toLocaleLowerCase().includes(query));
+  $('#view-title').textContent=names[view];$('.title-count').textContent=items.length;
+  document.querySelectorAll('[data-view]').forEach(b=>{
+    b.setAttribute('aria-pressed',String(b.dataset.view===view));
+    b.querySelector('.badge').textContent=worksets[b.dataset.view].length;
+  });
+  const frag=document.createDocumentFragment();
+  for(const w of matching){
+    const card=document.createElement('article');card.className='card';card.dataset.work=w.id;
+    const mark=document.createElement('span');mark.className='card-mark';mark.setAttribute('aria-hidden','true');
+    const icon=document.createElement('i');icon.dataset.lucide='layers-3';mark.append(icon);card.append(mark);
+    const pic=savedItem(w,'image');
+    if(pic){const img=document.createElement('img');img.className='photo';img.src=pic.url;img.alt=pic.name;card.append(img);}
+    const head=makeButton('','card-main',()=>openWork(w));
+    head.setAttribute('aria-label','打开 '+w.title);
+    head.append(textElement('span','info-line',w.nodes.length?'画布　·　'+count(w):'空画布'));
+    head.append(textElement('h3','',w.title));
+    const writing=savedItem(w,'text');
+    if(writing)head.append(textElement('span','note-text',writing.text));
+    head.append(textElement('time','time','最近更新　'+w.date));
+    const foot=document.createElement('div');foot.className='foot-actions';
+    const open=makeButton('打开项目 ↗','btn',()=>openWork(w));open.id='open-'+w.id;
+    foot.append(open,makeButton('改名','btn quiet',()=>showName(w)));
+    card.append(head,foot);frag.append(card);
+  }
+  $('.collection').replaceChildren(frag);window.lucide?.createIcons({root:$('.collection')});
+  $('#empty').hidden=!!matching.length;
+  if(!matching.length){
+    $('#empty h3').textContent=query?'没有找到这件作品':'这里是你的试用空间';
+    $('#empty p').textContent=query?'换个关键词，或清除搜索查看全部。':'给第一张画布起个名字，就可以开始记录素材。';
+    const b=$('#empty button');b.textContent=query?'清除搜索':'＋ 新建第一张画布';
+    b.onclick=query?()=>{queries[view]='';showLibrary();$('#search').focus();}:()=>showName(null);
+  }
+}
+document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>showLibrary(b.dataset.view));
+$('#search').oninput=e=>{queries[view]=e.target.value;renderList();};
+$('#find').onclick=()=>{showLibrary();$('#search').focus();};
+function showName(work){
+  renaming=work;$('#dialog-heading').textContent=work?'重命名作品':'新建试用画布';
+  $('#confirm').textContent=work?'保存名称':'创建画布';
+  const input=$('#name');input.value=work?.title||'';input.setCustomValidity('');
+  $('#name-dialog').showModal();input.focus();input.select();
+}
+$('#create').onclick=()=>showName(null);
+$('#cancel').onclick=()=>$('#name-dialog').close();
+$('#name').oninput=()=>$('#name').setCustomValidity('');
+$('#name-form').onsubmit=e=>{
+  e.preventDefault();
+  const title=$('#name').value.trim();
+  if(!title){$('#name').setCustomValidity('请输入作品名称');$('#name').reportValidity();return;}
+  $('#name-dialog').close();
+  if(renaming){renaming.title=title;renaming.date=timestamp();showLibrary(view,renaming.id);return;}
+  const w={id:'trial-'+(++sequence),title,date:timestamp(),nodes:[],edges:[],materials:[]};
+  worksets.mine.unshift(w);queries.mine='';showLibrary('mine',w.id);
+};
+function openWork(w){
+  active=w;nodeIndex=Math.min(remembered.get(w.id)||0,Math.max(0,w.nodes.length-1));
+  $('#library').hidden=true;$('#editor').hidden=false;$('#editor').classList.add('appear');
+  $('.pane-title').textContent=w.title;$('#feedback').textContent='';updateEditor();$('#back').focus();
+}
+$('#back').onclick=()=>{const id=active.id;$('#editor').classList.remove('appear');showLibrary(view,id);};
+function material(){return active?.materials?.find(m=>m.index===nodeIndex);}
+function updateEditor(){
+  const w=active, m=material(),pick=$('#nodes');
+  $('#editor').dataset.blank=String(!w.nodes.length);syncReference();
+  pick.replaceChildren(...w.nodes.map((kind,i)=>new Option((i+1)+'　'+kind,i)));
+  pick.disabled=!w.nodes.length;pick.value=String(nodeIndex);
+  $('#node-count').textContent=count(w);
+  $('#kind').textContent=w.nodes[nodeIndex]||'从一份素材开始';
+  $('#description').textContent=!w.nodes.length?'0 个节点 · 0 条连线':m?.kind==='image'?m.name:m?'':('输入连线 '+w.edges.filter(e=>e[1]===nodeIndex).length+' 条　·　输出连线 '+w.edges.filter(e=>e[0]===nodeIndex).length+' 条');
+  $('#text-edit').hidden=m?.kind!=='text';
+  if(m?.kind==='text')$('#draft').value=drafts.get(m)??m.text;
+  const pic=$('#photo');pic.hidden=m?.kind!=='image';
+  if(m?.kind==='image'){pic.src=m.url;pic.alt=m.name;}else{pic.removeAttribute('src');}
+}
+$('#nodes').onchange=e=>{nodeIndex=Number(e.target.value);$('#feedback').textContent='';updateEditor();};
+function appendMaterial(w,m){
+  m.index=w.nodes.length;(w.materials??=[]).push(m);w.nodes.push(m.kind==='text'?'文字素材':'图片素材');w.date=timestamp();
+  if(active===w){nodeIndex=m.index;$('#feedback').textContent='';updateEditor();}
+}
+$('#add').onclick=()=>{appendMaterial(active,{kind:'text',text:''});$('#draft').focus();};
+$('#draft').oninput=e=>{drafts.set(material(),e.target.value);$('#feedback').textContent='草稿尚未保存';};
+$('#save').onclick=()=>{const m=material();m.text=$('#draft').value;drafts.delete(m);active.date=timestamp();$('#feedback').textContent='已保存到此页的试用作品';};
+$('#upload').onclick=()=>{uploadTo=active;$('#file').value='';$('#file').click();};
+$('#file').onchange=async e=>{
+  const file=e.target.files[0],target=uploadTo;
+  if(!file||!target)return;
+  const url=URL.createObjectURL(file);
+  try{const img=new Image();img.src=url;await img.decode();}
+  catch{URL.revokeObjectURL(url);if(active===target)$('#feedback').textContent='这张图片无法读取，请重新选择。';return;}
+  pictureURLs.push(url);appendMaterial(target,{kind:'image',url,name:file.name});
+};
+window.addEventListener('pagehide',e=>{if(!e.persisted)pictureURLs.forEach(url=>URL.revokeObjectURL(url));});
+window.lucide?.createIcons({attrs:{'aria-hidden':'true'}});
+chooseSkin('paper');showLibrary();
+</script></body></html>

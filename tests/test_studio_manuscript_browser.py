@@ -247,6 +247,9 @@ def apply_fixture_command(fixture, module, action, args):
         return changed, created
     if module == "script":
         script = fixture["script"]
+        if action == "set_creative_notes":
+            script["creative_notes"] = args["body_markdown"]
+            return ["creative-notes"], {}
         if action == "set_episode_outline":
             episode = script_episode(fixture, args["episode_id"])
             if not episode: raise AssertionError("missing target episode")
@@ -637,10 +640,10 @@ class StudioManuscriptBrowserTests(unittest.TestCase):
                         return
                     if path.startswith("/api/studio/projects/") and path.endswith("/connection"):
                         project_id = path.split("/")[4]
-                        self._json(200, {"text": f"fixture connection for {project_id}; module={query.get('module', [''])[0]}"})
+                        self._json(200, {"project_id":project_id, "module":query.get("module", [""])[0], "text": f"fixture connection for {project_id}; module={query.get('module', [''])[0]}"})
                         return
                     if path == "/api/studio/modules/script/preparation" or path == "/api/studio/modules/novel/preparation":
-                        self._json(200, {"text": "fixture preparation instructions"})
+                        self._json(200, {"module":path.split("/")[4], "text": "fixture preparation instructions"})
                         return
                     parts = path.strip("/").split("/")
                     if len(parts) >= 4 and parts[:3] == ["api", "studio", "scripts"] and parts[3] == "script-fixture":
@@ -672,7 +675,9 @@ class StudioManuscriptBrowserTests(unittest.TestCase):
                             scope = (query.get("scope") or ["root"])[0]
                             node_id = (query.get("node_id") or [""])[0]
                             all_scenes = [(episode, scene) for episode in script["episodes"] for scene in episode["scenes"]]
-                            if scope == "root" and script["state"] == "draft":
+                            if scope == "creative-notes":
+                                blocks = [{"id": scope, "body_markdown": script.get("creative_notes", "")}]
+                            elif scope == "root" and script["state"] == "draft":
                                 blocks = [{"id": "script-draft", "body_markdown": script["draft"]}]
                             elif scope == "segment":
                                 episode, scene, segment = script_segment(fixture, node_id)
@@ -799,6 +804,10 @@ class StudioManuscriptBrowserTests(unittest.TestCase):
                 payload = json.loads(self.rfile.read(length) or b"{}")
                 with fixture["lock"]:
                     generation_prefixes = ("/api/studio/scripts/script-fixture/generations", "/api/studio/novels/novel-fixture/generations")
+                    if any(path == prefix + "/estimate" for prefix in generation_prefixes):
+                        self._json(200, {"estimate_available": True, "amount": 0.1234,
+                                         "currency": "CNY", "approximate": True, "basis": "quote"})
+                        return
                     if path in generation_prefixes:
                         module = "script" if "/scripts/" in path else "novel"
                         module_id = module
@@ -1072,6 +1081,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
     def set_inline_text(cls, page, key, value, composing=False):
         encoded_key = json.dumps(key)
         encoded_value = json.dumps(value, ensure_ascii=False)
+        cls.wait(page, "[...document.querySelectorAll('.sm-inline-input')].some(x=>x.dataset.inlineKey===" + encoded_key + ")")
         cls.evaluate(page, "(()=>{const field=[...document.querySelectorAll('.sm-inline-input')].find(x=>x.dataset.inlineKey===" + encoded_key + ");if(!field)throw new Error('inline field missing: '+" + encoded_key + ");field.value=" + encoded_value + ";field.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:" + encoded_value + ",isComposing:" + ("true" if composing else "false") + "}));})()")
 
     @classmethod
@@ -1158,80 +1168,230 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
             self.fixture["lock"] = lock
         self.reset_test_origin_storage("zh")
 
-    def test_script_text_optimization_recovers_preview_and_applies_explicitly(self):
+    def test_asset_copy_feedback_resets_and_allows_repeat(self):
+        page = self.new_page(f"http://127.0.0.1:{self.port}/static/script.html?id=script-fixture")
+        self.wait(page, "document.querySelector('.sm-inline-input')")
+        self.evaluate(page, """(()=>{
+            const original=window.fetch.bind(window);
+            window.fetch=(url,options)=>String(url).endsWith('/production-assets')
+                ?Promise.resolve(Response.json({revision:1,assets:[{id:'ticket',category:'prop',name:'戏票',body_markdown:'褪色的纸边'}]}))
+                :original(url,options);
+            document.querySelector('[data-view=assets]').click();
+        })()""")
+        self.wait(page, "document.querySelector('[data-copy=ticket]')")
+        button = "document.querySelector('[data-copy=ticket]')"
+        for _ in range(2):
+            self.evaluate(page, f"window.__studioManuscriptClipboard='';{button}.click()")
+            self.wait(page, f"{button}.textContent==='已复制' && window.__studioManuscriptClipboard==='褪色的纸边'")
+        self.wait(page, f"{button}.textContent==='复制提示词'")
+        self.evaluate(page, f"navigator.clipboard.writeText=async()=>{{throw Error('denied')}};{button}.click()")
+        self.wait(page, f"{button}.textContent.includes('复制失败')")
+        self.wait(page, f"{button}.textContent==='复制提示词'")
+
+    def test_production_inline_edits_and_asset_reference_navigation(self):
+        page = self.new_page(f"http://127.0.0.1:{self.port}/static/script.html?id=script-fixture")
+        self.wait(page, "document.querySelector('.sm-script-input .sm-inline-input')")
+        self.evaluate(page, """(()=>{
+            const original=window.fetch.bind(window);
+            const assets=[{id:'wrong',name:'小红',category:'scene',body_markdown:'场景。'},
+                         {id:'red',name:'小红',category:'character',body_markdown:'人物。'}];
+            const part={id:'p1',part_code:'P01',scene_titles:[],source_spans:[],body_markdown:'原文。',
+                video_prompt:'图片1的小红说话。',video_prompt_note:'创作说明',asset_refs:[{asset_id:'red',name:'小红',media_type:'image',slot:1,status:'current'}]};
+            let revision=1;window.testWrites=[];
+            window.fetch=(url,options)=>{
+                if(String(url).endsWith('/production-parts'))return Promise.resolve(Response.json({revision,reference_assets:assets,
+                    episodes:[{id:'ep',title:'第一集',parts:[part]}]}));
+                if(String(url).endsWith('/production-assets'))return Promise.resolve(Response.json({revision,assets}));
+                if(String(url).endsWith('/commands') && options?.method==='POST'){
+                    const req=JSON.parse(options.body);
+                    window.testWrites.push(req);
+                    if(req.expected_revision!==revision)return Promise.resolve(Response.json({detail:'Conflict'},{status:409}));
+                    if(req.action==='set_video_prompt')part.video_prompt=req.args.body_markdown;
+                    if(req.action==='save_asset_prompt')assets.find(a=>a.id===req.args.asset_id).body_markdown=req.args.body_markdown;
+                    if(req.action==='set_part_working_text')part.working_body_markdown=req.args.body_markdown;
+                    return Promise.resolve(Response.json({revision:++revision,status:'succeeded',project_id:'script-fixture',
+                        request_id:req.request_id,changed_ids:[]}));
+                }
+                return original(url,options);
+            };
+            document.querySelector('[data-view=prompts]').click();
+        })()""")
+        body = "smPartsReader.querySelector('textarea')"
+        self.wait(page, "smPartsReader.querySelector('[data-ref-asset=red]')")
+        self.assertFalse(self.evaluate(page, "!!document.querySelector('#smPromptDialog,#smAssetAdd,[data-refs],[data-edit],[data-archive]')"))
+        def type_body(value):
+            self.evaluate(page, f"{body}.value={json.dumps(value)};{body}.dispatchEvent(new Event('input',{{bubbles:true}}))")
+        type_body("改用图片1。")
+        self.evaluate(page, "smPartsReader.querySelector('[data-copy]').click()")
+        self.wait(page, "window.__studioManuscriptClipboard==='改用图片1。'")
+        self.evaluate(page, "smPartsReader.querySelector('[data-ref-asset=red]').click()")
+        self.wait(page, "document.body.dataset.scriptView==='assets'")
+        self.assertEqual(self.evaluate(page, body+".value"), "人物。")
+        self.assertTrue(self.evaluate(page, "!!smPartsReader.querySelector('header [data-copy=red]') && !!smPartsNav.querySelector('[data-node-id=red][aria-current]')"))
+        type_body("人物新稿。")
+        self.wait(page, "testWrites.some(r=>r.action==='save_asset_prompt')")
+        self.evaluate(page, "document.querySelector('[data-view=parts]').click()")
+        self.wait(page, "document.body.dataset.scriptView==='parts'")
+        type_body("本段新稿。")
+        self.evaluate(page, "smPartsReader.querySelector('[data-prompt=p1]').click()")
+        self.wait(page, "document.body.dataset.scriptView==='prompts'")
+        self.assertEqual(self.evaluate(page, body+".value"), "改用图片1。")
+        self.assertTrue(self.evaluate(page, "!!smPartsReader.querySelector('[data-ref-asset=red]')"))
+        self.assertEqual(self.evaluate(page, "Object.keys(testWrites[0].args).sort()"), ['body_markdown','episode_id','part_id'])
+        self.evaluate(page, "document.querySelector('[data-view=parts]').click()")
+        self.wait(page, "document.body.dataset.scriptView==='parts'")
+        self.assertEqual(self.evaluate(page, body+".value"), "本段新稿。")
+
+    def test_production_conflicts_keep_draft_and_recover_unknown_receipt(self):
+        page=self.new_page(f"http://127.0.0.1:{self.port}/static/script.html?id=script-fixture")
+        self.wait(page, "document.querySelector('.sm-script-input .sm-inline-input')")
+        self.evaluate(page, """(()=>{
+            const original=window.fetch.bind(window);
+            window.asset={id:'voice',category:'voice',name:'原名',body_markdown:'初稿'};
+            window.rev=1;window.requests=[];let receipt=null;
+            window.fetch=(url,options)=>{
+                const path=String(url);
+                if(path.endsWith('/production-assets'))return Promise.resolve(Response.json({revision:rev,assets:[asset]}));
+                if(receipt&&path.endsWith('/commands/'+receipt.request_id))return Promise.resolve(Response.json(receipt));
+                if(path.endsWith('/commands')&&options?.method==='POST'){
+                    const req=JSON.parse(options.body);requests.push(req);
+                    if(req.expected_revision!==rev)return Promise.resolve(Response.json({detail:'conflict'},{status:409}));
+                    Object.assign(asset,{name:req.args.name,body_markdown:req.args.body_markdown});
+                    receipt={project_id:'script-fixture',request_id:req.request_id,revision:++rev,status:'succeeded'};
+                    return Promise.resolve(Response.json({detail:'lost receipt'},{status:503}));
+                }
+                return original(url,options);
+            };
+            document.querySelector('[data-view=assets]').click();
+        })()""")
+        self.wait(page, "smPartsReader.querySelector('textarea')")
+        def input_text(value):
+            self.evaluate(page, f"""(()=>{{const t=smPartsReader.querySelector('textarea');t.value={json.dumps(value)};
+                t.dispatchEvent(new Event('input',{{bubbles:true}}));}})()""")
+        self.evaluate(page, "asset.name='新名';++rev")
+        input_text("我的新稿")
+        self.wait(page, "asset.body_markdown==='我的新稿'&&requests.length===2")
+        self.assertEqual(self.evaluate(page, "asset.name"), "新名")
+        self.evaluate(page, "asset.body_markdown='Agent 更新';++rev")
+        input_text("本页的另一份改动")
+        self.evaluate(page, "document.querySelector('[data-view=prompts]').click()")
+        self.wait(page, "smPartsReader.querySelector('[data-discard=voice]')")
+        self.assertEqual(self.evaluate(page,"smPartsReader.querySelector('textarea').value"),"本页的另一份改动")
+        self.assertEqual(self.evaluate(page,"document.body.dataset.scriptView"),"assets")
+        self.assertEqual(self.evaluate(page,"asset.body_markdown"),"Agent 更新")
+        self.evaluate(page, "smPartsReader.querySelector('[data-discard]').click()")
+        self.wait(page, "smPartsReader.querySelector('textarea').value==='Agent 更新'")
+
+    def test_script_views_review_parts_and_return_to_source(self):
+        page = self.new_page(f"http://127.0.0.1:{self.port}/static/script.html?id=script-fixture")
+        self.wait(page, "document.querySelector('.sm-script-input .sm-inline-input')")
+        self.evaluate(page, """(()=>{
+            const original=window.fetch.bind(window);
+            window.fetch=(url,options)=>{
+                if(String(url).endsWith('/production-parts'))return Promise.resolve(Response.json({revision:1,episodes:[
+                  {id:'episode-1',title:'第一集',parts:[
+                    {id:'p1',part_code:'P01',title:'P01 · 雪地',status:'current',source_spans:[{scene_id:'scene-1'}],
+                     scene_titles:['第一场'],target_cap_sec:15,estimate_min_sec:16,estimate_max_sec:19,upper_bound_sec:21,
+                     design_note:'镜一转入室内',video_prompt_note:'借门响接下一镜',video_prompt:'【基础设定】\\n手绘。\\n【场景】\\n戏院。\\n【画面内容】\\n跟拍。',body_markdown:'## S01 雪地\\n爷爷（轻声）：回来。'},
+                    {id:'p2',title:'P02 · 结尾',status:'needs_recheck',source_spans:[{scene_id:'scene-1'}],
+                     scene_titles:['第一场'],body_markdown:'旧稿'},
+                    {id:'p3',title:'P03 · 日出',status:'current',source_spans:[{scene_id:'scene-1'}],
+                     scene_titles:['第一场'],estimate_min_sec:16,estimate_max_sec:19,upper_bound_sec:21,
+                     body_markdown:'太阳升起。'}]}]}));
+                return original(url,options);
+            };
+            sessionStorage.setItem('script-production:script-fixture:cap','10');
+            document.querySelector('[data-view=parts]').click();
+        })()""")
+        self.wait(page, "document.querySelectorAll('.sm-part-card').length===3")
+        self.assertEqual(self.evaluate(page, "document.querySelector('#smPartsSummary strong').textContent"), "0.5–0.6 分钟")
+        self.assertIn("已估时长", self.evaluate(page, "document.getElementById('smPartsSummary').innerText"))
+        self.assertIn("1 段待估时", self.evaluate(page, "document.getElementById('smPartsSummary').innerText"))
+        self.assertIn("16–19 秒", self.evaluate(page, "document.querySelector('#card-p1 .sm-part-badge').textContent"))
+        self.assertTrue(self.evaluate(page, """(() => {
+            const part=document.querySelector('#smPartsNav .sm-tree-children .sm-tree-select');
+            const scene=document.querySelector('#smDirectory [data-scope=scene]');
+            return part.closest('nav').classList.contains('sm-directory-tree') &&
+                ['minHeight','borderRadius','fontSize'].every(property=>getComputedStyle(part)[property]===getComputedStyle(scene)[property]);
+        })()"""))
+        self.evaluate(page, "document.querySelector('#smPartsNav [data-expand]').click()")
+        self.assertTrue(self.evaluate(page, "document.querySelector('#smPartsNav .sm-tree-children').hidden"))
+        self.evaluate(page, "document.querySelector('#smPartsNav [data-expand]').click();document.querySelector('#smPartsNav [data-node-id=p3]').click()")
+        self.assertEqual(self.evaluate(page, "document.querySelector('#smPartsNav [aria-current]').dataset.nodeId"), "p3")
+        self.assertIn("原文已改", self.evaluate(page, "document.querySelector('#card-p2').innerText"))
+        self.assertFalse(self.evaluate(page, "!!document.querySelector('#smPartsNav input,#smCapChoices')"))
+        self.assertFalse(self.evaluate(page, "!!document.querySelector('#smImportCanvasBtn,#smProductionDialog,#smPartsReader [data-import]')"))
+        self.assertIn("超限", self.evaluate(page, "document.querySelector('#card-p1 .sm-part-badge').innerText"))
+        self.assertNotIn("超限", self.evaluate(page, "document.querySelector('#card-p3 .sm-part-badge').innerText"))
+        self.assertFalse(self.evaluate(page, "!!document.querySelector('#smAgentConnectBtn')"))
+        self.cdp("Emulation.setDeviceMetricsOverride", {"width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": True}, page["session"])
+        self.wait(page, "document.documentElement.clientWidth===390")
+        self.evaluate(page, "document.getElementById('smDirectoryToggle').click()")
+        self.assertTrue(self.evaluate(page, "document.activeElement.closest('#smPartsNav') && getComputedStyle(document.getElementById('smDirectoryClose')).display!=='none'"))
+        self.evaluate(page, "document.querySelector('#smPartsNav [data-node-id=p1]').click()")
+        self.assertEqual(self.evaluate(page, "document.getElementById('smDirectoryToggle').getAttribute('aria-expanded')"), "false")
+        self.cdp("Emulation.clearDeviceMetricsOverride", session_id=page["session"])
+        self.evaluate(page, "document.querySelector('#card-p1 [data-prompt]').click()")
+        self.wait(page, "document.body.dataset.scriptView==='prompts'")
+        self.assertIn("建议时长 · 16–19 秒", self.evaluate(page, "smPartsReader.querySelector('.sm-part-badge').textContent"))
+        self.assertIn("借门响接下一镜", self.evaluate(page, "smPartsReader.querySelector('details').innerText"))
+        original = "【基础设定】\n手绘。\n【场景】\n戏院。\n【画面内容】\n跟拍。"
+        self.assertEqual(self.evaluate(page, "smPartsReader.querySelector('textarea').value"), original)
+        self.assertEqual(self.evaluate(page, "smPartsReader.querySelector('textarea').childElementCount"), 0)
+        self.evaluate(page, "smPartsReader.querySelector('[data-copy]').click()")
+        self.assertEqual(self.evaluate(page, "window.__studioManuscriptClipboard"), original)
+        self.evaluate(page, "smPartsNav.querySelector('[data-node-id=p2]').click()")
+        self.assertIn("待复核", self.evaluate(page, "smPartsReader.querySelector('.sm-part-badge').textContent"))
+        self.evaluate(page, "smPartsReader.querySelector('[data-part]').click()")
+        self.wait(page, "document.body.dataset.scriptView==='parts'")
+        self.evaluate(page, "document.querySelector('[data-scene]').click()")
+        self.wait(page, "document.body.dataset.scriptView==='script'&&document.querySelector('.sm-script-input .sm-inline-input')")
+
+    def test_script_autosaves_expanded_text_and_project_notes(self):
         origin = f"http://127.0.0.1:{self.port}"
+        with self.fixture["lock"]:
+            scene = script_scene(self.fixture, "scene-1")[1]
+            body = "\n".join(f"△ 第 {i} 行是长剧本中的动作。" for i in range(100))
+            scene.update(body_markdown=body, editable_markdown=body)
         page = self.new_page(origin + "/static/script.html?id=script-fixture")
-        self.wait(page, "document.getElementById('smProjectName').textContent==='隔离剧本作品'")
-        self.evaluate(page, "localStorage.removeItem('studio-manuscript-optimization:script:script-fixture')")
-        self.evaluate(page, "document.querySelector('[data-inline-optimize=\\\"script-scene:scene-1\\\"]').click()")
-        self.wait(page, "!!document.querySelector('.sm-optimization-dialog')")
-        self.evaluate(page, "document.querySelector('.sm-optimization-prompt').value='请让表达更清楚，保留原意。'")
-        self.evaluate(page, "document.querySelector('.sm-optimization-actions button:nth-child(2)').click()")
-        self.wait(page, "!document.querySelector('[aria-label=\\\"优化结果预览\\\"]').hidden && document.querySelector('[aria-label=\\\"优化结果预览\\\"]').value.includes('优化结果')", 10)
-        with self.fixture["lock"]:
-            self.assertEqual(len(self.fixture["generation_attempts"]), 1)
-            request = self.fixture["generation_attempts"][0]["payload"]
-            run = self.fixture["generations"][("script", "fixture-run-1")]
-            self.assertEqual(request["base_revision"], 1)
-            self.assertEqual(request["expected_source_revision"], 1)
-            self.assertEqual(request["expected_source_sha256"], self.fixture["script"]["episodes"][0]["scenes"][0]["content_sha256"])
-            self.assertEqual(request["output_node_id"], "script-text-output")
-            self.assertEqual(run["submit_payload"]["accepted_revision"], 1)
-            self.assertEqual(run["submit_payload"]["settings_revision"], 3)
-            self.assertNotIn("system_prompt", request["request"])  # Keep the configured node system prompt.
-            self.assertNotIn("source_text", request["request"])
-            self.assertNotIn("body_markdown", request["request"])
-            self.assertEqual(self.fixture["script"]["episodes"][0]["scenes"][0]["body_markdown"],
-                             "开场未分段🙂\n\n片段甲文本\n\n中间未分段\n\n片段乙文本\n\n结尾未分段")
-        stored = self.evaluate(page, "localStorage.getItem('studio-manuscript-optimization:script:script-fixture')")
-        self.assertNotIn("sourceBody", stored)
-        self.assertNotIn("resultText", stored)
-        self.assertNotIn("优化结果", stored)
-        self.assertIn("client_operation_id", stored)
-        self.screenshot_viewport(page, "text-optimization-script-scene-preview.png")
+        self.wait(page, "document.querySelector('.sm-inline-input')?.value.includes('第 99 行')")
+        self.assertTrue(self.evaluate(page, "!document.querySelector('[data-view=read],[data-view=edit],#smDocumentTabs,#smScriptHistory,#smScriptExport,#smAgentConnectBtn,[data-inline-optimize],[data-scope=segment]')"))
+        fits_text = "(()=>{const t=document.querySelector('.sm-inline-input');return t.clientHeight>0&&t.scrollHeight<=t.clientHeight+1})()"
+        self.assertTrue(self.evaluate(page, fits_text))
+        self.assertGreater(self.evaluate(page, "document.querySelector('.sm-inline-input').clientHeight"), 1500)
+        self.cdp("Emulation.setDeviceMetricsOverride", {"width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": True}, page["session"])
+        self.wait(page, "document.documentElement.clientWidth===390")
+        self.assertTrue(self.evaluate(page, fits_text))
+        self.assertEqual(self.evaluate(page, "document.documentElement.scrollWidth"), 390)
+        self.cdp("Emulation.clearDeviceMetricsOverride", session_id=page["session"])
+        self.wait(page, "document.documentElement.clientWidth>390")
 
-        previous_time_origin = self.evaluate(page, "performance.timeOrigin")
-        self.cdp("Page.reload", {}, page["session"])
-        self.wait(page, f"performance.timeOrigin !== {previous_time_origin}")
-        self.wait(page, "document.readyState==='complete' && !!document.querySelector('[data-inline-optimize=\\\"script-scene:scene-1\\\"]')")
-        self.evaluate(page, "document.querySelector('[data-inline-optimize=\\\"script-scene:scene-1\\\"]').click()")
-        self.wait(page, "!document.querySelector('[aria-label=\\\"优化结果预览\\\"]').hidden && document.querySelector('[aria-label=\\\"优化结果预览\\\"]').value.includes('优化结果')", 10)
+        # Test both natural expansion and the CSS sizing fallback used on older browsers.
+        height = self.evaluate(page, """(() => {
+            const field=document.querySelector('.sm-script-input'), input=field.querySelector('textarea');
+            field.dataset.autosizeValue=input.value;return input.clientHeight;
+        })()""")
+        edited = body + "\n" + "\n".join("爷爷：" + "这行文字会自然折行。" * 14 for _ in range(8))
+        self.set_inline_text(page, "script-scene:scene-1", edited)
+        self.wait(page, fits_text)
+        self.assertGreater(self.evaluate(page, "document.querySelector('.sm-inline-input').clientHeight"), height)
+        self.wait(page, "document.getElementById('smRevisionLabel').textContent==='已保存'", 6)
         with self.fixture["lock"]:
-            self.assertEqual(len(self.fixture["generation_attempts"]), 1)
-            self.assertEqual(len(self.fixture["generations"]), 1)
-        self.evaluate(page, "document.querySelector('.sm-optimization-actions button:nth-child(3)').click()")
-        self.wait(page, "document.querySelector('[data-inline-key=\\\"script-scene:scene-1\\\"]').value.endsWith('优化结果')", 10)
-        with self.fixture["lock"]:
-            scene = self.fixture["script"]["episodes"][0]["scenes"][0]
-            self.assertTrue(scene["body_markdown"].endswith("优化结果"))
-            self.assertEqual(len(self.fixture["generations"][("script", "fixture-run-1")]["apply_receipts"]), 1)
-        self.assertEqual(self.evaluate(page, "document.querySelector('.sm-optimization-status').textContent"), "已采用")
+            self.assertEqual(script_scene(self.fixture, "scene-1")[1]["editable_markdown"], edited)
 
-        self.evaluate(page, "document.querySelector('[data-scope=episode][data-node-id=episode-1]').click()")
-        self.wait(page, "!document.getElementById('smDocumentTabs').hidden")
-        self.evaluate(page, "document.getElementById('smDocumentTabOutline').click()")
-        self.wait(page, "!!document.querySelector('[data-inline-key=\\\"script-episode-outline:episode-1\\\"]')")
-        outline = "# 集纲样例\n\n保留正文之外的章纲。"
-        self.set_inline_text(page, "script-episode-outline:episode-1", outline)
-        self.wait(page, "document.getElementById('smRevisionLabel').textContent==='已保存'", 10)
-        self.evaluate(page, "document.querySelector('[data-inline-optimize=\\\"script-episode-outline:episode-1\\\"]').click()")
-        self.wait(page, "!!document.querySelector('.sm-optimization-dialog')")
-        self.evaluate(page, "document.querySelector('.sm-optimization-prompt').value='理顺章纲表达。'")
-        self.evaluate(page, "document.querySelector('.sm-optimization-actions button:nth-child(2)').click()")
-        self.wait(page, "!document.querySelector('[aria-label=\\\"优化结果预览\\\"]').hidden && document.querySelector('[aria-label=\\\"优化结果预览\\\"]').value.includes('优化结果')", 10)
+        self.evaluate(page, "document.querySelector('[data-scope=creative-notes]').click()")
+        self.wait(page, "document.querySelector('[data-inline-key=\"script-notes:creative-notes\"]')")
+        notes = "## 人物\n\n" + "\n".join("小鲸鱼怕黑，但遇险会先照顾家人。" for _ in range(45))
+        self.set_inline_text(page, "script-notes:creative-notes", notes)
+        self.assertTrue(self.evaluate(page, fits_text))
+        self.wait(page, "document.getElementById('smRevisionLabel').textContent==='已保存'", 6)
         with self.fixture["lock"]:
-            self.assertEqual(self.fixture["script"]["episodes"][0]["outline_markdown"], outline)
-            outline_request = self.fixture["generation_attempts"][-1]["payload"]
-            self.assertEqual(outline_request["scope"], "episode_outline")
-            self.assertEqual(outline_request["source_id"], "episode-1")
-            self.assertEqual(outline_request["expected_source_revision"], 1)
-            self.assertEqual(outline_request["base_revision"], self.fixture["script"]["revision"])
-            self.assertEqual(self.fixture["generations"][("script", "fixture-run-2")]["submit_payload"]["settings_revision"], 3)
-        self.evaluate(page, "document.querySelector('.sm-optimization-actions button:nth-child(3)').click()")
-        self.wait(page, "document.querySelector('[data-inline-key=\\\"script-episode-outline:episode-1\\\"]').value.endsWith('优化结果')", 10)
-        with self.fixture["lock"]:
-            self.assertTrue(self.fixture["script"]["episodes"][0]["outline_markdown"].endswith("优化结果"))
-            self.assertTrue(self.fixture["script"]["episodes"][0]["scenes"][0]["body_markdown"].endswith("优化结果"))
+            self.assertEqual(self.fixture["script"]["creative_notes"], notes)
+            self.assertEqual(script_scene(self.fixture, "scene-1")[1]["editable_markdown"], edited)
+        reopened = self.new_page(origin + "/static/script.html?id=script-fixture")
+        self.wait(reopened, "document.querySelector('.sm-inline-input')?.value.includes('这行文字会自然折行')")
+        self.evaluate(reopened, "document.querySelector('[data-scope=creative-notes]').click()")
+        self.wait(reopened, "document.querySelector('.sm-inline-input')?.value.includes('小鲸鱼怕黑')")
 
     def test_novel_text_optimization_recovers_unknown_submit_and_preserves_apply_conflict(self):
         origin = f"http://127.0.0.1:{self.port}"
@@ -1244,6 +1404,12 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.wait(page, "!!document.querySelector('[data-inline-optimize=\\\"novel-chapter:chapter-1\\\"]') && !document.querySelector('[data-inline-optimize=\\\"novel-chapter:chapter-1\\\"]').disabled", 12)
         self.evaluate(page, "document.querySelector('[data-inline-optimize=\\\"novel-chapter:chapter-1\\\"]').click()")
         self.wait(page, "!!document.querySelector('.sm-optimization-dialog')")
+        self.wait(page, "document.querySelector('.sm-optimization-actions button:nth-child(2)').textContent.includes('¥0.1234')")
+        self.assertEqual(len(self.fixture["generation_attempts"]), 0)
+        self.assertTrue(self.evaluate(page, """(() => {
+            const button = document.querySelector('.sm-optimization-actions button:nth-child(2)');
+            return button.scrollWidth <= button.clientWidth + 1;
+        })()"""))
         self.evaluate(page, "document.querySelector('.sm-optimization-prompt').value='精简句子，不改变事实。'")
         self.evaluate(page, "document.querySelector('.sm-optimization-actions button:nth-child(2)').click()")
         self.wait(page, "document.querySelector('.sm-optimization-status').textContent.includes('同一请求')", 10)
@@ -1298,6 +1464,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.evaluate(outline_page, "document.querySelector('[data-inline-optimize=\\\"novel-chapter-outline:chapter-1\\\"]').click()")
         self.wait(outline_page, "!!document.querySelector('.sm-optimization-dialog')")
         self.assertEqual(self.evaluate(outline_page, "document.getElementById('smOptimizationTitle').textContent"), "Text optimization")
+        self.wait(outline_page, "document.querySelector('.sm-optimization-actions button:nth-child(2)')?.textContent.includes('0.1234')")
         self.evaluate(outline_page, "document.querySelector('.sm-optimization-prompt').value='Make this outline clearer.'")
         self.evaluate(outline_page, "document.querySelector('.sm-optimization-actions button:nth-child(2)').click()")
         self.wait(outline_page, "!document.querySelector('[aria-label=\\\"Optimized result preview\\\"]').hidden && document.querySelector('[aria-label=\\\"Optimized result preview\\\"]').value.includes('优化结果')", 10)
@@ -1338,6 +1505,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.assertGreaterEqual(desktop_toolbar["toolbar"]["left"], desktop_toolbar["title"]["right"], f"桌面工具组不能覆盖配置图标题：{desktop_toolbar}")
         self.evaluate(page, "document.getElementById('scriptSettingsCanvasFrame').contentDocument.querySelector('.image-node[data-id=script-text-generator]').click()")
         self.wait(page, "document.getElementById('scriptSettingsCanvasFrame')?.contentDocument?.querySelector('.text-generation-params')", 12)
+        self.wait(page, "document.getElementById('scriptSettingsCanvasFrame').contentWindow.performance.getEntriesByType('resource').some(entry=>entry.name.includes('/api/studio/model-options?'))", 12)
         with self.fixture["lock"]:
             self.assertEqual(self.fixture["settings_model_option_requests"], [{"module_id": "script", "slot_id": "text"}],
                 "连接文本输出的文本生成节点只能读取 script/text 白名单候选")
@@ -1417,8 +1585,6 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.wait(script_page, "document.getElementById('smCharacterCount').textContent==='字符数：168'")
         self.evaluate(script_page, "document.querySelector('[data-scope=scene][data-node-id=scene-1]').click()")
         self.wait(script_page, "document.getElementById('smCharacterCount').textContent==='字符数：36'")
-        self.evaluate(script_page, "document.querySelector('[data-scope=segment][data-node-id=segment-1]').click()")
-        self.wait(script_page, "document.getElementById('smCharacterCount').textContent==='字符数：36'")
         self.evaluate(script_page, "document.querySelector('[data-scope=scene][data-node-id=scene-2]').click()")
         self.wait(script_page, "document.getElementById('smCharacterCount').textContent==='字符数：0'")
 
@@ -1484,83 +1650,8 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.evaluate(novel_page, "document.querySelector('[data-sm-tab=text]').click()")
         self.wait(novel_page, "document.getElementById('smCharacterCount').textContent==='Characters: 0' && !document.getElementById('smCharacterCount').hidden")
 
-    def test_episode_and_chapter_outlines_save_switch_and_isolate(self):
+    def test_novel_chapter_outlines_save_switch_and_isolate(self):
         origin = f"http://127.0.0.1:{self.port}"
-        script_page = self.new_page(origin + "/static/script.html?id=script-fixture")
-        self.wait(script_page, "document.getElementById('smProjectName').textContent==='隔离剧本作品'")
-        self.assertTrue(self.evaluate(script_page, "document.getElementById('smDocumentTabs').hidden"))
-        self.evaluate(script_page, "document.querySelector('[data-scope=episode][data-node-id=episode-1]').click()")
-        self.wait(script_page, "!document.getElementById('smDocumentTabs').hidden && document.getElementById('smDocumentTabBody').getAttribute('aria-selected')==='true' && !!document.querySelector('.sm-inline-input[data-inline-key=\"script-scene:scene-1\"]')")
-        script_body = self.evaluate(script_page, "document.querySelector('.sm-inline-input').value")
-        body_count = self.evaluate(script_page, "document.getElementById('smCharacterCount').textContent")
-        self.assertTrue(self.evaluate(script_page, "document.getElementById('smDocumentTabOutline').getAttribute('aria-selected')==='false'"))
-        self.evaluate(script_page, "document.getElementById('smDocumentTabOutline').click()")
-        self.wait(script_page, "document.querySelector('.sm-inline-input[data-inline-key=\"script-episode-outline:episode-1\"]') && document.getElementById('smCharacterCount').textContent==='字符数：0'")
-        self.assertEqual(self.evaluate(script_page, "document.getElementById('smScopeTitle').textContent"), "第 1 集")
-        episode_outline = "# 章纲A2\n\n- 冲突点：雨夜🙂"
-        self.set_inline_text(script_page, "script-episode-outline:episode-1", episode_outline)
-        self.assertEqual(self.evaluate(script_page, "document.getElementById('smCharacterCount').textContent"), "字符数：9")
-        self.evaluate(script_page, "document.getElementById('smDocumentTabBody').click()")
-        self.wait(script_page, "document.getElementById('smDocumentTabBody').getAttribute('aria-selected')==='true' && document.querySelector('.sm-inline-input[data-inline-key=\"script-scene:scene-1\"]')")
-        self.wait(script_page, "document.getElementById('smCharacterCount').textContent===" + json.dumps(body_count, ensure_ascii=False))
-        with self.fixture["lock"]:
-            episode = script_episode(self.fixture, "episode-1")
-            self.assertEqual(episode["outline_markdown"], episode_outline)
-            self.assertEqual(episode["outline_revision"], 1)
-            self.assertEqual(script_body, self.fixture["script"]["episodes"][0]["scenes"][0]["body_markdown"])
-            outline_commands = [row["payload"] for row in self.fixture["command_attempts"] if row["payload"]["action"] == "batch" and any(op["action"] == "set_episode_outline" for op in row["payload"]["args"]["operations"])]
-            self.assertEqual(len(outline_commands), 1)
-            self.assertEqual(outline_commands[0]["args"]["operations"][0]["args"], {"episode_id": "episode-1", "body_markdown": episode_outline})
-
-        # An unknown response keeps the outline pane and the exact draft until the same request is recovered.
-        self.evaluate(script_page, "document.getElementById('smDocumentTabOutline').click()")
-        self.wait(script_page, "document.querySelector('.sm-inline-input[data-inline-key=\"script-episode-outline:episode-1\"]')?.value===" + json.dumps(episode_outline, ensure_ascii=False))
-        unknown_text = episode_outline + "\n\n复试B3"
-        with self.fixture["lock"]: self.fixture["unknown_next_command_response"] = True
-        before_commands = len(self.fixture["command_attempts"])
-        self.set_inline_text(script_page, "script-episode-outline:episode-1", unknown_text)
-        self.evaluate(script_page, "document.getElementById('smDocumentTabBody').click()")
-        self.wait(script_page, "document.querySelector('[data-inline-retry=\"script-episode-outline:episode-1\"]')")
-        self.assertTrue(self.evaluate(script_page, "document.getElementById('smDocumentTabOutline').getAttribute('aria-selected')==='true'"))
-        self.assertEqual(self.evaluate(script_page, "document.querySelector('.sm-inline-input[data-inline-key=\"script-episode-outline:episode-1\"]').value"), unknown_text)
-        request_id = self.fixture["command_attempts"][before_commands]["payload"]["request_id"]
-        self.evaluate(script_page, "document.querySelector('[data-inline-retry=\"script-episode-outline:episode-1\"]').click()")
-        self.wait(script_page, "document.getElementById('smRevisionLabel').textContent==='已保存' && document.querySelector('.sm-inline-input[data-inline-key=\"script-episode-outline:episode-1\"]')?.value===" + json.dumps(unknown_text, ensure_ascii=False))
-        with self.fixture["lock"]:
-            self.assertEqual(self.fixture["script"]["episodes"][0]["outline_markdown"], unknown_text)
-            self.assertEqual(self.fixture["command_attempts"][before_commands]["payload"]["request_id"], request_id)
-            self.assertEqual(sum(row["payload"]["request_id"] == request_id for row in self.fixture["command_attempts"]), 1)
-        self.screenshot_viewport(script_page, "chapter-outline-script-episode.png")
-
-        # A concurrent revision blocks switching and leaves the text available for explicit review.
-        conflict_text = unknown_text + "\n\n本地草稿"
-        with self.fixture["lock"]: self.fixture["conflict_next_command"] = True
-        self.set_inline_text(script_page, "script-episode-outline:episode-1", conflict_text)
-        self.evaluate(script_page, "document.getElementById('smDocumentTabBody').click()")
-        self.wait(script_page, "document.querySelector('[data-inline-confirm=\"script-episode-outline:episode-1\"]') && document.querySelector('.sm-inline-input[data-inline-key=\"script-episode-outline:episode-1\"]')?.value===" + json.dumps(conflict_text, ensure_ascii=False))
-        self.assertTrue(self.evaluate(script_page, "document.getElementById('smDocumentTabOutline').getAttribute('aria-selected')==='true'"))
-        self.assertEqual(self.evaluate(script_page, "document.querySelector('.sm-inline-input[data-inline-key=\"script-episode-outline:episode-1\"]').value"), conflict_text)
-        self.evaluate(script_page, "document.querySelector('[data-inline-confirm=\"script-episode-outline:episode-1\"]').click()")
-        self.wait(script_page, "document.getElementById('smRevisionLabel').textContent==='已保存' && document.querySelector('.sm-inline-input[data-inline-key=\"script-episode-outline:episode-1\"]')?.value===" + json.dumps(conflict_text, ensure_ascii=False))
-
-        # A second episode has an independent current outline, and returning to the first restores its saved value.
-        with self.fixture["lock"]:
-            script = self.fixture["script"]
-            script["episodes"].append({"id": "episode-2", "title": "第 2 集", "outline_markdown": "第二集纲要B7", "outline_revision": 1, "outline_history": [], "scenes": []})
-            script["revision"] += 1
-            next(item for item in self.fixture["projects"] if item["id"] == "script-fixture")["revision"] = script["revision"]
-        self.evaluate(script_page, "document.getElementById('smRefreshButton').click()")
-        self.wait(script_page, "document.querySelector('[data-scope=episode][data-node-id=episode-2]')")
-        self.evaluate(script_page, "document.querySelector('[data-scope=episode][data-node-id=episode-2]').click()")
-        self.wait(script_page, "document.getElementById('smScopeTitle').textContent==='第 2 集' && !document.getElementById('smDocumentTabs').hidden")
-        self.evaluate(script_page, "document.getElementById('smDocumentTabOutline').click()")
-        self.wait(script_page, "document.querySelector('.sm-inline-input[data-inline-key=\"script-episode-outline:episode-2\"]')?.value==='第二集纲要B7'")
-        self.assertNotEqual(self.evaluate(script_page, "document.querySelector('.sm-inline-input').value"), unknown_text)
-        self.evaluate(script_page, "document.querySelector('[data-scope=episode][data-node-id=episode-1]').click()")
-        self.wait(script_page, "document.getElementById('smScopeTitle').textContent==='第 1 集'")
-        self.evaluate(script_page, "document.getElementById('smDocumentTabOutline').click()")
-        self.wait(script_page, "document.querySelector('.sm-inline-input[data-inline-key=\"script-episode-outline:episode-1\"]')?.value===" + json.dumps(conflict_text, ensure_ascii=False))
-
         novel_page = self.new_page(origin + "/static/novel.html?id=novel-fixture")
         self.wait(novel_page, "document.getElementById('smProjectName').textContent==='隔离小说作品'")
         self.assertTrue(self.evaluate(novel_page, "document.getElementById('smDocumentTabs').hidden"))
@@ -1658,40 +1749,14 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         tree_state = self.evaluate(script_page, "({breadcrumbHidden:document.getElementById('smBreadcrumb').hidden,editHidden:document.getElementById('smEditButton').hidden,scope:document.getElementById('smScopeTitle').textContent,sceneNested:!!document.querySelector('.sm-tree-nested-group > .sm-tree-row > [data-scope=scene]'),segmentNested:!!document.querySelector('.sm-tree-nested-group .sm-tree-children [data-scope=segment]'),duplicateLabels:document.querySelectorAll('.sm-script-block-heading,.sm-segment-heading,.sm-unsegmented-label').length})")
         self.assertTrue(tree_state["breadcrumbHidden"] and tree_state["editHidden"], tree_state)
         self.assertEqual(tree_state["scope"], "完整剧本")
-        self.assertTrue(tree_state["sceneNested"] and tree_state["segmentNested"], tree_state)
+        self.assertFalse(tree_state["segmentNested"], tree_state)
         self.assertEqual(tree_state["duplicateLabels"], 0)
-        initial_segment_labels = self.evaluate(script_page, "[...document.querySelectorAll('[data-scope=segment] span')].map(node=>node.textContent)")
-        self.assertEqual(initial_segment_labels, ["第1段", "第2段"], initial_segment_labels)
-        self.assertEqual([item["title"] for item in self.fixture["script"]["episodes"][0]["scenes"][0]["segments"]], ["素材分段甲", "第二段"])
-        self.evaluate(script_page, "document.querySelector('[data-scope=segment][data-node-id=segment-2]').click()")
-        self.wait(script_page, "document.getElementById('smScopeTitle').textContent==='第2段'")
-        self.assertEqual(self.evaluate(script_page, "document.querySelector('.sm-inline-input').getAttribute('aria-label')"), "第2段")
-        self.evaluate(script_page, "document.querySelector('[data-scope=root]').click()")
-        self.wait(script_page, "document.querySelector('[data-scope=root][aria-current=page]')")
-        self.evaluate(script_page, "document.querySelector('[data-scope=\"episode\"]').click()")
-        self.wait(script_page, "document.querySelectorAll('.sm-inline-input').length===1 && document.querySelector('.sm-inline-input').value.includes('片段乙文本')")
-        self.evaluate(script_page, "document.querySelector('[data-scope=\"segment\"][data-node-id=\"segment-1\"]').click()")
-        self.wait(script_page, "document.querySelector('[data-scope=\"segment\"][aria-current=\"page\"]') && document.querySelector('.sm-inline-input')?.value.trim()==='片段甲文本'")
-        selected_segment = self.evaluate(script_page, "document.querySelector('.sm-inline-input').value")
-        self.assertIn("片段甲文本", selected_segment)
-        self.assertNotIn("片段乙文本", selected_segment)
-        self.begin_edit(script_page)
-        self.set_editor_text(script_page, "片段甲已修订")
-        self.wait(script_page, "document.getElementById('smRevisionLabel').textContent==='已保存' && document.querySelector('.sm-inline-input').value==='片段甲已修订'", 6)
-        self.assertTrue(self.evaluate(script_page, "document.getElementById('smEditButton').hidden && !document.getElementById('smCopyButton').hidden"))
-        self.set_editor_text(script_page, "片段甲已修订\n\n保存后继续输入的草稿。")
-        self.evaluate(script_page, "document.getElementById('smEditButton').click();document.getElementById('smCopyButton').click()")
-        self.assertEqual(self.evaluate(script_page, "document.querySelector('.sm-inline-input').value"), "片段甲已修订\n\n保存后继续输入的草稿。")
-        self.wait(script_page, "document.getElementById('smRevisionLabel').textContent==='已保存'", 6)
+        self.assertTrue(self.evaluate(script_page, "!!document.querySelector('[data-scope=scene]')"))
+        self.evaluate(script_page, "document.querySelector('[data-scope=scene]').click()")
+        self.wait(script_page, "!document.getElementById('smCopyButton').hidden")
         self.evaluate(script_page, "document.getElementById('smCopyButton').click()")
         self.wait(script_page, "document.getElementById('smCopyFeedback').textContent==='已复制'")
-        self.assertEqual(self.evaluate(script_page, "window.__studioManuscriptClipboard"), "片段甲已修订\n\n保存后继续输入的草稿。")
-        self.evaluate(script_page, "navigator.clipboard.writeText=async()=>{throw new Error('clipboard denied')};document.getElementById('smCopyButton').click()")
-        self.wait(script_page, "document.getElementById('smCopyFeedback').classList.contains('error')")
-        self.assertIn("权限", self.evaluate(script_page, "document.getElementById('smCopyFeedback').textContent"))
-        self.evaluate(script_page, "navigator.clipboard.writeText=async value=>{window.__studioManuscriptClipboard=String(value)};document.getElementById('smCopyButton').click()")
-        self.wait(script_page, "document.getElementById('smCopyFeedback').classList.contains('success')")
-        self.screenshot(script_page, "final-inline-script-segment-reader.png")
+        self.assertIn("片段甲文本", self.evaluate(script_page, "window.__studioManuscriptClipboard"))
 
         def open_outline_action(page, scope, node_id, action):
             selector = f'[data-outline-menu-toggle][data-outline-scope="{scope}"][data-outline-node-id="{node_id}"]'
@@ -1747,19 +1812,6 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.assertEqual(len(created_scene["segments"]), 1)
         self.assertEqual((created_scene["segments"][0]["start"], created_scene["segments"][0]["end"]), (0, 0))
 
-        open_outline_action(script_page, "scene", scene_id, "segment-child")
-        self.assertEqual(self.evaluate(script_page, "document.getElementById('smOutlineDialogInput').value"), "第2段")
-        self.evaluate(script_page, "document.getElementById('smOutlineDialogInput').value='待写片段';document.getElementById('smOutlineDialogForm').requestSubmit()")
-        self.wait(script_page, "document.querySelector('[data-scope=segment][aria-current=page]')?.textContent.includes('第2段')")
-        with self.fixture["lock"]:
-            create_segment_payload = self.fixture["command_attempts"][-1]["payload"]
-            create_segment_receipt = self.fixture["receipts"][create_segment_payload["request_id"]]
-            empty_segment_id = create_segment_receipt["created_ids"][create_segment_payload["args"]["client_ref"]]
-        self.assertEqual(create_segment_payload["action"], "create_segment")
-        self.assertEqual(create_segment_payload["args"], {"title": "待写片段", "client_ref": create_segment_payload["args"]["client_ref"], "scene_id": scene_id, "body_markdown": ""})
-        self.assertEqual(len(script_scene(self.fixture, scene_id)[1]["segments"]), 2)
-        self.assertEqual(self.evaluate(script_page, "document.querySelector('[data-scope=segment][aria-current=page]').dataset.nodeId"), empty_segment_id)
-
         # 场次编辑使用 editable_markdown；先自动保存，再打开目录动作，不丢仍在编辑框中的正文。
         scene_selector = f'[data-scope="scene"][data-node-id="{scene_id}"]'
         self.evaluate(script_page, f"document.querySelector({json.dumps(scene_selector)}).click()")
@@ -1788,92 +1840,6 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.assertEqual(self.evaluate(script_page, "document.querySelector('[data-scope=scene][aria-current=page]').dataset.nodeId"), scene_id)
         self.evaluate(script_page, "document.getElementById('smOutlineDialogInput').value='雨夜内景';document.getElementById('smOutlineDialogForm').requestSubmit()")
         self.wait(script_page, "document.querySelector('[data-scope=scene][aria-current=page]')?.textContent.includes('雨夜内景')")
-        with self.fixture["lock"]:
-            scene_segments = safe_copy(script_scene(self.fixture, scene_id)[1]["segments"])
-        self.assertEqual(len(scene_segments), 2)
-        # Segment labels ignore legacy/custom titles and use current order; a dirty scene must save before deletion.
-        target_segment_id = scene_segments[1]["id"]
-        self.evaluate(script_page, f"document.querySelector('[data-scope=segment][data-node-id=\\\"{target_segment_id}\\\"]').click()")
-        self.wait(script_page, "document.getElementById('smScopeTitle').textContent==='第2段'")
-        segment_menu_selector = f'[data-outline-menu-toggle][data-outline-scope="segment"][data-outline-node-id="{target_segment_id}"]'
-        self.evaluate(script_page, f"document.querySelector({json.dumps(segment_menu_selector)}).click()")
-        segment_delete_selector = f'[data-outline-menu-action="delete"][data-outline-scope="segment"][data-outline-node-id="{target_segment_id}"]'
-        self.wait(script_page, f"document.querySelector({json.dumps(segment_delete_selector)})")
-        self.assertFalse(self.evaluate(script_page, "!!document.querySelector('[data-outline-menu-action=rename][data-outline-scope=segment]')"))
-        self.assertFalse(self.evaluate(script_page, "!!document.querySelector('[data-outline-menu-action=segment-child]')"))
-        self.evaluate(script_page, f"document.querySelector({json.dumps(segment_delete_selector)}).click()")
-        self.wait(script_page, "!document.getElementById('smOutlineDialog').hidden")
-        self.wait(script_page, "document.activeElement.id==='smOutlineDialogSubmit'")
-        self.assertEqual(self.evaluate(script_page, "document.getElementById('smScopeTitle').textContent"), "第2段")
-        delete_dialog = self.evaluate(script_page, "({title:document.getElementById('smOutlineDialogTitle').textContent,message:document.getElementById('smOutlineDialogMessage').textContent,inputHidden:document.getElementById('smOutlineDialogInput').hidden,focusedConfirm:document.activeElement.id==='smOutlineDialogSubmit'})")
-        self.assertIn("1段", delete_dialog["message"])
-        self.assertIn("历史记录保留", delete_dialog["message"])
-        self.assertIn("已导入画布的内容不会删除", delete_dialog["message"])
-        self.assertTrue(delete_dialog["inputHidden"] and delete_dialog["focusedConfirm"], delete_dialog)
-        self.screenshot(script_page, "final-delete-script-segment-confirm.png")
-        with self.fixture["lock"]: command_count_before_cancel = len(self.fixture["command_attempts"])
-        self.evaluate(script_page, "document.querySelector('[data-outline-dialog-cancel]').click()")
-        self.wait(script_page, "document.getElementById('smOutlineDialog').hidden")
-        with self.fixture["lock"]: self.assertEqual(len(self.fixture["command_attempts"]), command_count_before_cancel)
-        self.evaluate(script_page, f"document.querySelector('[data-scope=scene][data-node-id=\\\"{scene_id}\\\"]').click()")
-        self.wait(script_page, f"document.querySelector('.sm-inline-input[data-inline-key=\\\"script-scene:{scene_id}\\\"]')")
-        draft_before_delete = "## 雨夜内景\n\n门外有人停下。\n\n---\n\n门内的灯忽然熄灭。\n\n删除前保留的草稿。"
-        with self.fixture["lock"]: self.fixture["fail_next_command"] = True
-        self.set_inline_text(script_page, "script-scene:" + scene_id, draft_before_delete)
-        self.wait(script_page, "document.querySelector('[data-inline-retry]') && document.querySelector('.sm-inline-error')?.textContent.includes('fixture save failure')", 6)
-        self.assertEqual(self.evaluate(script_page, f"document.querySelector('.sm-inline-input[data-inline-key=\\\"script-scene:{scene_id}\\\"]')?.value"), draft_before_delete)
-        self.assertTrue(self.evaluate(script_page, "document.getElementById('smOutlineDialog').hidden"))
-        # A later delete request first saves the preserved draft; only then may it ask for destructive confirmation.
-        self.evaluate(script_page, f"document.querySelector({json.dumps(segment_menu_selector)}).click();document.querySelector({json.dumps(segment_delete_selector)}).click()")
-        self.wait(script_page, "document.getElementById('smStatus').textContent.includes('已不存在') && document.getElementById('smRevisionLabel').textContent==='已保存'", 8)
-        self.assertTrue(self.evaluate(script_page, "document.getElementById('smOutlineDialog').hidden"))
-        self.assertIn("重新读取目录", self.evaluate(script_page, "document.getElementById('smStatus').textContent"))
-        with self.fixture["lock"]:
-            self.assertEqual(script_scene(self.fixture, scene_id)[1]["editable_markdown"], draft_before_delete)
-            saved_segments_before_delete = safe_copy(script_scene(self.fixture, scene_id)[1]["segments"])
-            self.assertEqual(self.fixture["command_attempts"][-1]["payload"]["action"], "batch")
-            self.assertFalse(any(record["payload"]["action"] == "delete_item" and record["payload"]["args"].get("item_id") == target_segment_id
-                                 for record in self.fixture["command_attempts"]))
-        old_target_segment_id = target_segment_id
-        target_segment_id = saved_segments_before_delete[1]["id"]
-        self.assertNotEqual(target_segment_id, old_target_segment_id)
-        segment_menu_selector = f'[data-outline-menu-toggle][data-outline-scope="segment"][data-outline-node-id="{target_segment_id}"]'
-        segment_delete_selector = f'[data-outline-menu-action="delete"][data-outline-scope="segment"][data-outline-node-id="{target_segment_id}"]'
-        open_outline_action(script_page, "segment", target_segment_id, "delete")
-        self.assertIn("共 1段", self.evaluate(script_page, "document.getElementById('smOutlineDialogMessage').textContent"))
-        with self.fixture["lock"]: command_count_before_cancel = len(self.fixture["command_attempts"])
-        self.evaluate(script_page, "document.querySelector('[data-outline-dialog-cancel]').click()")
-        self.wait(script_page, "document.getElementById('smOutlineDialog').hidden")
-        with self.fixture["lock"]: self.assertEqual(len(self.fixture["command_attempts"]), command_count_before_cancel)
-        self.evaluate(script_page, f"document.querySelector({json.dumps(segment_menu_selector)}).click();document.querySelector({json.dumps(segment_delete_selector)}).click()")
-        self.wait(script_page, "!document.getElementById('smOutlineDialog').hidden")
-        with self.fixture["lock"]: self.fixture["unknown_next_command_response"] = True
-        self.evaluate(script_page, "document.getElementById('smOutlineDialogForm').requestSubmit()")
-        self.wait(script_page, "document.getElementById('smOutlineDialogError').textContent.includes('无法确认')")
-        with self.fixture["lock"]:
-            delete_payload = self.fixture["command_attempts"][-1]["payload"]
-            delete_receipt = self.fixture["receipts"][delete_payload["request_id"]]
-            delete_attempts = len(self.fixture["command_attempts"])
-        self.assertEqual(delete_payload["action"], "delete_item")
-        self.assertEqual(delete_payload["args"], {"item_type": "segment", "item_id": target_segment_id, "include_descendants": False})
-        self.evaluate(script_page, "document.getElementById('smOutlineDialogForm').requestSubmit()")
-        self.wait(script_page, "document.getElementById('smOutlineDialog').hidden && document.querySelector('[data-scope=scene][aria-current=page]')")
-        with self.fixture["lock"]:
-            self.assertEqual(len(self.fixture["command_attempts"]), delete_attempts)
-            self.assertEqual(self.fixture["command_attempts"][-1]["payload"]["request_id"], delete_payload["request_id"])
-            self.assertEqual(delete_receipt["changed_ids"], [scene_id, target_segment_id])
-            archived_segment = self.fixture["script"]["archive"][-1]
-            self.assertEqual(archived_segment["kind"], "segment")
-            self.assertEqual(archived_segment["item"]["title"], scene_segments[1]["title"])
-            self.assertEqual(archived_segment["deleted_body"], "门内的灯忽然熄灭。\n\n删除前保留的草稿。")
-            remaining_segment_ids = [item["id"] for item in script_scene(self.fixture, scene_id)[1]["segments"]]
-        self.assertEqual(remaining_segment_ids, [saved_segments_before_delete[0]["id"]])
-        self.assertEqual(self.evaluate(script_page, f"document.querySelector('[data-scope=segment][data-node-id=\\\"{remaining_segment_ids[0]}\\\"] span')?.textContent"), "第1段")
-        self.assertEqual(self.evaluate(script_page, "document.querySelector('[data-scope=scene][aria-current=page]').dataset.nodeId"), scene_id)
-        expected_scene_body = script_scene(self.fixture, scene_id)[1]["editable_markdown"]
-        self.assertEqual(self.evaluate(script_page, f"document.querySelector('.sm-inline-input[data-inline-key=\\\"script-scene:{scene_id}\\\"]')?.value"), expected_scene_body)
-        self.assertNotIn("门内的灯忽然熄灭", expected_scene_body)
-
         # 根范围以每个场次稳定 ID 分桶；两个场次在同一 batch 保存，IME 中不提交任何桶。
         self.evaluate(script_page, "document.querySelector('[data-scope=root]').click()")
         self.wait(script_page, "document.querySelector('[data-scope=root][aria-current=page]')")
@@ -2023,12 +1989,14 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         # 明暗主题保留配色身份；中英文标签切换；作品页工具栏仅保留三个共用图标。
         original_theme = self.evaluate(novel_page, "document.documentElement.dataset.studioTheme")
         original_appearance = self.evaluate(novel_page, "document.documentElement.dataset.studioAppearance")
-        color_samples = self.evaluate(novel_page, "(async()=>{const root=document.documentElement,themeApi=window.StudioTheme,previous=themeApi.getPreference(),ids=['studio-violet','sunlit','vermilion','forest','classic'],out=[];for(const theme of ids)for(const appearance of ['light','dark']){themeApi.setPreference({version:1,themeId:theme,appearance});await new Promise(resolve=>{let previous='',stable=0;const deadline=performance.now()+1800;const sample=()=>{const selected=document.querySelector('#smDirectory [aria-current=\"page\"]'),input=document.querySelector('.sm-inline-input'),tab=document.querySelector('.sm-tab.active'),style=n=>getComputedStyle(n),signature=[root.dataset.studioTheme,root.dataset.studioAppearance,style(root).getPropertyValue('--studio-focus').trim(),style(document.querySelector('.sm-directory')).backgroundColor,style(selected).color,style(selected).backgroundColor,style(input).color,style(input).backgroundColor,style(tab).color,style(document.getElementById('smNovelTabs')).backgroundColor].join('|');if(signature===previous)stable++;else stable=0;previous=signature;if(stable>=3||performance.now()>=deadline)resolve();else requestAnimationFrame(sample)};requestAnimationFrame(sample)});if(root.dataset.studioTheme!==theme||root.dataset.studioAppearance!==appearance)throw new Error('theme did not settle: '+root.dataset.studioTheme+'/'+root.dataset.studioAppearance+' expected '+theme+'/'+appearance);const selected=document.querySelector('#smDirectory [aria-current=\"page\"]'),input=document.querySelector('.sm-inline-input'),tab=document.querySelector('.sm-tab.active'),style=n=>getComputedStyle(n);out.push({theme,appearance,rootAccentText:style(root).getPropertyValue('--studio-accent-text').trim(),bodyAccentText:style(document.body).getPropertyValue('--studio-accent-text').trim(),selectedText:style(selected).color,selectedWash:style(selected).backgroundColor,surface:style(document.querySelector('.sm-directory')).backgroundColor,inputText:style(input).color,inputSurface:style(input).backgroundColor,page:style(document.getElementById('smWorkspace')).backgroundColor,tabText:style(tab).color,tabPage:style(document.getElementById('smNovelTabs')).backgroundColor,focus:style(root).getPropertyValue('--studio-focus').trim()})}themeApi.setPreference(previous);return out})()")
-        self.assertEqual(len(color_samples), 10)
+        color_samples = self.evaluate(novel_page, "(async()=>{const root=document.documentElement,themeApi=window.StudioTheme,previous=themeApi.getPreference(),ids=themeApi.listThemes().map(theme=>theme.id),out=[];for(const theme of ids)for(const appearance of ['light','dark']){themeApi.setPreference({version:1,themeId:theme,appearance});await new Promise(resolve=>{let previous='',stable=0;const deadline=performance.now()+1800;const sample=()=>{const selected=document.querySelector('#smDirectory [aria-current=\"page\"]'),input=document.querySelector('.sm-inline-input'),tab=document.querySelector('.sm-tab.active'),style=n=>getComputedStyle(n),signature=[root.dataset.studioTheme,root.dataset.studioAppearance,style(root).getPropertyValue('--studio-focus').trim(),style(document.querySelector('.sm-directory')).backgroundColor,style(selected).color,style(selected).backgroundColor,style(input).color,style(input).backgroundColor,style(tab).color,style(document.getElementById('smNovelTabs')).backgroundColor].join('|');if(signature===previous)stable++;else stable=0;previous=signature;if(stable>=3||performance.now()>=deadline)resolve();else requestAnimationFrame(sample)};requestAnimationFrame(sample)});if(root.dataset.studioTheme!==theme||root.dataset.studioAppearance!==appearance)throw new Error('theme did not settle: '+root.dataset.studioTheme+'/'+root.dataset.studioAppearance+' expected '+theme+'/'+appearance);const selected=document.querySelector('#smDirectory [aria-current=\"page\"]'),input=document.querySelector('.sm-inline-input'),tab=document.querySelector('.sm-tab.active'),style=n=>getComputedStyle(n);out.push({theme,appearance,rootAccentText:style(root).getPropertyValue('--studio-accent-text').trim(),bodyAccentText:style(document.body).getPropertyValue('--studio-accent-text').trim(),selectedText:style(selected).color,selectedWash:style(selected).backgroundColor,surface:style(document.querySelector('.sm-directory')).backgroundColor,inputText:style(input).color,inputSurface:style(input).backgroundColor,page:style(document.getElementById('smWorkspace')).backgroundColor,tabText:style(tab).color,tabFill:style(tab).backgroundImage,tabPage:style(document.getElementById('smNovelTabs')).backgroundColor,focus:style(root).getPropertyValue('--studio-focus').trim()})}themeApi.setPreference(previous);return out})()")
+        self.assertEqual(len(color_samples), 8)
         for sample in color_samples:
             selected_bg = composite(sample["selectedWash"], sample["surface"])
             input_bg = composite(sample["inputSurface"], sample["page"])
-            for label, foreground, background in (("selected", sample["selectedText"], selected_bg), ("input", sample["inputText"], input_bg), ("tab", sample["tabText"], sample["tabPage"])):
+            tab_stops = re.findall(r"rgba?\([^)]*\)", sample["tabFill"]) or [sample["tabPage"]]
+            for label, foreground, background in [("selected", sample["selectedText"], selected_bg),
+                    ("input", sample["inputText"], input_bg), *(("tab", sample["tabText"], stop) for stop in tab_stops)]:
                 self.assertGreaterEqual(contrast_ratio(foreground, background), 4.5, f"{sample['theme']} {sample['appearance']} {label}: {foreground} / {background}; root={sample['rootAccentText']} body={sample['bodyAccentText']}")
             self.assertGreaterEqual(contrast_ratio(sample["focus"], sample["surface"]), 3.0, f"{sample['theme']} {sample['appearance']} focus: {sample['focus']} / {sample['surface']}")
         self.evaluate(novel_page, "document.getElementById('smThemeButton').click()")

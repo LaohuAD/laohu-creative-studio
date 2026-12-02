@@ -700,12 +700,12 @@ class ApiSettingsConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("audio-model", payload["audio_models"])
         self.assertNotIn("hidden-audio-model", payload["audio_models"])
 
-    def test_codex_cli_exposes_text_only(self):
+    def test_codex_cli_exposes_text_and_native_image(self):
         with patch.object(main, "codex_models_cache_path", return_value=ROOT / "missing-models-cache.json", create=True):
             payload = main.codex_models_payload()
 
-        self.assertEqual(main.CODEX_DEFAULT_IMAGE_MODELS, [])
-        self.assertEqual(payload["image_models"], [])
+        self.assertEqual(main.CODEX_DEFAULT_IMAGE_MODELS, ["native-image"])
+        self.assertEqual(payload["image_models"], ["native-image"])
         self.assertEqual(payload["video_models"], [])
         self.assertEqual(payload["chat_models"], main.CODEX_DEFAULT_CHAT_MODELS)
         self.assertEqual(main.CODEX_DEFAULT_CHAT_MODELS[0], "auto")
@@ -727,7 +727,7 @@ class ApiSettingsConnectionTests(unittest.IsolatedAsyncioTestCase):
                 payload = main.codex_models_payload()
 
         self.assertEqual(payload["chat_models"], ["auto", "gpt-visible-a", "gpt-visible-b"])
-        self.assertEqual(payload["model_count"], 3)
+        self.assertEqual(payload["model_count"], 4)
         self.assertEqual(payload["source"], "codex_models_cache")
         self.assertEqual(payload["fetched_at"], "2026-08-27T11:02:10Z")
         self.assertEqual(payload["model_names"]["auto"], "Codex 当前配置")
@@ -820,12 +820,59 @@ class ApiSettingsConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(main.codex_model_for_exec(""), "")
         self.assertEqual(main.codex_model_for_exec("gpt-5.5"), "gpt-5.5")
 
-    async def test_codex_image_generation_is_rejected(self):
+    async def test_codex_image_generation_rejects_legacy_helper_model(self):
         with self.assertRaises(main.HTTPException) as context:
             await main.generate_codex_provider_image("测试", "1024x1024", "gpt-image-2")
 
         self.assertEqual(context.exception.status_code, 400)
         self.assertIn("不支持图片生成", str(context.exception.detail))
+
+    async def test_codex_native_image_is_collected_only_from_the_current_turn(self):
+        buffer = BytesIO()
+        main.Image.new("RGB", (2, 2)).save(buffer, "PNG")
+        encoded = base64.b64encode(buffer.getvalue()).decode()
+        def event(method, **params):
+            return {"method": method, "params": params}
+
+        done = event("turn/completed", threadId="thread", turn={"id": "turn", "status": "completed"})
+        response = {"id": 3, "result": {"turn": {"id": "turn"}}}
+        def process(image_turn):
+            proc = MagicMock()
+            proc.stdin.drain = AsyncMock()
+            proc.stdout = asyncio.StreamReader()
+            messages = [{"id": 1, "result": {}}, {"id": 2, "result": {"thread": {"id": "thread"}}},
+                        response, event("item/completed", threadId="thread", turnId=image_turn,
+                                        item={"type": "imageGeneration", "status": "completed", "result": encoded}), done]
+            for message in messages:
+                proc.stdout.feed_data((json.dumps(message) + "\n").encode())
+            proc.stdout.feed_eof()
+            return proc
+
+        proc = process("turn")
+        image = await main.codex_image_turn(proc, str(ROOT), "画一棵树", [ROOT / "tree.png"])
+        self.assertEqual(image, {"type": "b64", "value": encoded, "mime_type": "image/png"})
+        turn = json.loads(proc.stdin.write.call_args.args[0])
+        self.assertEqual(turn["params"]["input"][1]["type"], "localImage")
+        with self.assertRaises(main.HTTPException):
+            await main.codex_image_turn(process("another-turn"), str(ROOT), "画一棵树", [])
+
+    async def test_antigravity_collects_only_its_own_image(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            main.Image.new("RGB", (2, 2), "red").save(root / "parallel-job.png")
+            async def generate(prompt, **kwargs):
+                job, = root.glob("agy-image-*")
+                self.assertIn(str(job), prompt)
+                main.Image.new("RGB", (2, 2), "green").save(job / "image.png")
+                return {"text": "done"}
+
+            with patch.object(main, "OUTPUT_OUTPUT_DIR", folder), patch.object(main, "run_gemini_cli", generate):
+                result, raw = await main.generate_gemini_cli_provider_image("一棵树", "", "auto")
+            self.assertEqual(raw["images"], [result["value"]])
+            self.assertNotIn("parallel-job", result["value"])
+            output, = root.glob("agy_*.png")
+            with main.Image.open(output) as img:
+                self.assertEqual(img.getpixel((0, 0)), (0, 128, 0))
 
     async def test_image_dispatch_rejects_legacy_codex_provider(self):
         legacy_provider = {
@@ -926,12 +973,11 @@ class ApiSettingsConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(command[command.index("--model") + 1], "gpt-5.6-luna")
         self.assertNotIn("login", command)
 
-    def test_api_settings_does_not_register_codex_image_models(self):
+    def test_api_settings_seeds_only_the_native_codex_image_option(self):
         script = (ROOT / "static/js/api-settings.js").read_text(encoding="utf-8")
 
-        self.assertIn("const CODEX_DEFAULT_IMAGE_MODELS = [];", script)
-        self.assertIn("item.image_models = [];", script)
-        self.assertIn("只支持文本生成", script)
+        self.assertIn("const CODEX_DEFAULT_IMAGE_MODELS = ['native-image'];", script)
+        self.assertIn("CODEX_DEFAULT_IMAGE_MODELS.includes(id)", script)
         self.assertNotIn("OpenAI CLI”聊天或生成图片", script)
 
     def test_codex_installers_do_not_install_image_helpers(self):

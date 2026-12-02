@@ -448,6 +448,76 @@
         "zh": "Wan 视频",
         "en": "Wan Video"
       }
+    },
+    {
+      "id": "series-image-minimax-h3",
+      "label": {
+        "zh": "MiniMax H3 Image",
+        "en": "MiniMax H3 Image"
+      }
+    },
+    {
+      "id": "series-video-gemini-omni",
+      "label": {
+        "zh": "Gemini Omni",
+        "en": "Gemini Omni"
+      }
+    },
+    {
+      "id": "kling",
+      "label": {
+        "zh": "Kling",
+        "en": "Kling"
+      }
+    },
+    {
+      "id": "seedance",
+      "label": {
+        "zh": "Seedance",
+        "en": "Seedance"
+      }
+    },
+    {
+      "id": "series-video-heygen",
+      "label": {
+        "zh": "HeyGen",
+        "en": "HeyGen"
+      }
+    },
+    {
+      "id": "series-image-kling",
+      "label": {
+        "zh": "Kling Image",
+        "en": "Kling Image"
+      }
+    },
+    {
+      "id": "series-text-claude",
+      "label": {
+        "zh": "Claude",
+        "en": "Claude"
+      }
+    },
+    {
+      "id": "series-audio-gemini-tts",
+      "label": {
+        "zh": "Gemini TTS",
+        "en": "Gemini TTS"
+      }
+    },
+    {
+      "id": "series-image-mai",
+      "label": {
+        "zh": "MAI Image",
+        "en": "MAI Image"
+      }
+    },
+    {
+      "id": "series-text-hunyuan",
+      "label": {
+        "zh": "混元",
+        "en": "混元"
+      }
     }
   ],
   "bindings": [
@@ -6511,12 +6581,28 @@
     },
     {
       "match": {
+        "capability_provider_id": "codex-cli",
+        "model_id": "native-image",
+        "node_type": "image_generation",
+        "operation": "text_or_image_to_image"
+      },
+      "canonical_family_id": "series-image-gpt-image",
+      "display_mode": "原生生图",
+      "display_mode_en": "Native image generation",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "codex app-server / imageGeneration",
+        "matched_token": "native-image"
+      }
+    },
+    {
+      "match": {
         "capability_provider_id": "gemini-cli",
         "model_id": "auto",
         "node_type": "image_generation",
         "operation": "text_or_image_to_image"
       },
-      "canonical_family_id": "series-image-unknown",
+      "canonical_family_id": "series-image-nano-banana",
       "model_version": "",
       "edition_id": "",
       "display_mode": "跟随 Antigravity 配置 · 图片生成",
@@ -6536,10 +6622,11 @@
       "canonical_family_id": "series-text-gemini",
       "model_version": "",
       "edition_id": "",
-      "display_mode": "跟随当前 CLI 配置",
+      "display_mode": "跟随本机 CLI 配置",
+      "display_mode_en": "Use local CLI configuration",
       "evidence": {
         "status": "reviewed",
-        "source_ref": "五类节点_统一系列分类_V3.md / text_generation",
+        "source_ref": "本机 agy --help 与 agy models；auto 沿用 CLI 当前配置",
         "matched_token": "auto"
       }
     },
@@ -6558,7 +6645,8 @@
         "status": "reviewed",
         "source_ref": "五类节点_统一系列分类_V3.md / image_generation",
         "matched_token": "3.0"
-      }
+      },
+      "display_mode_en": "3.0 · Text to image"
     },
     {
       "match": {
@@ -6575,7 +6663,8 @@
         "status": "reviewed",
         "source_ref": "五类节点_统一系列分类_V3.md / image_generation",
         "matched_token": "3.1"
-      }
+      },
+      "display_mode_en": "3.1 · Text to image"
     },
     {
       "match": {
@@ -6587,12 +6676,13 @@
       "canonical_family_id": "series-image-seedream",
       "model_version": "",
       "edition_id": "",
-      "display_mode": "4.0 · 文生图／图生图",
+      "display_mode": "4.0 · 文生图 / 图生图",
       "evidence": {
         "status": "reviewed",
         "source_ref": "五类节点_统一系列分类_V3.md / image_generation",
         "matched_token": "4.0"
-      }
+      },
+      "display_mode_en": "4.0 · Text or image to image"
     },
     {
       "match": {
@@ -6604,12 +6694,13 @@
       "canonical_family_id": "series-image-seedream",
       "model_version": "",
       "edition_id": "",
-      "display_mode": "4.1 · 文生图／图生图",
+      "display_mode": "4.1 · 文生图 / 图生图",
       "evidence": {
         "status": "reviewed",
         "source_ref": "五类节点_统一系列分类_V3.md / image_generation",
         "matched_token": "4.1"
-      }
+      },
+      "display_mode_en": "4.1 · Text or image to image"
     },
     {
       "match": {
@@ -6621,12 +6712,13 @@
       "canonical_family_id": "series-image-seedream",
       "model_version": "",
       "edition_id": "",
-      "display_mode": "4.5 · 文生图／图生图",
+      "display_mode": "4.5 · 文生图 / 图生图",
       "evidence": {
         "status": "reviewed",
         "source_ref": "五类节点_统一系列分类_V3.md / image_generation",
         "matched_token": "4.5"
-      }
+      },
+      "display_mode_en": "4.5 · Text or image to image"
     },
     {
       "match": {
@@ -6638,12 +6730,13 @@
       "canonical_family_id": "series-image-seedream",
       "model_version": "",
       "edition_id": "",
-      "display_mode": "4.6 · 文生图／图生图",
+      "display_mode": "4.6 · 文生图 / 图生图",
       "evidence": {
         "status": "reviewed",
         "source_ref": "五类节点_统一系列分类_V3.md / image_generation",
         "matched_token": "4.6"
-      }
+      },
+      "display_mode_en": "4.6 · Text or image to image"
     },
     {
       "match": {
@@ -6655,12 +6748,13 @@
       "canonical_family_id": "series-image-seedream",
       "model_version": "",
       "edition_id": "",
-      "display_mode": "4.7 · 文生图／图生图",
+      "display_mode": "4.7 · 文生图 / 图生图",
       "evidence": {
         "status": "reviewed",
         "source_ref": "五类节点_统一系列分类_V3.md / image_generation",
         "matched_token": "4.7"
-      }
+      },
+      "display_mode_en": "4.7 · Text or image to image"
     },
     {
       "match": {
@@ -6672,12 +6766,13 @@
       "canonical_family_id": "series-image-seedream",
       "model_version": "",
       "edition_id": "",
-      "display_mode": "5.0 · Pro · 文生图／图生图",
+      "display_mode": "5.0 Pro · 文生图 / 图生图",
       "evidence": {
         "status": "reviewed",
         "source_ref": "五类节点_统一系列分类_V3.md / image_generation",
         "matched_token": "5.0Pro"
-      }
+      },
+      "display_mode_en": "5.0 Pro · Text or image to image"
     },
     {
       "match": {
@@ -6689,12 +6784,13 @@
       "canonical_family_id": "series-image-seedream",
       "model_version": "",
       "edition_id": "",
-      "display_mode": "5.0 · 文生图／图生图",
+      "display_mode": "5.0 · 文生图 / 图生图",
       "evidence": {
         "status": "reviewed",
         "source_ref": "五类节点_统一系列分类_V3.md / image_generation",
         "matched_token": "5.0"
-      }
+      },
+      "display_mode_en": "5.0 · Text or image to image"
     },
     {
       "match": {
@@ -6709,7 +6805,9 @@
         "status": "reviewed",
         "source_ref": "§3.3 已确认属于 Seedance 的各平台条目",
         "matched_token": "seedance"
-      }
+      },
+      "display_mode": "2.0 · 视频生成",
+      "display_mode_en": "2.0 · Video generation"
     },
     {
       "match": {
@@ -6721,12 +6819,13 @@
       "canonical_family_id": "series-video-seedance",
       "model_version": "",
       "edition_id": "",
-      "display_mode": "2.0 · VIP · 视频生成",
+      "display_mode": "2.0 VIP · 视频生成",
       "evidence": {
         "status": "reviewed",
         "source_ref": "五类节点_统一系列分类_V3.md / video_generation",
         "matched_token": "seedance2.0_vip"
-      }
+      },
+      "display_mode_en": "2.0 VIP · Video generation"
     },
     {
       "match": {
@@ -6738,12 +6837,13 @@
       "canonical_family_id": "series-video-seedance",
       "model_version": "",
       "edition_id": "",
-      "display_mode": "2.0 · Fast · VIP · 视频生成",
+      "display_mode": "2.0 Fast VIP · 视频生成",
       "evidence": {
         "status": "reviewed",
         "source_ref": "五类节点_统一系列分类_V3.md / video_generation",
         "matched_token": "seedance2.0fast_vip"
-      }
+      },
+      "display_mode_en": "2.0 Fast VIP · Video generation"
     },
     {
       "match": {
@@ -6755,12 +6855,13 @@
       "canonical_family_id": "series-video-seedance",
       "model_version": "",
       "edition_id": "",
-      "display_mode": "2.0 · Fast · 视频生成",
+      "display_mode": "2.0 Fast · 视频生成",
       "evidence": {
         "status": "reviewed",
         "source_ref": "五类节点_统一系列分类_V3.md / video_generation",
         "matched_token": "seedance2.0fast"
-      }
+      },
+      "display_mode_en": "2.0 Fast · Video generation"
     },
     {
       "match": {
@@ -6772,12 +6873,13 @@
       "canonical_family_id": "series-video-seedance",
       "model_version": "",
       "edition_id": "",
-      "display_mode": "2.0 · Mini · 视频生成",
+      "display_mode": "2.0 Mini · 视频生成",
       "evidence": {
         "status": "reviewed",
         "source_ref": "五类节点_统一系列分类_V3.md / video_generation",
         "matched_token": "seedance2.0mini"
-      }
+      },
+      "display_mode_en": "2.0 Mini · Video generation"
     },
     {
       "match": {
@@ -6789,12 +6891,13 @@
       "canonical_family_id": "series-video-seedance",
       "model_version": "",
       "edition_id": "",
-      "display_mode": "2.0 · 图生视频 / 2.0 · 文生视频",
+      "display_mode": "2.0 · 视频生成",
       "evidence": {
         "status": "reviewed",
         "source_ref": "五类节点_统一系列分类_V3.md / video_generation",
         "matched_token": "seedance2.0"
-      }
+      },
+      "display_mode_en": "2.0 · Video generation"
     },
     {
       "match": {
@@ -6809,7 +6912,9 @@
         "status": "reviewed",
         "source_ref": "§3.3 已确认属于 Seedance 的各平台条目",
         "matched_token": "seedance"
-      }
+      },
+      "display_mode": "2.5 · 视频生成",
+      "display_mode_en": "2.5 · Video generation"
     },
     {
       "match": {
@@ -6821,12 +6926,13 @@
       "canonical_family_id": "series-video-seedance",
       "model_version": "",
       "edition_id": "",
-      "display_mode": "2.5 · 多模态参考",
+      "display_mode": "2.5 · 视频生成",
       "evidence": {
         "status": "reviewed",
         "source_ref": "五类节点_统一系列分类_V3.md / video_generation",
         "matched_token": "seedance2.5"
-      }
+      },
+      "display_mode_en": "2.5 · Video generation"
     },
     {
       "match": {
@@ -15100,6 +15206,1411 @@
         "status": "reviewed",
         "source_ref": "https://api.lao-hu.com/docs/llms.txt (2026-10-05)",
         "matched_token": "seedream-v5-flash-t2i"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedream-v5.5-t2i",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-seedream",
+      "model_version": "5.5",
+      "edition_id": "",
+      "display_mode": "5.5 · 国内 · 文生图",
+      "display_mode_en": "5.5 · China · Text to image",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt (2026-11-13; sha256: 51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e)",
+        "matched_token": "seedream-v5.5-t2i"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedream-v5.5-i2i",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-seedream",
+      "model_version": "5.5",
+      "edition_id": "",
+      "display_mode": "5.5 · 国内 · 图生图",
+      "display_mode_en": "5.5 · China · Image to image",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt (2026-11-13; sha256: 51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e)",
+        "matched_token": "seedream-v5.5-i2i"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedream-v5.5-layer-decomposition",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-seedream",
+      "model_version": "5.5",
+      "edition_id": "",
+      "display_mode": "5.5 · 国内 · 图层拆分",
+      "display_mode_en": "5.5 · China · Layer decomposition",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt (2026-11-13; sha256: 51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e)",
+        "matched_token": "seedream-v5.5-layer-decomposition"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "dola-seedream-5.5-t2i",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-seedream",
+      "model_version": "5.5",
+      "edition_id": "",
+      "display_mode": "5.5 · 海外 .ai · 文生图",
+      "display_mode_en": "5.5 · Global .ai · Text to image",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt (2026-11-13; sha256: 51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e)",
+        "matched_token": "dola-seedream-5.5-t2i"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "dola-seedream-5.5-i2i",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-seedream",
+      "model_version": "5.5",
+      "edition_id": "",
+      "display_mode": "5.5 · 海外 .ai · 图生图",
+      "display_mode_en": "5.5 · Global .ai · Image to image",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt (2026-11-13; sha256: 51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e)",
+        "matched_token": "dola-seedream-5.5-i2i"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "dola-seedream-5.5-layer-decomposition",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-seedream",
+      "model_version": "5.5",
+      "edition_id": "",
+      "display_mode": "5.5 · 海外 .ai · 图层拆分",
+      "display_mode_en": "5.5 · Global .ai · Layer decomposition",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt (2026-11-13; sha256: 51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e)",
+        "matched_token": "dola-seedream-5.5-layer-decomposition"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "minimax-h3-image",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-minimax-h3",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "文生图 / 图生图",
+      "display_mode_en": "Text to image / Image to image",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt (2026-11-13; sha256: 51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e)",
+        "matched_token": "minimax-h3-image"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "qwen-image-2.1-turbo",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-qwen-image",
+      "model_version": "2.1",
+      "edition_id": "turbo",
+      "display_mode": "2.1 · Turbo · 文生图 / 图生图",
+      "display_mode_en": "2.1 · Turbo · Text to image / Image to image",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt (2026-11-13; sha256: 51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e)",
+        "matched_token": "qwen-image-2.1-turbo"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "minimax-h3-comfyui-max",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-minimax",
+      "model_version": "",
+      "edition_id": "max",
+      "display_mode": "H3 · ComfyUI Max · 多模态参考视频",
+      "display_mode_en": "H3 · ComfyUI Max · Text/image-reference video",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt (2026-11-13; sha256: 51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e)",
+        "matched_token": "minimax-h3-comfyui-max"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "kling-v4-flash",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "kling",
+      "model_version": "4.0",
+      "edition_id": "flash",
+      "display_mode": "4.0 · Flash · 多模态参考视频",
+      "display_mode_en": "4.0 · Flash · Multimodal reference video",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt (2026-11-13; sha256: 51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e)",
+        "matched_token": "kling-v4-flash"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu-video-g-omni-1.2-flash-lowprice",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-gemini-omni",
+      "model_version": "1.2",
+      "edition_id": "flash",
+      "display_mode": "1.2 · Flash · 低价渠道 · 多模态参考视频",
+      "display_mode_en": "1.2 · Flash · Low-price channel · Multimodal reference video",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt (2026-11-13; sha256: 51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e)",
+        "matched_token": "laohu-video-g-omni-1.2-flash-lowprice"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.5-standard-draft-to-video",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "seedance",
+      "model_version": "2.5",
+      "edition_id": "standard",
+      "display_mode": "2.5 · 国内 · 标准 · 样片转成片（样片任务 ID）",
+      "display_mode_en": "2.5 · China · Standard · Draft-to-video (draft task ID)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt (2026-11-13; sha256: 51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e)",
+        "matched_token": "seedance-2.5-standard-draft-to-video"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.5-global-standard-draft-to-video",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "seedance",
+      "model_version": "2.5",
+      "edition_id": "standard",
+      "display_mode": "2.5 · 海外 · 标准 · 样片转成片（样片任务 ID）",
+      "display_mode_en": "2.5 · Global · Standard · Draft-to-video (draft task ID)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt (2026-11-13; sha256: 51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e)",
+        "matched_token": "seedance-2.5-global-standard-draft-to-video"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "heygen-avatar-6",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-heygen",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "6",
+      "display_mode_en": "6",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "heygen-avatar-6"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "heygen-avatar-6-turbo",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-heygen",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "6-turbo",
+      "display_mode_en": "6-turbo",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "heygen-avatar-6-turbo"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "kling-v4-image",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-kling",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "4 · 文生图 / 图生图",
+      "display_mode_en": "4 · Text or image to image",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "kling-v4-image"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "kling-v4-long-image",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-kling",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "4 · 电商长图",
+      "display_mode_en": "4 · Product long image",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "kling-v4-long-image"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu-fb-5.2",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-claude",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "laohu-fb-5.2",
+      "display_mode_en": "laohu-fb-5.2",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu-fb-5.2"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu/g6.1-sol",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gpt",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "g6.1-sol",
+      "display_mode_en": "g6.1-sol",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu/g6.1-sol"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu/g6.2-astra",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gpt",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "g6.2-astra",
+      "display_mode_en": "g6.2-astra",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu/g6.2-astra"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu/g6.2-sol",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gpt",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "g6.2-sol",
+      "display_mode_en": "g6.2-sol",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu/g6.2-sol"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu/gm-2.5-flash-tts",
+        "node_type": "audio_generation"
+      },
+      "canonical_family_id": "series-audio-gemini-tts",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "gm-2.5-flash-tts",
+      "display_mode_en": "gm-2.5-flash-tts",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu/gm-2.5-flash-tts"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu/gm-2.5-pro-tts",
+        "node_type": "audio_generation"
+      },
+      "canonical_family_id": "series-audio-gemini-tts",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "gm-2.5-pro-tts",
+      "display_mode_en": "gm-2.5-pro-tts",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu/gm-2.5-pro-tts"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu/gm-4-carbon",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "gm-4-carbon",
+      "display_mode_en": "gm-4-carbon",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu/gm-4-carbon"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu/gm-4-hydrogen",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "gm-4-hydrogen",
+      "display_mode_en": "gm-4-hydrogen",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu/gm-4-hydrogen"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu/gm-4-neon",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "gm-4-neon",
+      "display_mode_en": "gm-4-neon",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu/gm-4-neon"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "mai-image-2-7",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-mai",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "2.7",
+      "display_mode_en": "2.7",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "mai-image-2-7"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "mai-image-2-7-flash",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-mai",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "2.7 Flash",
+      "display_mode_en": "2.7 Flash",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "mai-image-2-7-flash"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "minimax-h3-comfyui-charswap",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-minimax",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "H3 · 角色替换",
+      "display_mode_en": "H3 · Character swap",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "minimax-h3-comfyui-charswap"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "minimax-h3-comfyui-charswap-token",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-minimax",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "H3 · 角色替换 · Token",
+      "display_mode_en": "H3 · Character swap · Token",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "minimax-h3-comfyui-charswap-token"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "minimax-h3-comfyui-digital-human",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-minimax",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "H3 · 数字人口播",
+      "display_mode_en": "H3 · Digital human",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "minimax-h3-comfyui-digital-human"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "minimax-h3-comfyui-digital-human-token",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-minimax",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "H3 · 数字人口播 · Token",
+      "display_mode_en": "H3 · Digital human · Token",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "minimax-h3-comfyui-digital-human-token"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "minimax-h3-comfyui-max-10020",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-minimax",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "H3 · WF 漫剧",
+      "display_mode_en": "H3 · WF animation",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "minimax-h3-comfyui-max-10020"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "minimax-h3-comfyui-max-10020-token",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-minimax",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "H3 · WF 漫剧 · Token",
+      "display_mode_en": "H3 · WF animation · Token",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "minimax-h3-comfyui-max-10020-token"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "minimax-h3-comfyui-max-10021",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-minimax",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "H3 · SelfLift 特调",
+      "display_mode_en": "H3 · SelfLift",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "minimax-h3-comfyui-max-10021"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "minimax-h3-comfyui-max-10021-token",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-minimax",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "H3 · SelfLift 特调 · Token",
+      "display_mode_en": "H3 · SelfLift · Token",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "minimax-h3-comfyui-max-10021-token"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "minimax-h3-comfyui-wenxi",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-minimax",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "H3 · 文戏",
+      "display_mode_en": "H3 · Dialogue scene",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "minimax-h3-comfyui-wenxi"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "minimax-h3-comfyui-wuxi",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-minimax",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "H3 · 武戏",
+      "display_mode_en": "H3 · Action scene",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "minimax-h3-comfyui-wuxi"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "moonshotai/kimi-k3.1-pro",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-kimi",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "kimi-k3.1-pro",
+      "display_mode_en": "kimi-k3.1-pro",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "moonshotai/kimi-k3.1-pro"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "qwen-audio-3.1-tts-flash",
+        "node_type": "audio_generation"
+      },
+      "canonical_family_id": "series-audio-qwen-tts",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "qwen-audio-3.1-tts-flash",
+      "display_mode_en": "qwen-audio-3.1-tts-flash",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "qwen-audio-3.1-tts-flash"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "qwen-audio-3.1-tts-next",
+        "node_type": "audio_generation"
+      },
+      "canonical_family_id": "series-audio-qwen-tts",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "qwen-audio-3.1-tts-next",
+      "display_mode_en": "qwen-audio-3.1-tts-next",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "qwen-audio-3.1-tts-next"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "qwen-audio-3.1-tts-plus",
+        "node_type": "audio_generation"
+      },
+      "canonical_family_id": "series-audio-qwen-tts",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "qwen-audio-3.1-tts-plus",
+      "display_mode_en": "qwen-audio-3.1-tts-plus",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "qwen-audio-3.1-tts-plus"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "qwen/qwen3-tts-1.7b",
+        "node_type": "audio_generation"
+      },
+      "canonical_family_id": "series-audio-qwen-tts",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "qwen3-tts-1.7b",
+      "display_mode_en": "qwen3-tts-1.7b",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "qwen/qwen3-tts-1.7b"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.5-flash-i2v",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-seedance",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "2.5 · 国内 Flash · 图生视频",
+      "display_mode_en": "2.5 · China Flash · Image to video",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "seedance-2.5-flash-i2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.5-flash-multi",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-seedance",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "2.5 · 国内 Flash · 多模态参考",
+      "display_mode_en": "2.5 · China Flash · Multimodal references",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "seedance-2.5-flash-multi"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.5-flash-t2v",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-seedance",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "2.5 · 国内 Flash · 文生视频",
+      "display_mode_en": "2.5 · China Flash · Text to video",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "seedance-2.5-flash-t2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.5-global-flash-i2v",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-seedance",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "2.5 · 海外 Flash · 图生视频",
+      "display_mode_en": "2.5 · Global Flash · Image to video",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "seedance-2.5-global-flash-i2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.5-global-flash-multi",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-seedance",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "2.5 · 海外 Flash · 多模态参考",
+      "display_mode_en": "2.5 · Global Flash · Multimodal references",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "seedance-2.5-global-flash-multi"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.5-global-flash-t2v",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-seedance",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "2.5 · 海外 Flash · 文生视频",
+      "display_mode_en": "2.5 · Global Flash · Text to video",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "seedance-2.5-global-flash-t2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "tencent/hy4-flash",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-hunyuan",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "hy4-flash",
+      "display_mode_en": "hy4-flash",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "tencent/hy4-flash"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "codex-cli",
+        "model_id": "gpt-6.2-sol",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gpt",
+      "display_mode": "GPT-6.2-Sol",
+      "display_mode_en": "GPT-6.2-Sol",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "Codex models_cache.json",
+        "matched_token": "gpt-6.2-sol"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "codex-cli",
+        "model_id": "gpt-6.2-astra",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gpt",
+      "display_mode": "GPT-6.2-Astra",
+      "display_mode_en": "GPT-6.2-Astra",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "Codex models_cache.json",
+        "matched_token": "gpt-6.2-astra"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "codex-cli",
+        "model_id": "gpt-6.1-terra",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gpt",
+      "display_mode": "GPT-6.1 Terra",
+      "display_mode_en": "GPT-6.1 Terra",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "Codex models_cache.json",
+        "matched_token": "gpt-6.1-terra"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "codex-cli",
+        "model_id": "gpt-6.1-sol",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gpt",
+      "display_mode": "GPT-6.1-Sol",
+      "display_mode_en": "GPT-6.1-Sol",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "Codex models_cache.json",
+        "matched_token": "gpt-6.1-sol"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "codex-cli",
+        "model_id": "gpt-6-astra",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gpt",
+      "display_mode": "GPT-6-Astra",
+      "display_mode_en": "GPT-6-Astra",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "Codex models_cache.json",
+        "matched_token": "gpt-6-astra"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "codex-cli",
+        "model_id": "gpt-6-sol",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gpt",
+      "display_mode": "GPT-6-Sol",
+      "display_mode_en": "GPT-6-Sol",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "Codex models_cache.json",
+        "matched_token": "gpt-6-sol"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "codex-cli",
+        "model_id": "gpt-6-luna",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gpt",
+      "display_mode": "GPT-6-Luna",
+      "display_mode_en": "GPT-6-Luna",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "Codex models_cache.json",
+        "matched_token": "gpt-6-luna"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "codex-cli",
+        "model_id": "gpt-5.6-sol",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gpt",
+      "display_mode": "GPT-5.6-Sol",
+      "display_mode_en": "GPT-5.6-Sol",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "Codex models_cache.json",
+        "matched_token": "gpt-5.6-sol"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "codex-cli",
+        "model_id": "gpt-5.6-terra",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gpt",
+      "display_mode": "GPT-5.6-Terra",
+      "display_mode_en": "GPT-5.6-Terra",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "Codex models_cache.json",
+        "matched_token": "gpt-5.6-terra"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "codex-cli",
+        "model_id": "gpt-5.6-luna",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gpt",
+      "display_mode": "GPT-5.6-Luna",
+      "display_mode_en": "GPT-5.6-Luna",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "Codex models_cache.json",
+        "matched_token": "gpt-5.6-luna"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-4-neon-high",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Gemini 4 Neon (High)",
+      "display_mode_en": "Gemini 4 Neon (High)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-4-neon-high"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-4-neon-xhigh",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Gemini 4 Neon (XHigh)",
+      "display_mode_en": "Gemini 4 Neon (XHigh)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-4-neon-xhigh"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-4-neon-medium",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Gemini 4 Neon (Medium)",
+      "display_mode_en": "Gemini 4 Neon (Medium)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-4-neon-medium"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-4-neon-low",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Gemini 4 Neon (Low)",
+      "display_mode_en": "Gemini 4 Neon (Low)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-4-neon-low"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-4-carbon-medium",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Gemini 4 Carbon (Medium)",
+      "display_mode_en": "Gemini 4 Carbon (Medium)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-4-carbon-medium"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-4-carbon-high",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Gemini 4 Carbon (High)",
+      "display_mode_en": "Gemini 4 Carbon (High)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-4-carbon-high"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-4-carbon-low",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Gemini 4 Carbon (Low)",
+      "display_mode_en": "Gemini 4 Carbon (Low)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-4-carbon-low"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-4-argon-medium",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Gemini 4 Argon (Medium)",
+      "display_mode_en": "Gemini 4 Argon (Medium)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-4-argon-medium"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-4-argon-high",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Gemini 4 Argon (High)",
+      "display_mode_en": "Gemini 4 Argon (High)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-4-argon-high"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-4-argon-low",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Gemini 4 Argon (Low)",
+      "display_mode_en": "Gemini 4 Argon (Low)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-4-argon-low"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-4-hydrogen-high",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Gemini 4 Hydrogen (High)",
+      "display_mode_en": "Gemini 4 Hydrogen (High)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-4-hydrogen-high"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-4-hydrogen-xhigh",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Gemini 4 Hydrogen (XHigh)",
+      "display_mode_en": "Gemini 4 Hydrogen (XHigh)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-4-hydrogen-xhigh"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-4-hydrogen-medium",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Gemini 4 Hydrogen (Medium)",
+      "display_mode_en": "Gemini 4 Hydrogen (Medium)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-4-hydrogen-medium"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-4-hydrogen-low",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Gemini 4 Hydrogen (Low)",
+      "display_mode_en": "Gemini 4 Hydrogen (Low)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-4-hydrogen-low"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-pro-orchestrator-neon",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Orchestrator (Neon)",
+      "display_mode_en": "Orchestrator (Neon)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-pro-orchestrator-neon"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-pro-orchestrator",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Orchestrator (Carbon)",
+      "display_mode_en": "Orchestrator (Carbon)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-pro-orchestrator"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-pro-orchestrator-argon",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Orchestrator (Argon)",
+      "display_mode_en": "Orchestrator (Argon)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-pro-orchestrator-argon"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-3.8-flash-high",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Gemini 3.8 Flash (High)",
+      "display_mode_en": "Gemini 3.8 Flash (High)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-3.8-flash-high"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-3.8-flash-medium",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Gemini 3.8 Flash (Medium)",
+      "display_mode_en": "Gemini 3.8 Flash (Medium)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-3.8-flash-medium"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gemini-3.8-flash-low",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Gemini 3.8 Flash (Low)",
+      "display_mode_en": "Gemini 3.8 Flash (Low)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gemini-3.8-flash-low"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "claude-opus-5-5-low",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Claude Opus 5.5 (Low)",
+      "display_mode_en": "Claude Opus 5.5 (Low)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "claude-opus-5-5-low"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "claude-opus-5-5-medium",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Claude Opus 5.5 (Medium)",
+      "display_mode_en": "Claude Opus 5.5 (Medium)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "claude-opus-5-5-medium"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "claude-opus-5-5-high",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Claude Opus 5.5 (High)",
+      "display_mode_en": "Claude Opus 5.5 (High)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "claude-opus-5-5-high"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "claude-sonnet-5-5-low",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Claude Sonnet 5.5 (Low)",
+      "display_mode_en": "Claude Sonnet 5.5 (Low)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "claude-sonnet-5-5-low"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "claude-sonnet-5-5-medium",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Claude Sonnet 5.5 (Medium)",
+      "display_mode_en": "Claude Sonnet 5.5 (Medium)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "claude-sonnet-5-5-medium"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "claude-sonnet-5-5-high",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Claude Sonnet 5.5 (High)",
+      "display_mode_en": "Claude Sonnet 5.5 (High)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "claude-sonnet-5-5-high"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "gemini-cli",
+        "model_id": "gpt-oss-120b-medium",
+        "node_type": "text_generation"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "GPT-OSS 120B (Medium)",
+      "display_mode_en": "GPT-OSS 120B (Medium)",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "agy models",
+        "matched_token": "gpt-oss-120b-medium"
       }
     }
   ]

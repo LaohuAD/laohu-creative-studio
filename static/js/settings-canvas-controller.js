@@ -2,7 +2,7 @@
     'use strict';
 
     const supportedCanvasIds = new Set([
-        'hypit-settings', 'article-settings', 'music-settings', 'script-settings', 'novel-settings', 'canvas-settings',
+        'hypit-settings', 'motion-settings', 'article-settings', 'music-settings', 'script-settings', 'novel-settings', 'canvas-settings',
     ]);
 
     function detailMessage(payload, fallback) {
@@ -52,7 +52,7 @@
             if (bootstrapPromise) return bootstrapPromise;
             if (!force && bootstrap) return bootstrap;
             bootstrapPromise = (async () => {
-                const response = await fetch(endpoint, { cache: 'no-store' });
+                const response = await fetch(`${endpoint}?navigation=true`, { cache: 'no-store' });
                 const payload = await response.json().catch(() => ({}));
                 if (!response.ok) {
                     throw new Error(detailMessage(payload, `HTTP ${response.status}`));

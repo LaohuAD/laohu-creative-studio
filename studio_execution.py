@@ -12,6 +12,10 @@ import re
 import time
 import uuid
 
+from canvas_core.generation_errors import diagnostic_id_value, generation_failure, task_failure_message
+from urllib.parse import unquote
+from model_capabilities import model_content_text_fields
+
 
 FIELDS = {
     'smart-text-generator': ('text', 'textProvider', 'textModel'),
@@ -22,6 +26,22 @@ FIELDS = {
     'smart-ai-app': ('ai_application', 'runninghub', 'rhConfigKey'),
     'smart-comfy-workflow': ('comfy', 'comfy', 'comfyWorkflow'),
 }
+
+
+def canvas_model_defaults(node):
+    """Return the saved selection used by Canvas default discovery and node creation."""
+    kind, provider_key, model_key = FIELDS[node['type']]
+    if kind in {'ai_application', 'comfy'}:
+        return {}
+    settings = node.get('runSettings') or {}
+    selection = node.get('modelSelection') or {}
+    model = settings.get(model_key)
+    return {
+        'provider_id': settings.get(provider_key), 'model': model,
+        'option_id': selection.get('option_id'), 'operation': selection.get('operation'),
+        'region': selection.get('region_id') or settings.get('region') or settings.get('rhRegion'),
+        'parameters': (settings.get('capabilityParameters') or {}).get(model, selection.get('parameters') or {}),
+    }
 
 
 def stable(value):
@@ -128,7 +148,7 @@ class _PromptDraftParser(HTMLParser):
             self.handle_starttag(tag, attrs)
 
 
-def prompt_request_for(node, references=None, *, source_nodes=None, connected_source_ids=None, connections=None, language='zh'):
+def prompt_request_for(node, references=None, *, source_nodes=None, connected_source_ids=None, connections=None, language='zh', implicit_text_exclusions=()):
     """按普通画布 @mention 顺序生成提示词；素材内容优先读当前任务图快照。"""
     source_nodes = source_nodes if isinstance(source_nodes, dict) else {}
     connected_source_ids = [str(value or '').strip() for value in (connected_source_ids or []) if str(value or '').strip()]
@@ -173,7 +193,7 @@ def prompt_request_for(node, references=None, *, source_nodes=None, connected_so
     if not mention_parts:
         prompt = '\n\n'.join([fallback_prompt] + [
             str(ref.get('text', ref.get('content', ''))).strip()
-            for ref in references if ref.get('kind') == 'text'
+            for ref in references if ref.get('kind') == 'text' and ref.get('inputSourceNodeId') not in implicit_text_exclusions
         ]).strip()
         return {'prompt': prompt, 'display_prompt': fallback_prompt, 'references': references, 'mentioned': False}
 
@@ -378,7 +398,7 @@ def prompt_request_for(node, references=None, *, source_nodes=None, connected_so
         for part in mention_parts if str(part.get('kind') or '').lower() == 'text'
         and str(part.get('source_node_id') or part.get('node_id') or '').strip()
     }
-    prefix = connected_prompt_text(mentioned_text_source_ids)
+    prefix = connected_prompt_text(mentioned_text_source_ids | set(implicit_text_exclusions))
     if prefix:
         body_text = '\n\n'.join(value for value in (prefix, body_text) if value).strip()
     display_prompt = ''.join(original)
@@ -398,14 +418,44 @@ def prompt_request_for(node, references=None, *, source_nodes=None, connected_so
 
 
 def recipe(node):
-    return {key: copy.deepcopy(node.get(key, default)) for key, default in (
+    result = {key: copy.deepcopy(node.get(key, default) if node.get(key, default) is not None else default) for key, default in (
         ('type', ''), ('runSettings', {}), ('promptDraftText', ''), ('promptDraftHtml', ''),
         ('manualInputRefs', []), ('runInputRefs', []), ('runPromptRefs', []),
         ('blockedInputRefs', []), ('inputRefOrder', []), ('creationInputBinding', []),
         ('hypitInputLocked', False))}
+    for key, default in (('promptDraftHtml', ''), ('runInputRefs', []), ('runPromptRefs', []), ('hypitInputLocked', False)):
+        if result[key] == default:
+            result.pop(key)
+    settings = result['runSettings']
+    settings['videoTempShLinks'] = [item for item in (settings.get('videoTempShLinks') or [])
+                                    if isinstance(item, dict) and item.get('manual') is True]
+    # JSON 中的 1.0 与浏览器的 1 是同一输入，不能因序列化方式不同更换作品身份。
+    def canonical(value):
+        if isinstance(value, float) and value.is_integer():
+            return int(value)
+        if isinstance(value, dict):
+            return {key: canonical(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [canonical(item) for item in value]
+        return value
+    return canonical(result)
 
 
-def input_media(canvas, node):
+def recipe_signature_matches(node, signature):
+    """兼容旧签名的缺省字段；只读比较，不改写已受理任务的快照。"""
+    if not isinstance(signature, str):
+        return False
+    expected = stable(recipe(node))
+    if signature == expected:
+        return True
+    try:
+        previous = json.loads(signature)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(previous, dict) and 'type' in previous and 'runSettings' in previous and stable(recipe(previous)) == expected
+
+
+def input_media(canvas, node, *, text_output_only=False):
     """引用顺序使用显式排序，再使用连线创建顺序；所属虚线不进入生成输入。"""
     found = []
     by_id = {item['id']: item for item in canvas.get('nodes', [])}
@@ -460,8 +510,17 @@ def input_media(canvas, node):
             if source is None:
                 raise ValueError('引用的历史版本不存在')
         items = list(source.get('images') or [])
-        if not items and source.get('type') == 'smart-text-generator' and str(source.get('promptDraftText') or '').strip():
+        target = str(link.get('targetFieldKey') or link.get('target_field_key') or '')
+        if not text_output_only and not items and source.get('type') == 'smart-text-generator' and not target.startswith('model-text::') and str(source.get('promptDraftText') or '').strip():
             items = [{'kind': 'text', 'text': str(source['promptDraftText']), 'content': str(source['promptDraftText'])}]
+        if not items and source.get('type') == 'smart-prompt' and (text_output_only or target.startswith('model-text::')):
+            text = str(source.get('text') or source.get('prompt') or source.get('content') or '').strip()
+            if text_output_only and source.get('promptSplitEnabled') is True:
+                parts = [part.strip() for part in text.split(source.get('promptSeparator') or ';') if part.strip()]
+                if len(parts) > 1:
+                    text = '\n\n'.join(parts)
+            if text:
+                items = [{'kind': 'text', 'text': text}]
         source_result_id = str(link.get('sourceResultId') or link.get('source_result_id') or '').strip()
         if source_result_id:
             items = [item for item in items if str(item.get('resultId') or item.get('result_id') or '') == source_result_id]
@@ -501,7 +560,8 @@ def input_media(canvas, node):
             item['kind'] = 'text' if item.get('text') or item.get('content') else mime.split('/')[0] if mime else 'image'
         key = identity(item)
         if key not in blocked and not (set(media_keys(item, item.get('nodeId', ''), item.get('imageIndex', 0))) & blocked):
-            unique.setdefault(key, item)
+            binding = str(item.get('targetFieldKey') or '')
+            unique.setdefault((key, binding if binding.startswith('model-text::') else ''), item)
     order = node.get('inputRefOrder', [])
     if order:
         ranks = {str(value): index for index, value in enumerate(order)}
@@ -757,7 +817,67 @@ def project_workflow_fields(fields, *, engine, prompt, references, system_prompt
             'node_info_list': node_info_list, 'comfy_params': comfy_params, 'fields': fields}
 
 
-def request_for(canvas, node, *, app_fields=None, comfy_fields=None):
+def _field_reference(encoded, canvas, node, sources):
+    """Resolve a secondary prompt chip against the same upstream graph as the picker."""
+    try:
+        data = json.loads(unquote(encoded))
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    ref = data.get('asset')
+    if data.get('manual'):
+        ref = next((item for item in node.get('manualInputRefs', []) if data['manual'] in {
+            *_reference_aliases(item), 'url|' + str(item.get('url') or ''),
+            'text|' + str(item.get('text') or item.get('content') or '')}), None)
+    elif data.get('nodeId'):
+        reachable = {node['id']}
+        pending = [node['id']]
+        while pending:
+            target = pending.pop()
+            for edge in canvas.get('connections', []):
+                source = edge.get('from', edge.get('source'))
+                if (edge.get('to', edge.get('target')) == target and edge.get('kind', 'flow') in {'input', 'flow'}
+                        and source not in reachable):
+                    reachable.add(source)
+                    pending.append(source)
+        source_id = data['nodeId']
+        if not isinstance(source_id, str):
+            return None
+        source = sources.get(source_id, {})
+        index = data.get('index')
+        items = source.get('images') or []
+        result = data.get('result')
+        if result:
+            index = next((i for i, item in enumerate(items) if (item.get('resultId') or item.get('result_id')) == result), None)
+        if source_id not in reachable:
+            groups = (sources.get(group_id, {}) for group_id in reachable)
+            if not any((group.get('type') == 'smart-group' and source_id in (group.get('items') or []))
+                       or (group.get('type') == 'smart-result-group' and any(
+                           isinstance(entry, dict) and (entry.get('nodeId') or entry.get('node_id')) == source_id
+                           and (not (entry.get('resultIds') or entry.get('result_ids'))
+                                or result in (entry.get('resultIds') or entry.get('result_ids')))
+                           for entry in group.get('items') or [])) for group in groups):
+                return None
+        if type(index) is int and 0 <= index < len(items):
+            ref = {**items[index], 'nodeId': data['nodeId'], 'imageIndex': index}
+        else:
+            ref = None
+    if not isinstance(ref, dict):
+        return None
+    mime = ref.get('mime') or mimetypes.guess_type(str(ref.get('url') or ref.get('name') or ''))[0] or ''
+    kind = ref.get('kind') or ('text' if ref.get('text') or ref.get('content') else mime.split('/')[0] or 'image')
+    if kind not in {'image', 'video', 'audio', 'text'} or (data.get('kind') and data['kind'] != kind):
+        return None
+    blocked = {v if isinstance(v, str) else _reference_identity(v) for v in node.get('blockedInputRefs', [])
+               if isinstance(v, (str, dict))}
+    aliases = _reference_aliases(ref) | {'url|' + str(ref.get('url') or '')}
+    if blocked & aliases:
+        return None
+    return {**ref, 'kind': kind}
+
+
+def request_for(canvas, node, *, app_fields=None, comfy_fields=None, model_profile=None):
     node_type = node.get('type')
     if node_type not in FIELDS:
         raise ValueError('此执行类型尚未接入服务端任务；不能提交未适配请求')
@@ -1124,17 +1244,107 @@ def request_for(canvas, node, *, app_fields=None, comfy_fields=None):
     parameters = copy.deepcopy((settings.get('capabilityParameters') or {}).get(model, {}))
     parameters = {key: value for key, value in parameters.items() if value != '__canvas_unset__'}
     refs = input_media(canvas, node)
-    prompt = prompt_request_for(
+    incoming = [edge for edge in canvas.get('connections') or []
+                if edge.get('to', edge.get('target')) == node['id']
+                and edge.get('kind', 'input') == 'input']
+    bound_prefix = f'model-text::{provider}::{model}::'
+    sources = {str(item['id']): item for item in canvas.get('nodes', []) if item.get('id')}
+    implicit_text_exclusions = set()
+
+    mention_values = {}
+
+    field_pattern = re.compile(r'@\{(?:text(?:\[([^\]{}\r\n]+)\])?:([^{}\r\n]+)|ref:([^{}\r\n]+))\}')
+    fields = model_content_text_fields(model_profile, parameters)
+    bound_keys = {edge.get('targetFieldKey') or edge.get('target_field_key') for edge in incoming}
+    field_refs = {}
+    for key in fields:
+        if f'{bound_prefix}{key}' in bound_keys or not isinstance(parameters.get(key), str):
+            continue
+        for match in field_pattern.finditer(parameters[key]):
+            encoded = match[3]
+            if not encoded or encoded in field_refs:
+                continue
+            ref = _field_reference(encoded, canvas, node, sources)
+            if not ref or not (ref.get('text') or ref.get('content') if ref['kind'] == 'text' else ref.get('url')):
+                raise ValueError(f'字段「{key}」的引用不可用，请重新选择素材')
+            field_refs[encoded] = ref
+            if ref['kind'] != 'text' and not any(item.get('url') == ref['url'] and item.get('kind') == ref['kind']
+                                                 for item in refs):
+                refs.append(ref)
+    if field_refs and node.get('inputRefOrder'):
+        ranks = {key: index for index, key in enumerate(node['inputRefOrder'])}
+        def ref_rank(ref):
+            aliases = _reference_aliases(ref) | {'url|' + str(ref.get('url') or '')}
+            return min((ranks.get(key, len(ranks)) for key in aliases), default=len(ranks))
+        refs.sort(key=ref_rank)
+
+    def expand_text_mention(match):
+        slot, source_id, encoded = match.groups()
+        if encoded:
+            ref = field_refs[encoded]
+            kind = ref['kind']
+            if kind == 'text':
+                implicit_text_exclusions.add(ref.get('nodeId'))
+                return str(ref.get('text') or ref['content'])
+            typed = [item['url'] for item in refs if item.get('kind') == kind and item.get('url')]
+            label = {'image': '图片', 'video': '视频', 'audio': '音频'}[kind]
+            return f"@{label}{typed.index(ref['url']) + 1}"
+        cache_key = (source_id, slot)
+        if cache_key not in mention_values:
+            edges = [edge for edge in incoming if edge.get('from', edge.get('source')) == source_id
+                     and not str(edge.get('targetFieldKey') or edge.get('target_field_key') or '').startswith('model-text::')]
+            texts = []
+            for edge in edges:
+                selected = input_media({**canvas, 'connections': [edge]}, {**node, 'manualInputRefs': []}, text_output_only=True)
+                result_id = edge.get('sourceResultId') or edge.get('source_result_id')
+                version = edge.get('sourceVersionId') or edge.get('source_version_id')
+                for item in selected:
+                    if item.get('kind') != 'text':
+                        continue
+                    index = item.get('imageIndex', 0)
+                    identity = f'r={result_id}' if result_id else (f'v={version}:{index}' if version else f'i={index}')
+                    if slot is None or unquote(slot) == identity:
+                        texts.append(str(item.get('text') or item.get('content') or '').strip())
+            mention_values[cache_key] = '\n\n'.join(dict.fromkeys(filter(None, texts)))
+        if not mention_values[cache_key]:
+            raise ValueError(f'字段「{key}」引用的文本未连接或为空')
+        implicit_text_exclusions.add(source_id)
+        return mention_values[cache_key]
+
+    for key in fields:
+        field = f'{bound_prefix}{key}'
+        if field not in bound_keys:
+            if isinstance(parameters.get(key), str):
+                parameters[key] = field_pattern.sub(expand_text_mention, parameters[key])
+            continue
+        values = [str(ref.get('text', ref.get('content', '')) or '').strip()
+                  for ref in refs if ref.get('targetFieldKey') == field and ref.get('kind') == 'text']
+        value = '\n\n'.join(filter(None, values))
+        if not value:
+            raise ValueError(f'字段「{key}」连接的节点还没有文本')
+        parameters[key] = value
+    separate = [edge for edge in incoming if str(edge.get('targetFieldKey') or edge.get('target_field_key') or '').startswith('model-text::')]
+    refs = [ref for ref in refs if not str(ref.get('targetFieldKey') or '').startswith('model-text::')]
+    shared_edges = [edge for edge in canvas.get('connections') or [] if edge not in separate]
+    prompt_result = prompt_request_for(
         node, refs,
-        source_nodes={str(item.get('id') or ''): item for item in canvas.get('nodes', []) if isinstance(item, dict)},
-        connected_source_ids=_connected_input_source_ids(canvas, node),
-        connections=canvas.get('connections', []),
-    )['prompt']
-    if not prompt:
+        source_nodes=sources, implicit_text_exclusions=implicit_text_exclusions,
+        connected_source_ids=_connected_input_source_ids({'connections': shared_edges}, node),
+        connections=shared_edges,
+    )
+    prompt = prompt_result['prompt']
+    if prompt_result['mentioned']:
+        known_urls = {ref.get('url') for ref in refs}
+        refs.extend(ref for ref in prompt_result['references'] if ref.get('url') and ref['url'] not in known_urls)
+    can_omit_prompt = kind == 'music' and (
+        (model == 'flowmusic-generation' and str(parameters.get('lyrics') or '').strip())
+        or (model == 'suno-generation' and parameters.get('custom') is True and parameters.get('instrumental') is True)
+    )
+    if not prompt and not can_omit_prompt:
         raise ValueError('请输入创作内容')
     media = {kind: [ref for ref in refs if ref.get('kind') == kind and ref.get('url')]
              for kind in ('image', 'video', 'audio')}
-    roles = {'prompt': 1, 'reference': len(media['image']), 'source_video': len(media['video']),
+    roles = {'prompt': int(bool(prompt)), 'reference': len(media['image']), 'source_video': len(media['video']),
              'reference_audio': len(media['audio'])}
     inputs = {'prompt': prompt, 'reference': [r['url'] for r in media['image']],
               'source_video': [r['url'] for r in media['video']], 'reference_audio': [r['url'] for r in media['audio']]}
@@ -1149,7 +1359,7 @@ def request_for(canvas, node, *, app_fields=None, comfy_fields=None):
             'prompt': prompt, 'inputs': inputs, 'input_roles': roles, 'references': refs,
             'option_id': str(model_selection.get('option_id') or '').strip(),
             'operation': str(model_selection.get('operation') or '').strip(),
-            'input_counts': {'text' if kind == 'text' else 'prompt': 1,
+            'input_counts': {'text' if kind == 'text' else 'prompt': int(bool(prompt)),
                              **{key: len(value) for key, value in media.items()}},
             'system_prompt': settings.get('textSystemPrompt', '') if settings.get('textSystemEnabled') else '',
             'region': str(settings.get('region') or settings.get('rhRegion') or '')}
@@ -1158,7 +1368,7 @@ def request_for(canvas, node, *, app_fields=None, comfy_fields=None):
 class StudioExecution:
     def __init__(self, *, load_canvas, save_canvas, lock, storage, preflight, generate, collect, notify,
                  task_metadata=None, bind_execution_auth=None, execution_auth_scope=None,
-                 release_execution_auth=None):
+                 release_execution_auth=None, model_profile=None):
         self.load = load_canvas
         self.save = save_canvas
         self.lock = lock
@@ -1171,6 +1381,7 @@ class StudioExecution:
         self.bind_execution_auth = bind_execution_auth
         self.execution_auth_scope = execution_auth_scope or (lambda _binding_id: nullcontext())
         self.release_execution_auth = release_execution_auth
+        self.model_profile = model_profile
         self.handles = {}
 
     def _release_auth_binding_safely(self, binding_id):
@@ -1208,7 +1419,7 @@ class StudioExecution:
         existing = self.storage.get_canvas_task(task_id)
         if existing:
             return {'task_ids': [task_id], 'status': existing['status']}
-        request = request_for(canvas, node)
+        request = request_for(canvas, node, model_profile=self.model_profile(canvas, node) if self.model_profile else None)
         task_metadata = self.task_metadata(canvas, node, request) if self.task_metadata else {}
         if not isinstance(task_metadata, dict):
             raise ValueError('task_metadata 必须返回对象')
@@ -1239,7 +1450,7 @@ class StudioExecution:
                     'pending': 1, 'runStartedAt': int(time.time()*1000), 'images': [],
                     'runInputRefs': request['references'], 'runPrompt': request['prompt'],
                     'runRef': validated, 'creationSignature': signature, **copy.deepcopy(task_metadata)}
-            for key in ('creationTasks', 'resultVersions'):
+            for key in ('creationTasks', 'resultVersions', 'runCostEstimate', 'runSettledCost', 'runSettledCosts'):
                 task.pop(key, None)
             if self.bind_execution_auth is not None:
                 try:
@@ -1283,7 +1494,7 @@ class StudioExecution:
                 for index, prior in enumerate(node.get('creationTasks', [])):
                     if prior['id'] == task['id']:
                         node['creationTasks'][index] = copy.deepcopy(task)
-                if media and node.get('creationId') == task['creationId'] and stable(recipe(node)) == task['creationSignature']:
+                if media and node.get('creationId') == task['creationId'] and recipe_signature_matches(node, task['creationSignature']):
                     versions = node.setdefault('resultVersions', ([copy.deepcopy(node)] if node.get('images') else []))
                     version = copy.deepcopy(task)
                     version.update(type=task['creationType'], outputKind=media[0]['kind'])
@@ -1299,6 +1510,8 @@ class StudioExecution:
         await self.notify(canvas)
 
     async def _run(self, canvas_id, task, request):
+        collecting = False
+        result = {}
         try:
             await self._transition(canvas_id, task, 'running')
             with self.execution_auth_scope(str(task['id'])):
@@ -1307,14 +1520,30 @@ class StudioExecution:
                     task['upstreamPending'] = copy.deepcopy(result)
                     await self._transition(canvas_id, task, 'recoverable', error='上游仍在运行，需查询原任务')
                     return
+                from canvas_pricing import execution_settlement
+                charge = execution_settlement(request, result)
+                if charge:
+                    task["runSettledCost"] = charge
+                collecting = True
                 media = await self.collect(result, request, task)
             if not media:
                 raise ValueError('接口没有返回可保存的结果')
+            collecting = False
             await self._transition(canvas_id, task, 'succeeded', media=media)
         except asyncio.CancelledError:
             await self._transition(canvas_id, task, 'cancelled', error='已停止本地等待，上游任务可能仍在运行')
         except Exception as exc:
-            await self._transition(canvas_id, task, 'failed', error=str(getattr(exc, 'detail', None) or exc))
+            if collecting:
+                reason = "磁盘空间不足" if isinstance(exc, OSError) and exc.errno == 28 else "已取得平台回执，本地未能保存结果"
+                exc = generation_failure("生成", request.get("provider_id"), request.get("model"), "result", reason,
+                                         "请先按原任务核对输出和本地存储。", code=type(exc).__name__,
+                                         task_id=result.get("task_id"))
+            detail = task_failure_message(exc)
+            for label, value in (("本地任务编号", task["id"]), ("运行编号", (task.get("runRef") or {}).get("run_id")),
+                                 ("尝试编号", (task.get("runRef") or {}).get("attempt_id"))):
+                if diagnostic_id_value(value):
+                    detail += f"\n{label}：{value}"
+            await self._transition(canvas_id, task, 'failed', error=detail)
         finally:
             self._release_auth_if_terminal(task['id'])
 

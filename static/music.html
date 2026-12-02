@@ -8,14 +8,14 @@
     <title>音乐创作</title>
     <script>
         (function(){try{
-            var key='studio_theme_preference_v1', ids=['studio-violet','sunlit','vermilion','forest','classic'];
-            var raw=localStorage.getItem(key), pref=null; try{pref=raw?JSON.parse(raw):null;}catch(e){}
+            var key='studio_theme_selection_v1', ids=['lamplit-bindery','tidal-atlas','crimson-court','peapod-garden'];
+            var raw=localStorage.getItem(key)??localStorage.getItem('studio_theme_preference_v1'), pref=null; try{pref=raw?JSON.parse(raw):null;}catch(e){}
             if(!pref||pref.version!==1||!['light','dark','system'].includes(pref.appearance)){
                 var old=localStorage.getItem('studio_theme'), legacy=localStorage.getItem('canvas_theme');
-                pref={version:1,themeId:'studio-violet',appearance:old==='dark'||old==='light'?old:legacy==='dark'||legacy==='light'?legacy:'light'};
+                pref={version:1,themeId:'lamplit-bindery',appearance:old==='dark'||old==='light'?old:legacy==='dark'||legacy==='light'?legacy:'light'};
                 if(raw===null)localStorage.setItem(key,JSON.stringify(pref));
             }
-            var theme=ids.includes(pref.themeId)?pref.themeId:'studio-violet';
+            var theme=ids.includes(pref.themeId)?pref.themeId:'lamplit-bindery';
             var mode=['light','dark','system'].includes(pref.appearance)?pref.appearance:'light';
             var appearance=mode==='system'&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':mode==='system'?'light':mode;
             document.documentElement.dataset.studioTheme=theme;document.documentElement.dataset.studioAppearance=appearance;document.documentElement.dataset.studioAppearanceMode=mode;
@@ -109,8 +109,9 @@
         <div class="music-expanded-controls"><button id="musicExpandedToggle" class="music-player-toggle large" type="button" aria-label="播放"><i data-lucide="play" aria-hidden="true"></i></button><span id="musicExpandedCurrent">0:00</span><input id="musicExpandedSeek" type="range" min="0" max="1000" value="0" aria-label="音频进度"><span id="musicExpandedDuration">0:00</span></div>
     </dialog>
 
-    <dialog id="musicConflictDialog" class="music-player-dialog"><h2 id="musicConflictHeading">内容冲突</h2><div class="music-conflict-columns"><label><span id="musicMineLabel">我的草稿</span><textarea id="musicConflictMine" readonly></textarea></label><label><span id="musicLatestLabel">最新保存</span><textarea id="musicConflictLatest" readonly></textarea></label></div><div class="music-dialog-actions"><button id="musicKeepMine" type="button" class="music-primary-button">保留我的修改</button><button id="musicUseLatest" type="button" class="music-secondary-button">采用最新内容</button><button id="musicConflictClose" type="button" class="music-secondary-button">稍后处理</button></div></dialog>
+    <dialog id="musicConflictDialog" class="music-player-dialog" aria-labelledby="musicConflictHeading" aria-describedby="musicConflictExplanation"><h2 id="musicConflictHeading">本页草稿与已保存内容冲突</h2><p id="musicConflictExplanation" class="music-panel-hint">保存本页草稿会先重新读取服务端，再以本页内容替换冲突字段；本页其他修改一并保存。原有历史保留，重复内容不新增历史。加载已保存内容仅用服务端值替换本页冲突草稿，不提交保存，也不新建历史；要保留被替换的草稿请先复制，其他修改保留。稍后处理不改动内容。</p><p id="musicConflictFields" class="music-muted" aria-live="polite"></p><div class="music-conflict-columns"><label><span id="musicMineLabel">本页未保存草稿</span><textarea id="musicConflictMine" readonly></textarea></label><label><span id="musicLatestLabel">本页最近读取的已保存内容</span><textarea id="musicConflictLatest" readonly></textarea></label></div><div class="music-dialog-actions"><button id="musicKeepMine" type="button" class="music-primary-button">保存本页草稿</button><button id="musicUseLatest" type="button" class="music-secondary-button">加载已保存内容</button><button id="musicConflictClose" type="button" class="music-secondary-button">稍后处理</button></div></dialog>
     <dialog id="musicCoverPreview" class="music-player-dialog"><button type="button" id="musicCoverClose" class="music-icon-button compact" aria-label="关闭"><i data-lucide="x"></i></button><img id="musicCoverFull" alt="封面" style="width:100%;height:auto"></dialog>
+    <script src="/static/js/canvas-cost.js"></script>
     <script src="/static/js/studio-music.js"></script>
 </body>
 </html>

@@ -70,11 +70,17 @@ const scriptSettingsFrame = document.getElementById('scriptSettingsCanvasFrame')
 const scriptSettingsResetButton = document.getElementById('scriptSettingsReset');
 const scriptSettingsNewTabButton = document.getElementById('scriptSettingsNewTab');
 const novelSettingsBlock = document.getElementById('novelSettingsBlock');
+const motionSettingsBlock = document.getElementById('motionSettingsBlock');
 const novelSettingsNav = document.getElementById('novelSettingsNav');
+const motionSettingsNav = document.getElementById('motionSettingsNav');
 const novelSettingsStatus = document.getElementById('novelSettingsStatus');
+const motionSettingsStatus = document.getElementById('motionSettingsStatus');
 const novelSettingsFrame = document.getElementById('novelSettingsCanvasFrame');
+const motionSettingsFrame = document.getElementById('motionSettingsCanvasFrame');
 const novelSettingsResetButton = document.getElementById('novelSettingsReset');
+const motionSettingsResetButton = document.getElementById('motionSettingsReset');
 const novelSettingsNewTabButton = document.getElementById('novelSettingsNewTab');
+const motionSettingsNewTabButton = document.getElementById('motionSettingsNewTab');
 const canvasSettingsStatus = document.getElementById('canvasSettingsStatus');
 const canvasSettingsFrame = document.getElementById('canvasSettingsCanvasFrame');
 const canvasSettingsResetButton = document.getElementById('canvasSettingsReset');
@@ -202,6 +208,7 @@ const ARTICLE_SETTINGS_CANVAS_ID = 'article-settings';
 const MUSIC_SETTINGS_CANVAS_ID = 'music-settings';
 const SCRIPT_SETTINGS_CANVAS_ID = 'script-settings';
 const NOVEL_SETTINGS_CANVAS_ID = 'novel-settings';
+const MOTION_SETTINGS_CANVAS_ID = 'motion-settings';
 const CANVAS_SETTINGS_CANVAS_ID = 'canvas-settings';
 let articleSettingsResetting = false;
 let articleSettingsStatusState = null;
@@ -210,6 +217,7 @@ let musicSettingsStatusState = null;
 const textOptimizationSettingsState = {
     script: {resetting:false,status:null},
     novel: {resetting:false,status:null},
+    motion: {resetting:false,status:null},
 };
 let canvasSettingsResetting = false;
 let canvasSettingsStatusState = null;
@@ -266,6 +274,19 @@ const novelSettingsCanvasController = window.StudioSettingsCanvasController.crea
     onReady: () => setTextOptimizationSettingsStatus('novel',''),
     onError: error => setTextOptimizationSettingsStatus('novel', () => textOptimizationSettingsText('novel','canvasLoadError',{message:error?.message||error}), 'error', true),
 });
+const motionSettingsCanvasController = window.StudioSettingsCanvasController.create({
+    id: MOTION_SETTINGS_CANVAS_ID,
+    mode: 'motion-settings',
+    endpoint: '/api/studio/motion/settings-canvas',
+    frame: motionSettingsFrame,
+    invalidUrlMessage: () => textOptimizationSettingsText('motion','canvasRetry'),
+    invalidPayloadMessage: () => textOptimizationSettingsText('motion','canvasRetry'),
+    timeoutMessage: () => textOptimizationSettingsText('motion','canvasFrameTimeout'),
+    frameErrorMessage: () => textOptimizationSettingsText('motion','canvasFrameError'),
+    onLoading: () => setTextOptimizationSettingsStatus('motion', () => textOptimizationSettingsText('motion','canvasLoading')),
+    onReady: () => setTextOptimizationSettingsStatus('motion',''),
+    onError: error => setTextOptimizationSettingsStatus('motion', () => textOptimizationSettingsText('motion','canvasLoadError',{message:error?.message||error}), 'error', true),
+});
 const canvasSettingsCanvasController = window.StudioSettingsCanvasController.create({
     id: CANVAS_SETTINGS_CANVAS_ID,
     mode: 'canvas-settings',
@@ -281,7 +302,7 @@ const canvasSettingsCanvasController = window.StudioSettingsCanvasController.cre
 });
 
 function deactivateSettingsCanvasControllers(except = null) {
-    [articleSettingsCanvasController, musicSettingsCanvasController, scriptSettingsCanvasController, novelSettingsCanvasController, canvasSettingsCanvasController]
+    [articleSettingsCanvasController, musicSettingsCanvasController, scriptSettingsCanvasController, novelSettingsCanvasController, motionSettingsCanvasController, canvasSettingsCanvasController]
         .filter(controller => controller !== except)
         .forEach(controller => controller.deactivate());
     if (except !== 'hypit') window.deactivateHypitSettingsCanvasController?.();
@@ -302,6 +323,9 @@ function closeHypitSettingsForApiNavigation(){
     }
     if(layout?.classList?.contains('novel-settings-mode')) {
         window.closeNovelSettings?.({deferEditor:true});
+    }
+    if(layout?.classList?.contains('motion-settings-mode')) {
+        window.closeMotionSettings?.({deferEditor:true});
     }
     if(!layout?.classList?.contains('hypit-settings-mode')) return;
     if(typeof window.closeHypitSettings !== 'function') return;
@@ -479,13 +503,12 @@ function selectCanvasModelCategory(category='all'){
     });
 }
 function syncCanvasModelCategoryAvailability(item=provider()){
-    // 只有 GPT CLI 被项目契约限定为文本；即梦等 CLI 的图片/视频能力仍按已有模型白名单展示。
-    const textOnly = String(item?.protocol || '').toLowerCase() === 'codex' || String(item?.id || '').toLowerCase() === 'codex';
+    const isCodex = String(item?.protocol || '').toLowerCase() === 'codex' || String(item?.id || '').toLowerCase() === 'codex';
     document.querySelectorAll('.canvas-model-category-tab').forEach(tab => {
-        const restricted = textOnly && !['all','text'].includes(tab.dataset.cat);
+        const restricted = isCodex && !['all','text','image'].includes(tab.dataset.cat);
         tab.hidden = restricted;
     });
-    if(textOnly && !['all','text'].includes(canvasModelCategory)) canvasModelCategory = 'text';
+    if(isCodex && !['all','text','image'].includes(canvasModelCategory)) canvasModelCategory = 'text';
 }
 function syncComfyUiNavigation(){
     const local = comfyuiSettingsMode && comfyuiSettingsSection === 'local';
@@ -716,7 +739,7 @@ function textOptimizationSettingsText(module,key,values={}){
 }
 function setTextOptimizationSettingsStatus(module,message,kind='',retry=false){
     const state=textOptimizationSettingsState[module];
-    const node=module==='script'?scriptSettingsStatus:novelSettingsStatus;
+    const node=document.getElementById(module+'SettingsStatus');
     if(!state||!node)return;
     state.status=message?{message,kind,retry}:null;
     node.replaceChildren();node.dataset.state=kind;
@@ -734,6 +757,7 @@ function rerenderTextOptimizationSettingsStatus(module){
 const TEXT_OPTIMIZATION_SETTINGS_MODULES={
     script:{endpoint:'/api/studio/scripts/settings-canvas',resetEndpoint:'/api/studio/scripts/settings-canvas/reset',id:SCRIPT_SETTINGS_CANVAS_ID,controller:scriptSettingsCanvasController,block:scriptSettingsBlock,nav:scriptSettingsNav,frame:scriptSettingsFrame,reset:scriptSettingsResetButton,newTab:scriptSettingsNewTabButton},
     novel:{endpoint:'/api/studio/novels/settings-canvas',resetEndpoint:'/api/studio/novels/settings-canvas/reset',id:NOVEL_SETTINGS_CANVAS_ID,controller:novelSettingsCanvasController,block:novelSettingsBlock,nav:novelSettingsNav,frame:novelSettingsFrame,reset:novelSettingsResetButton,newTab:novelSettingsNewTabButton},
+    motion:{endpoint:'/api/studio/motion/settings-canvas',resetEndpoint:'/api/studio/motion/settings-canvas/reset',id:MOTION_SETTINGS_CANVAS_ID,controller:motionSettingsCanvasController,block:motionSettingsBlock,nav:motionSettingsNav,frame:motionSettingsFrame,reset:motionSettingsResetButton,newTab:motionSettingsNewTabButton},
 };
 function loadTextOptimizationSettingsCanvas(module,options={}){
     const config=TEXT_OPTIMIZATION_SETTINGS_MODULES[module];
@@ -786,19 +810,25 @@ function closeTextOptimizationSettings(module){
 }
 window.openScriptSettings=()=>openTextOptimizationSettings('script');window.closeScriptSettings=()=>closeTextOptimizationSettings('script');
 window.openNovelSettings=()=>openTextOptimizationSettings('novel');window.closeNovelSettings=()=>closeTextOptimizationSettings('novel');
+window.openMotionSettings=()=>openTextOptimizationSettings('motion');window.closeMotionSettings=()=>closeTextOptimizationSettings('motion');
 window.openScriptSettingsCanvasEditor=()=>openTextOptimizationSettingsEditor('script');window.openNovelSettingsCanvasEditor=()=>openTextOptimizationSettingsEditor('novel');
 window.resetScriptSettingsCanvas=()=>resetTextOptimizationSettingsCanvas('script');window.resetNovelSettingsCanvas=()=>resetTextOptimizationSettingsCanvas('novel');
 scriptSettingsResetButton?.addEventListener('click',()=>{void resetTextOptimizationSettingsCanvas('script');});
 novelSettingsResetButton?.addEventListener('click',()=>{void resetTextOptimizationSettingsCanvas('novel');});
+motionSettingsResetButton?.addEventListener('click',()=>{void resetTextOptimizationSettingsCanvas('motion');});
 scriptSettingsNewTabButton?.addEventListener('click',()=>openTextOptimizationSettingsEditor('script'));
 novelSettingsNewTabButton?.addEventListener('click',()=>openTextOptimizationSettingsEditor('novel'));
+motionSettingsNewTabButton?.addEventListener('click',()=>openTextOptimizationSettingsEditor('motion'));
 scriptSettingsFrame?.addEventListener('load',()=>syncTextOptimizationSettingsContext('script'));
 novelSettingsFrame?.addEventListener('load',()=>syncTextOptimizationSettingsContext('novel'));
+motionSettingsFrame?.addEventListener('load',()=>syncTextOptimizationSettingsContext('motion'));
 scriptSettingsStatus?.addEventListener('click',event=>{if(event.target.closest('#scriptSettingsRetry'))void loadTextOptimizationSettingsCanvas('script',{force:true});});
 novelSettingsStatus?.addEventListener('click',event=>{if(event.target.closest('#novelSettingsRetry'))void loadTextOptimizationSettingsCanvas('novel',{force:true});});
+motionSettingsStatus?.addEventListener('click',event=>{if(event.target.closest('#motionSettingsRetry'))void loadTextOptimizationSettingsCanvas('motion',{force:true});});
 window.addEventListener('studio-lang-change',()=>{
     if(scriptSettingsBlock&&!scriptSettingsBlock.hidden){rerenderTextOptimizationSettingsStatus('script');syncTextOptimizationSettingsContext('script');}
     if(novelSettingsBlock&&!novelSettingsBlock.hidden){rerenderTextOptimizationSettingsStatus('novel');syncTextOptimizationSettingsContext('novel');}
+    if(motionSettingsBlock&&!motionSettingsBlock.hidden){rerenderTextOptimizationSettingsStatus('motion');syncTextOptimizationSettingsContext('motion');}
 });
 function canvasSettingsText(key, values={}){
     const english=window.StudioI18n?.lang?.()==='en';
@@ -1024,7 +1054,7 @@ const JIMENG_DEFAULT_IMAGE_MODELS = ['5.0Pro', '5.0', '4.7', '4.6', '4.5', '4.1'
 const JIMENG_DEFAULT_VIDEO_MODELS = ['seedance2.0fast_vip', 'seedance2.0_vip', 'seedance2.0', 'seedance2.0fast', 'seedance2.0mini'];
 const JIMENG_LEGACY_IMAGE_MODELS = new Set(['jimeng-image-2k', 'jimeng-image-4k']);
 const JIMENG_LEGACY_VIDEO_MODELS = new Set(['jimeng-video-720p', 'jimeng-video-1080p']);
-const CODEX_DEFAULT_IMAGE_MODELS = [];
+const CODEX_DEFAULT_IMAGE_MODELS = ['native-image'];
 const CODEX_DEFAULT_CHAT_MODELS = ['auto', 'gpt-5.5'];
 const GEMINI_CLI_DEFAULT_IMAGE_MODELS = ['auto'];
 const GEMINI_CLI_DEFAULT_CHAT_MODELS = ['auto'];
@@ -1082,7 +1112,7 @@ function applyCliProtocolDefaults(item, protocol, seedModels=false){
         item.video_models = unique(seedModels ? [...videoModels, ...JIMENG_DEFAULT_VIDEO_MODELS] : videoModels);
         item.chat_models = unique(item.chat_models || []);
     } else if(value === 'codex'){
-        item.image_models = [];
+        item.image_models = seedModels ? [...CODEX_DEFAULT_IMAGE_MODELS] : (item.image_models || []).filter(id => CODEX_DEFAULT_IMAGE_MODELS.includes(id));
         item.chat_models = unique(seedModels ? [...(item.chat_models || []), ...CODEX_DEFAULT_CHAT_MODELS] : (item.chat_models || []));
         item.video_models = [];
         item.audio_models = [];
@@ -3075,7 +3105,7 @@ async function rhPreviewUploadValueIfNeeded(value){
     const res = await fetch('/api/runninghub/upload-asset', {
         method:'POST',
         headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({url:text, region:currentRunningHubRegion(provider())})
+        body:JSON.stringify({url:text, region:currentRunningHubRegion(provider()), apiVersion:rhEditorMode === 'app' ? 'v2' : 'legacy'})
     });
     const data = await res.json();
     if(!res.ok || data.success === false) throw new Error(data.detail || data.error || 'RunningHub 素材上传失败');
@@ -3154,8 +3184,9 @@ async function testRhMappedPreview(){
         const workflow = rhPreviewPruneWorkflow(nodeInfoList);
         const body = rhEditorMode === 'workflow'
             ? {workflowId:String(config.workflowId || '').trim(), nodeInfoList, ...(workflow ? {workflow} : {})}
-            : {webappId:String(config.appId || '').trim(), nodeInfoList};
-        body.region = currentRunningHubRegion(provider());
+            : {webappId:String(config.appId || '').trim(), nodeInfoList, apiVersion:'v2'};
+        const runRegion = currentRunningHubRegion(provider());
+        body.region = runRegion;
         if(rhEditorMode === 'workflow' && !body.workflowId) throw new Error('workflowId 为空');
         if(rhEditorMode === 'app' && !body.webappId) throw new Error('webappId 为空');
         const submit = await fetch(endpoint, {
@@ -3169,12 +3200,13 @@ async function testRhMappedPreview(){
         });
         const taskId = submit.taskId;
         if(!taskId) throw new Error('RunningHub 没有返回 taskId');
+        const apiVersion = submit.apiVersion === 'v2' ? 'v2' : 'legacy';
         rhWorkflowEditorState.previewStatus = `任务已提交：${taskId}`;
         renderRhMappedPreview();
         let result = null;
         for(let i = 0; i < 720; i++){
             await new Promise(resolve => setTimeout(resolve, 2500));
-            const data = await fetch(`/api/runninghub/query?taskId=${encodeURIComponent(taskId)}&region=${encodeURIComponent(currentRunningHubRegion(provider()))}`).then(async r => {
+            const data = await fetch(`/api/runninghub/query?taskId=${encodeURIComponent(taskId)}&region=${encodeURIComponent(runRegion)}&apiVersion=${apiVersion}`).then(async r => {
                 const json = await r.json();
                 if(!r.ok || json.success === false) throw new Error(json.detail || json.error || 'RunningHub 查询失败');
                 return json.data || json;
@@ -3183,7 +3215,7 @@ async function testRhMappedPreview(){
                 result = data;
                 break;
             }
-            if(data.status === 'FAILED') throw new Error(data.failReason || 'RunningHub 任务失败');
+            if(['FAILED', 'CANCELLED'].includes(data.status)) throw new Error(data.failReason || 'RunningHub 任务失败');
             rhWorkflowEditorState.previewStatus = data.status === 'QUEUED' ? '排队中...' : '运行中...';
             renderRhMappedPreview();
         }
@@ -3976,13 +4008,7 @@ function renderProviderList(){
         if(item.id === 'ai-money'){
             return `
                 <button class="provider-card provider-card-banner provider-card-ai-money ${active} ${stateClass}" type="button" onclick="selectProvider('${escapeHtml(item.id)}')">
-                    <span class="provider-banner-inner">
-                        <span class="provider-logo-wrap provider-logo-ai-money">
-                            <img src="/static/images/ai-money.png" alt="" aria-hidden="true" class="ai-money-icon">
-                            <img src="/static/images/laohu-wordmark.png" alt="laohu" class="laohu-wordmark">
-                        </span>
-                        <span class="provider-protocol-pill">API</span>
-                    </span>
+                    <span class="provider-logo-name">老胡的模型小屋</span>
                 </button>
             `;
         }
@@ -4233,7 +4259,7 @@ function renderEditor(){
     if(isCodex){
         applyCliProtocolDefaults(item, 'codex');
         keyInput.placeholder = 'GPT CLI 自动跟随当前 Codex 登录，无需在此填写 API Key';
-        keyHint.textContent = 'GPT CLI 只支持文本生成；auto 跟随当前 Codex 默认模型，具体模型只覆盖当前节点的本次调用，不修改桌面端或其他节点；画布不保存、恢复或覆盖登录凭据';
+        keyHint.textContent = '文本使用当前 Codex 配置或节点所选模型；GPT Image 使用本机 Codex 原生生图工具。';
     }
     if(isGeminiCli){
         applyCliProtocolDefaults(item, 'gemini-cli');
@@ -4884,7 +4910,7 @@ async function testConnection(){
                 ? `<div style="margin-top:6px;color:#92400e;font-size:11px;font-weight:700">${detectedProtocol === 'volcengine' ? '已自动识别为方舟/Ark 任务协议。' : ''}火山协议提示：模型列表只代表可见模型，聊天模型建议填写你在方舟控制台创建的 <code>ep-...</code> 推理接入点。</div>`
                 : '';
             const jimengNote = isJimeng ? `<div style="margin-top:6px;color:#15803d;font-size:11px;font-weight:700">即梦 CLI 已可用，可在画布里选择“即梦 CLI”生成。</div>` : '';
-            const codexNote = currentProtocol === 'codex' ? `<div style="margin-top:6px;color:#15803d;font-size:11px;font-weight:700">OpenAI Codex CLI 已可用，可在画布的提示词节点中选择文本模型。</div>` : '';
+            const codexNote = currentProtocol === 'codex' ? `<div style="margin-top:6px;color:#15803d;font-size:11px;font-weight:700">已检测到本机 Codex CLI。文本节点可选择 GPT，生图节点可选择 GPT Image。</div>` : '';
             const geminiCliNote = currentProtocol === 'gemini-cli' ? `<div style="margin-top:6px;color:#15803d;font-size:11px;font-weight:700">Antigravity CLI 已可用，可在画布里选择“Antigravity CLI”聊天或测试生图。</div>` : '';
             const imageModeNote = ` · 图片接口：${imageRequestModeLabel(imageRequestModeInput?.value || item.image_request_mode)}`;
             const runninghubNote = isRunningHubNow
@@ -5545,8 +5571,9 @@ function modelProtocolSelectHtml(kind, index, model, item){
     const map = (item.model_protocols && typeof item.model_protocols === 'object') ? item.model_protocols : {};
     const current = String(map[String(model || '').trim()] || '').toLowerCase();
     const opt = (val, label) => `<option value="${val}" ${current === val ? 'selected' : ''}>${label}</option>`;
-    return `<select class="model-protocol-select" title="该模型使用的协议，默认跟随平台全局协议" onchange="updateModelProtocol('${kind}', ${index}, this.value)">
-        <option value="" ${current === '' ? 'selected' : ''}>默认</option>
+    const inherited = String(item.protocol || 'openai').toLowerCase() === 'gemini' ? 'Gemini' : 'OpenAI';
+    return `<select class="model-protocol-select" title="该模型使用的接口协议" onchange="updateModelProtocol('${kind}', ${index}, this.value)">
+        <option value="" ${current === '' ? 'selected' : ''}>${inherited}（沿用平台）</option>
         ${opt('openai', 'OpenAI')}
         ${opt('gemini', 'Gemini')}
     </select>`;

@@ -7,7 +7,7 @@
     <link rel="icon" href="/static/images/logo.png" type="image/png">
     <title>小说创作</title>
     <script>
-        (function(){try{var key='studio_theme_preference_v1',ids=['studio-violet','sunlit','vermilion','forest','classic'];var raw=localStorage.getItem(key),pref=null;try{pref=raw?JSON.parse(raw):null;}catch(e){}if(!pref||pref.version!==1||!['light','dark','system'].includes(pref.appearance)){var old=localStorage.getItem('studio_theme'),legacy=localStorage.getItem('canvas_theme');pref={version:1,themeId:'studio-violet',appearance:old==='dark'||old==='light'?old:legacy==='dark'||legacy==='light'?legacy:'light'};if(raw===null)localStorage.setItem(key,JSON.stringify(pref));}var theme=ids.includes(pref.themeId)?pref.themeId:'studio-violet';var mode=['light','dark','system'].includes(pref.appearance)?pref.appearance:'light';var appearance=mode==='system'&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':mode==='system'?'light':mode;document.documentElement.dataset.studioTheme=theme;document.documentElement.dataset.studioAppearance=appearance;document.documentElement.dataset.studioAppearanceMode=mode;document.documentElement.style.colorScheme=appearance;document.documentElement.classList.toggle('studio-theme-dark',appearance==='dark');document.documentElement.classList.toggle('theme-dark',appearance==='dark');}catch(e){}})();
+        (function(){try{var key='studio_theme_selection_v1',ids=['lamplit-bindery','tidal-atlas','crimson-court','peapod-garden'];var raw=localStorage.getItem(key)??localStorage.getItem('studio_theme_preference_v1'),pref=null;try{pref=raw?JSON.parse(raw):null;}catch(e){}if(!pref||pref.version!==1||!['light','dark','system'].includes(pref.appearance)){var old=localStorage.getItem('studio_theme'),legacy=localStorage.getItem('canvas_theme');pref={version:1,themeId:'lamplit-bindery',appearance:old==='dark'||old==='light'?old:legacy==='dark'||legacy==='light'?legacy:'light'};if(raw===null)localStorage.setItem(key,JSON.stringify(pref));}var theme=ids.includes(pref.themeId)?pref.themeId:'lamplit-bindery';var mode=['light','dark','system'].includes(pref.appearance)?pref.appearance:'light';var appearance=mode==='system'&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':mode==='system'?'light':mode;document.documentElement.dataset.studioTheme=theme;document.documentElement.dataset.studioAppearance=appearance;document.documentElement.dataset.studioAppearanceMode=mode;document.documentElement.style.colorScheme=appearance;document.documentElement.classList.toggle('studio-theme-dark',appearance==='dark');document.documentElement.classList.toggle('theme-dark',appearance==='dark');}catch(e){}})();
     </script>
     <script src="/static/vendor/js/lucide.js"></script>
     <script src="/static/js/theme.js"></script>
@@ -89,6 +89,7 @@
             </main>
         </div>
     </div>
+    <script src="/static/js/canvas-cost.js"></script>
     <script src="/static/js/studio-manuscripts.js"></script>
 </body>
 </html>

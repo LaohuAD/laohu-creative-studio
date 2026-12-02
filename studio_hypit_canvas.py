@@ -1,6 +1,7 @@
 """Hypit 设置专用画布的存储边界；画布更新委托宿主的标准保存链。"""
 from __future__ import annotations
 
+import asyncio
 import copy
 import inspect
 from collections.abc import Callable, Mapping
@@ -113,12 +114,12 @@ class HypitSettingsCanvasService:
         self.schema_version_key = {
             "hypit": "hypit_flow_schema_version", "article": "article_flow_schema_version",
             "music": "music_flow_schema_version", "script": "script_flow_schema_version",
-            "novel": "novel_flow_schema_version",
+            "novel": "novel_flow_schema_version", "motion": "motion_flow_schema_version",
         }[module_id]
         self.migration_done_key = {
             "hypit": "hypit_legacy_migration_done", "article": "article_settings_initialized",
             "music": "music_settings_initialized", "script": "script_settings_initialized",
-            "novel": "novel_settings_initialized",
+            "novel": "novel_settings_initialized", "motion": "motion_settings_initialized",
         }[module_id]
         self._load_canvas = load_canvas
         self._save_canvas = save_canvas
@@ -451,17 +452,18 @@ def create_hypit_settings_canvas_router(
     route_path = base_path or (
         "/api/hypit/settings-canvas" if service.module_id == "hypit" else
         "/api/studio/articles/settings-canvas" if service.module_id == "article" else
+        "/api/studio/motion/settings-canvas" if service.module_id == "motion" else
         "/api/studio/music/settings-canvas" if service.module_id == "music" else
         "/api/studio/scripts/settings-canvas" if service.module_id == "script" else
         "/api/studio/novels/settings-canvas"
     )
 
     @router.get(route_path)
-    async def get_hypit_settings_canvas():
-        current, scaffold_upgraded = service.ensure_canvas_with_status()
+    async def get_hypit_settings_canvas(navigation: bool = False):
+        current, scaffold_upgraded = await asyncio.to_thread(service.ensure_canvas_with_status)
         if scaffold_upgraded:
             await service.broadcast_canvas_revision(current)
-        canvas = await service.projected_canvas(current)
+        canvas = {"id": service.canvas_id} if navigation else await service.projected_canvas(current)
         return {"id": service.canvas_id, "canvas": canvas, "url": service.canvas_url}
 
     @router.post(f"{route_path}/reset")

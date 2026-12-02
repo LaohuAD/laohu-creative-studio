@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN" data-studio-scale="off">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <link rel="icon" href="/static/images/logo.png" type="image/png">
+    <title>动画工作台</title>
+    <script src="/static/js/theme.js"></script>
+    <script src="/static/js/i18n.js"></script>
+    <link rel="stylesheet" href="/static/css/theme.css">
+    <link rel="stylesheet" href="/static/css/studio-projects.css">
+    <style>
+        body { margin: 0; height: 100dvh; display: flex; flex-direction: column; }
+        #connection { flex: none; padding: 10px 16px; gap: 12px; flex-wrap: wrap; }
+        #connection p { margin: 0; }
+        #editor { width: 100%; flex: 1; min-height: 0; border: 0; }
+        [hidden] { display: none !important; }
+    </style>
+</head>
+<body>
+    <div id="connection" class="studio-project-state">
+        <p role="status" id="status">正在打开这件作品的工作台…</p>
+        <button type="button" class="studio-secondary-button" id="retry" hidden>重新连接</button>
+        <a id="direct" target="_blank" rel="noopener" hidden>直接打开本机播放页</a>
+    </div>
+    <iframe id="editor" title="动画工作台" allow="autoplay; microphone; fullscreen" hidden></iframe>
+<script>
+    const en = window.StudioI18n?.lang?.() === 'en';
+    const label = (zh, english) => en ? english : zh;
+    const id = new URLSearchParams(location.search).get('id');
+    const endpoint = '/api/studio/motion/projects/' + encodeURIComponent(id) + '/editor';
+    const frame = document.getElementById('editor');
+    const banner = document.getElementById('connection');
+    const statusText = document.getElementById('status');
+    const retry = document.getElementById('retry');
+    const direct = document.getElementById('direct');
+    const opening = label('正在连接这件作品的工作台…', 'Connecting to this project’s workbench…');
+    const disconnected = label('播放服务已断开，可以在这里重新连接。', 'The player disconnected. Reconnect here to continue.');
+    if (en) {
+        document.documentElement.lang = 'en';
+        frame.title = document.title = 'Animation workbench';
+        retry.textContent = 'Reconnect';
+        direct.textContent = 'Open local player directly';
+    }
+    window.opener = null;
+    let nativeURL, mounted = false, connecting = false, checking = false, mountTimer;
+    const positionKey = 'motion-playhead:' + id;
+    function notice(message, canRetry = false) {
+        banner.hidden = false;
+        statusText.textContent = message;
+        retry.hidden = !canRetry;
+        direct.hidden = true;
+    }
+    async function status(method) {
+        const response = await fetch(endpoint, {method, cache: 'no-store', signal: AbortSignal.timeout(15000)});
+        const result = await response.json();
+        if (!response.ok) throw Error(result.detail || response.statusText);
+        return result;
+    }
+    function mount(address) {
+        const url = new URL(address);
+        if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port ||
+            url.pathname !== '/progress' || url.search || url.hash || url.username || url.password)
+            throw Error(label('工作台地址无效。', 'Unexpected workbench address.'));
+        if (mounted && nativeURL === url.href) { banner.hidden = true; return; }
+        nativeURL = url.href;
+        mounted = false;
+        // Only restore the clock when the native player recognizes the same render revision.
+        try { url.hash = sessionStorage.getItem(positionKey) || ''; } catch {}
+        frame.hidden = false;
+        frame.src = url.href;
+        clearTimeout(mountTimer);
+        mountTimer = setTimeout(() => {
+            notice(label('尚未收到播放器响应。', 'The player has not responded.'), true);
+            direct.href = nativeURL + '?standalone=1';
+            direct.hidden = false;
+        }, 15000);
+    }
+    window.addEventListener('message', event => {
+        if (!nativeURL || event.source !== frame.contentWindow || event.origin !== new URL(nativeURL).origin) return;
+        const data = event.data;
+        if (data?.type === 'motion-mounted') {
+            clearTimeout(mountTimer);
+            mounted = true;
+            banner.hidden = true;
+        } else if (data?.type === 'motion-position' && Number.isFinite(data.time) && typeof data.revision === 'string') {
+            if (typeof data.title === 'string') document.title = data.title;
+            try { sessionStorage.setItem(positionKey, new URLSearchParams({rev:data.revision, t:data.time}).toString()); } catch {}
+        }
+    });
+    async function openEditor() {
+        if (connecting) return;
+        if (!id) { notice(label('请从动画项目卡片打开工作台。', 'Open an animation from its project card.')); return; }
+        connecting = true;
+        notice(opening);
+        try {
+            let result = await status('POST');
+            while (result.state === 'starting') {
+                await new Promise(resolve => setTimeout(resolve, 750));
+                result = await status('GET');
+            }
+            if (result.state !== 'ready') throw Error(disconnected);
+            mount(result.url);
+        } catch (error) { notice(error.message, true); }
+        finally { connecting = false; }
+    }
+    async function checkConnection() {
+        if (document.hidden || !mounted || connecting || checking) return;
+        checking = true;
+        const current = nativeURL;
+        try {
+            const result = await status('GET');
+            if (connecting || current !== nativeURL) return;
+            if (result.state === 'ready' && result.url === current) banner.hidden = true;
+            else notice(disconnected, true);
+        } catch {
+            if (!connecting && current === nativeURL) notice(disconnected, true);
+        } finally { checking = false; }
+    }
+    retry.addEventListener('click', openEditor);
+    document.addEventListener('visibilitychange', checkConnection);
+    window.addEventListener('focus', checkConnection);
+    setInterval(checkConnection, 10000);
+    openEditor();
+</script>
+</body>
+</html>

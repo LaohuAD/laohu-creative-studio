@@ -65,6 +65,181 @@ class StudioManuscriptStoreTests(unittest.TestCase):
         return self.client.post(f"/api/studio/{'scripts' if module == 'script' else 'novels'}/{project_id}/commands",
             json={"request_id": request_id, "expected_revision": revision, "action": action, "args": args, **extra})
 
+    def test_project_creative_notes_are_independent_of_screenplay_and_guarded_by_revision(self):
+        project = self.create_project("script")
+        project_id = project["id"]
+        root = f"/api/studio/scripts/{project_id}"
+        notes_url = root + "/view?scope=creative-notes"
+        self.assertEqual(self.client.get(notes_url).json()["blocks"][0]["body_markdown"], "")
+        notes = "## 人物\n\n小鲸鱼怕黑。"
+        saved = self.command("script", project_id, project["revision"], "creative-note-1",
+                             "set_creative_notes", {"body_markdown": notes})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        revision = saved.json()["revision"]
+        conflict = self.command("script", project_id, project["revision"], "creative-note-stale",
+                                "set_creative_notes", {"body_markdown": ""})
+        self.assertEqual(conflict.status_code, 409)
+        imported = self.command("script", project_id, revision, "creative-note-import",
+                                "import_markdown", {"body_markdown": "# 第一集\n\n## 第一场\n\n海面入夜。", "replace": False})
+        self.assertEqual(imported.status_code, 200, imported.text)
+        document = self.client.get(notes_url).json()
+        self.assertEqual(document["revision"], imported.json()["revision"])
+        self.assertEqual(document["blocks"][0]["body_markdown"], notes)
+        self.assertNotIn(notes, self.client.get(root + "/markdown").json()["body_markdown"])
+        self.assertFalse(self.client.get(root + "/production-parts").json()["episodes"][0]["parts"])
+
+    def test_prompt_text_survives_reopen_and_follows_episode_part_identity(self):
+        project_id = self.create_project("script")["id"]
+        root = f"/api/studio/scripts/{project_id}"
+        def write(rev, rid, action, args):
+            return self.command("script", project_id, rev, rid, action, args)
+
+        source = "# 第一集\n## 街口\n敲门。\n---\n开门。\n# 第二集\n## 门内\n坐下。\n---\n倒茶。"
+        self.assertEqual(write(1, "init", "import_markdown", {"replace": False, "body_markdown": source}).status_code, 200)
+        first, second = self.client.get(root + "/production-parts").json()["episodes"]
+        a, b = first["parts"][0], second["parts"][0]
+        self.assertEqual(a["part_code"], b["part_code"])
+        ops = [
+            {"action": "save_asset_prompt", "args": {"client_ref": "ticket", "name": "旧戏票", "body_markdown": "红印\n折角"}},
+            {"action": "set_video_prompt", "args": {"episode_id": second["id"], "part_id": b["id"], "body_markdown": "跟拍进门。"}},
+        ]
+        result = write(2, "prompts", "batch", {"operations": ops})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json(), write(2, "prompts", "batch", {"operations": ops}).json())
+        asset_id = result.json()["created_ids"]["ticket"]
+        bad = {**ops[1]["args"], "episode_id": first["id"]}
+        self.assertEqual(write(3, "wrong-episode", "set_video_prompt", bad).status_code, 404)
+        self.assertEqual(write(2, "stale", "set_video_prompt", ops[1]["args"]).status_code, 409)
+        with client_for(self.tmp.name)[0] as reopened:
+            one, two = reopened.get(root + "/production-parts").json()["episodes"]
+            self.assertEqual(one["parts"][0]["video_prompt"], "")
+            self.assertEqual(two["parts"][0]["video_prompt"], "跟拍进门。")
+            self.assertEqual(reopened.get(root + "/production-assets").json()["assets"][0]["body_markdown"], "红印\n折角")
+        meta = {"part_code": "P09", "part_title": "门内", "estimate_min_sec": 1, "estimate_max_sec": 2, "upper_bound_sec": 3}
+        self.assertEqual(write(3, "rename-part", "update_segment_meta", {"segment_id": b["id"], "video_meta": meta}).status_code, 200)
+        part = self.client.get(root + "/production-parts").json()["episodes"][1]["parts"][0]
+        self.assertEqual((part["id"], part["part_code"], part["video_prompt"]), (b["id"], "P09", "跟拍进门。"))
+        self.assertFalse(part["video_prompt_needs_review"])
+        edited = write(4, "rename-asset", "save_asset_prompt", {"asset_id": asset_id, "name": "红票", "body_markdown": "对折"})
+        self.assertEqual(edited.status_code, 200)
+        self.assertEqual(self.client.get(root + "/production-assets").json()["assets"][0]["id"], asset_id)
+        self.assertNotIn("对折", self.client.get(root + "/markdown").json()["body_markdown"])
+
+        span = b["source_spans"][0]
+        scene = self.client.get(root + "/scenes/" + span["scene_id"]).json()["scene"]
+        merged = {**meta, "id": b["id"], "source_spans": [{**span, "start": 0, "end": len(scene["body_markdown"])}]}
+        self.assertEqual(write(5, "merge", "set_production_parts", {"episode_id": second["id"], "parts": [merged]}).status_code, 200)
+        part = self.client.get(root + "/production-parts").json()["episodes"][1]["parts"][0]
+        self.assertEqual(part["source_segment_numbers"], [[1, 2]])
+        self.assertTrue(part["video_prompt_needs_review"])
+        self.assertEqual(part["video_prompt"], "跟拍进门。")
+        self.assertEqual(write(6, "remove", "archive_asset_prompt", {"asset_id": asset_id}).status_code, 200)
+        self.assertFalse(self.client.get(root + "/production-assets").json()["assets"])
+        self.assertEqual(write(7, "restore", "restore_item", {"item_id": asset_id}).status_code, 200)
+        self.assertEqual(self.client.get(root + "/production-assets").json()["assets"][0]["body_markdown"], "对折")
+
+    def test_part_asset_slots_follow_real_assets_across_edits(self):
+        project_id = self.create_project("script")["id"]
+        root = f"/api/studio/scripts/{project_id}/production-parts"
+        def write(rev, rid, action, args):
+            return self.command("script", project_id, rev, rid, action, args)
+        def read():
+            return self.client.get(root).json()["episodes"][0]["parts"][0]["asset_refs"]
+        write(1, "seed", "import_markdown", {"replace": False, "body_markdown": "# 集\n## 场\n开门。\n---\n关门。"}).raise_for_status()
+        ep = self.client.get(root).json()["episodes"][0]
+        target = {"episode_id": ep["id"], "part_id": ep["parts"][0]["id"], "body_markdown": "图片1的小红使用音频1说话。"}
+        refs = [{"media_type": "audio", "slot": 1, "asset_id": "voice"}, {"media_type": "image", "slot": 1, "asset_id": "red"}]
+        operations = [{"action": "save_asset_prompt", "args": {"client_ref": alias, "name": name,
+                      "category": category, "body_markdown": "描述"}} for alias, name, category in
+                      [("red", "小红", "character"), ("voice", "小红的音色", "voice")]]
+        operations.append({"action": "set_video_prompt", "args": {**target, "asset_refs": refs}})
+        result = write(2, "link", "batch", {"operations": operations})
+        result.raise_for_status()
+        ids = result.json()["created_ids"]
+        image, audio = read()
+        self.assertEqual((image["name"], audio["name"], image["slot"], audio["slot"]), ("小红", "小红的音色", 1, 1))
+        self.assertFalse(self.client.get(root).json()["episodes"][0]["parts"][1]["asset_refs"])
+        with client_for(self.tmp.name)[0] as reopened:
+            self.assertEqual(reopened.get(root).json()["episodes"][0]["parts"][0]["asset_refs"], [image, audio])
+        new_ref = {"media_type": "image", "slot": 2, "asset_id": ids["red"]}
+        for n, invalid in enumerate(([new_ref, new_ref], [{**new_ref, "asset_id": ids["voice"]}],
+                                      [{**new_ref, "asset_id": "missing"}], [{**new_ref, "slot": 0}])):
+            self.assertIn(write(3, "invalid-"+str(n), "set_video_prompt", {**target, "asset_refs": invalid}).status_code, (400,404,422))
+        write(3, "note", "set_video_prompt", {**target, "prompt_note": "说明"}).raise_for_status()
+        self.assertEqual(read(), [image, audio])
+        write(4, "rename", "save_asset_prompt", {"asset_id": ids["red"], "name": "红姨", "body_markdown": "描述"}).raise_for_status()
+        self.assertEqual(read()[0]["name"], "红姨")
+        write(5, "reclassify", "save_asset_prompt", {"asset_id": ids["red"], "name": "红姨", "body_markdown": "描述",
+                                                      "category": "voice"}).raise_for_status()
+        self.assertEqual(read()[0]["status"], "category_changed")
+        write(6, "archive", "archive_asset_prompt", {"asset_id": ids["red"]}).raise_for_status()
+        self.assertEqual((read()[0]["name"], read()[0]["status"], read()[1]), ("红姨", "unavailable", audio))
+        write(7, "clear", "set_video_prompt", {**target, "asset_refs": []}).raise_for_status()
+        self.assertEqual(read(), [])
+
+    def test_edit_part_working_text_preserves_original_and_other_parts(self):
+        project_id = self.create_project("script")["id"]
+        root = f"/api/studio/scripts/{project_id}"
+        def write(rev, rid, action, args):
+            return self.command("script", project_id, rev, rid, action, args)
+        def read():
+            return self.client.get(root + "/production-parts").json()["episodes"][0]["parts"]
+        write(1, "seed", "import_markdown", {"replace": False, "body_markdown": "# 集\n## 场\n进门。\n---\n关门。"}).raise_for_status()
+        episode = self.client.get(root + "/production-parts").json()["episodes"][0]
+        first, second = read()
+        target = {"episode_id": episode["id"], "part_id": first["id"]}
+        write(2, "prompt", "set_video_prompt", {**target, "body_markdown": "推镜。"}).raise_for_status()
+        args = {**target, "body_markdown": "新用稿。"}
+        write(3, "edit", "set_part_working_text", args).raise_for_status()
+        write(3, "edit", "set_part_working_text", args).raise_for_status()
+        self.assertEqual(write(3, "stale", "set_part_working_text", args).status_code, 409)
+        current, other = read()
+        self.assertEqual(current["working_body_markdown"], "新用稿。")
+        self.assertEqual(current["body_markdown"], first["body_markdown"])
+        self.assertEqual(current["source_spans"], first["source_spans"])
+        self.assertTrue(current["video_prompt_needs_review"])
+        self.assertEqual(other, second)
+        self.assertNotIn("新用稿。", self.client.get(root + "/markdown").json()["body_markdown"])
+        write(4, "empty", "set_part_working_text", {**target, "body_markdown": ""}).raise_for_status()
+        self.assertEqual(read()[0]["working_body_markdown"], "")
+
+    def test_video_prompt_notes_are_independent_and_optional(self):
+        project_id = self.create_project("script")["id"]
+        root = f"/api/studio/scripts/{project_id}"
+        self.command("script", project_id, 1, "seed", "import_markdown",
+                     {"replace": False, "body_markdown": "# 集\n## 场\n门开。\n---\n门关。"}).raise_for_status()
+        episode = self.client.get(root + "/production-parts").json()["episodes"][0]
+        target = {"episode_id": episode["id"], "part_id": episode["parts"][0]["id"]}
+        for revision, (body, extra, note) in enumerate([
+            ("运镜。", {"prompt_note": "留出转场"}, "留出转场"),
+            ("改为静止。", {}, "留出转场"),
+            ("", {}, "留出转场"),
+            ("保留场景。", {"prompt_note": ""}, ""),
+        ], 2):
+            self.command("script", project_id, revision, f"save-{revision}", "set_video_prompt",
+                         {**target, "body_markdown": body, **extra}).raise_for_status()
+            part = self.client.get(root + "/production-parts").json()["episodes"][0]["parts"][0]
+            self.assertEqual((part["video_prompt"], part["video_prompt_note"]), (body, note))
+
+    def test_asset_categories_preserve_identity_and_legacy_writes(self):
+        project_id = self.create_project("script")["id"]
+        root = f"/api/studio/scripts/{project_id}/production-assets"
+        args = {"name": "旧戏票", "body_markdown": "纸边泛黄"}
+        def save(revision, request_id, **changes):
+            return self.command("script", project_id, revision, request_id, "save_asset_prompt", {**args, **changes})
+
+        save(1, "legacy").raise_for_status()
+        old, = self.client.get(root).json()["assets"]
+        self.assertIsNone(old["category"])
+        for revision, category in enumerate(("character", "scene", "prop", "state", "voice", "video"), 2):
+            save(revision, category, asset_id=old["id"], category=category).raise_for_status()
+            row, = self.client.get(root).json()["assets"]
+            self.assertEqual(row, {**old, "category": category})
+        save(8, "legacy-update", asset_id=old["id"]).raise_for_status()
+        self.assertEqual(save(9, "invalid", asset_id=old["id"], category="other").status_code, 422)
+        self.assertEqual(save(8, "stale", asset_id=old["id"], category="prop").status_code, 409)
+        self.assertEqual(self.client.get(root).json()["assets"][0]["category"], "video")
+
     def test_generation_capabilities_describe_explicit_text_optimization(self):
         script = self.create_project("script")
         script_capabilities = self.client.get(f"/api/studio/scripts/{script['id']}").json()["capabilities"]
@@ -282,7 +457,9 @@ class StudioManuscriptStoreTests(unittest.TestCase):
         self.assertEqual(malformed.status_code, 422, malformed.text)
         schema = self.client.get("/openapi.json").json()
         body = schema["paths"]["/api/studio/scripts/{project_id}/commands"]["post"]["requestBody"]["content"]["application/json"]["schema"]
-        self.assertEqual(len(body["oneOf"]), 16)
+        self.assertEqual(len(body["oneOf"]), 23)
+        self.assertIn("set_part_working_text", body["discriminator"]["mapping"])
+        self.assertIn("set_creative_notes", body["discriminator"]["mapping"])
         self.assertEqual(body["discriminator"]["propertyName"], "action")
         restore_args = schema["components"]["schemas"]["RestoreDraftArgs"]
         self.assertEqual(restore_args["required"], ["source_sha256", "replace_structured"])

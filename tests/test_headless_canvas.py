@@ -3,13 +3,14 @@ import copy
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from canvas_agent import create_agent_router
-from canvas_core.headless_canvas import HeadlessCanvas
+from canvas_core.headless_canvas import HeadlessCanvas, HeadlessCanvasError
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -181,6 +182,145 @@ class HeadlessCanvasTests(unittest.IsolatedAsyncioTestCase):
                 "reject-output-source",
             )
         self.assertEqual(self.stored["connections"], before_invalid)
+
+    async def test_canvas_revision_guard_is_atomic_and_idempotent(self):
+        lock = threading.RLock()
+        stored = {"id": "guarded", "revision": 7, "nodes": [], "connections": [], "settings": {}}
+        saved, notifications = [], []
+
+        def load(_canvas_id):
+            with lock:
+                return copy.deepcopy(stored)
+
+        def save(canvas):
+            with lock:
+                canvas["revision"] = stored["revision"] + 1
+                stored.clear()
+                stored.update(copy.deepcopy(canvas))
+                saved.append(copy.deepcopy(canvas))
+
+        def notify(canvas):
+            notifications.append(copy.deepcopy(canvas))
+
+        submitted = []
+        executor = HeadlessCanvas(load, save, lock, lambda *args: submitted.append(args), lambda *_: None,
+                                  lambda *_: {"runnable": True}, notify)
+        args = {"kind": "material", "title": "受保护的新素材", "expected_canvas_revision": 7}
+        first = await executor.execute("guarded", "create_node", args, "guarded-create")
+        self.assertEqual(stored["revision"], 8)
+        self.assertEqual(len(stored["nodes"]), 1)
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(len(notifications), 1)
+
+        # Exact idempotent replay wins over the now-stale guard.
+        replay = await executor.execute("guarded", "create_node", args, "guarded-create")
+        self.assertEqual(replay, first)
+        self.assertEqual((stored["revision"], len(saved), len(notifications)), (8, 1, 1))
+        with self.assertRaises(ValueError):
+            await executor.execute("guarded", "create_node", {**args, "title": "改载荷"}, "guarded-create")
+
+        # A stale write must be rejected before even legacy shape repair.
+        stored["nodes"] = None
+        stored["connections"] = None
+        before = copy.deepcopy(stored)
+        for action in executor.CONTENT_WRITE_ACTIONS:
+            with self.subTest(action=action):
+                with self.assertRaises(HeadlessCanvasError) as caught:
+                    await executor.execute("guarded", action, {"expected_canvas_revision": 7}, f"stale-{action}")
+                self.assertEqual(caught.exception.status_code, 409)
+                self.assertEqual(caught.exception.detail["code"], "CANVAS_REVISION_CONFLICT")
+                self.assertEqual(caught.exception.detail["current_revision"], 8)
+                self.assertEqual(stored, before)
+        self.assertEqual((len(saved), len(notifications)), (1, 1))
+        self.assertEqual(submitted, [])
+
+        for invalid in (True, "8", 8.0, None, 0):
+            with self.subTest(invalid=invalid):
+                before = copy.deepcopy(stored)
+                with self.assertRaises(Exception) as invalid_error:
+                    await executor.execute("guarded", "create_node", {
+                        "kind": "material", "title": "不应保存", "expected_canvas_revision": invalid,
+                    }, f"invalid-guard-{repr(invalid)}")
+                self.assertEqual(invalid_error.exception.status_code, 400)
+                self.assertEqual(stored, before)
+        self.assertEqual((len(saved), len(notifications)), (1, 1))
+
+    async def test_deleted_node_stays_deleted_and_independent_updates_can_merge_after_reread(self):
+        lock = threading.RLock()
+        stored = {"id": "guarded", "revision": 1, "nodes": [
+            {"id": "user-deleted", "type": "smart-material", "title": "用户删除的节点", "creationRevision": 1, "images": []},
+            {"id": "independent", "type": "smart-material", "title": "可独立更新", "creationRevision": 1, "images": []},
+        ], "connections": [], "settings": {}}
+
+        def load(_canvas_id):
+            with lock:
+                return copy.deepcopy(stored)
+
+        def save(canvas):
+            with lock:
+                canvas["revision"] = stored["revision"] + 1
+                stored.clear()
+                stored.update(copy.deepcopy(canvas))
+
+        executor = HeadlessCanvas(load, save, lock, lambda *_: None, lambda *_: None,
+                                  lambda *_: {"runnable": True})
+        await executor.execute("guarded", "delete_node", {
+            "node_id": "user-deleted", "expected_canvas_revision": 1,
+        }, "user-delete")
+        self.assertEqual(stored["revision"], 2)
+        with self.assertRaises(HeadlessCanvasError) as stale_agent:
+            await executor.execute("guarded", "update_node", {
+                "node_id": "user-deleted", "title": "Agent旧基线更新", "expected_canvas_revision": 1,
+            }, "agent-stale-update")
+        self.assertEqual(stale_agent.exception.status_code, 409)
+        self.assertNotIn("user-deleted", {node["id"] for node in stored["nodes"]})
+
+        # After rereading revision 2, an independent target may be updated safely.
+        await executor.execute("guarded", "update_node", {
+            "node_id": "independent", "title": "合并后的独立更新", "expected_canvas_revision": 2,
+        }, "agent-merged-update")
+        self.assertEqual(stored["revision"], 3)
+        self.assertEqual([node["id"] for node in stored["nodes"]], ["independent"])
+        self.assertEqual(stored["nodes"][0]["title"], "合并后的独立更新")
+
+    async def test_same_revision_concurrent_writes_allow_only_one_commit(self):
+        lock = threading.RLock()
+        stored = {"id": "guarded", "revision": 1, "nodes": [], "connections": [], "settings": {}}
+        saves, notices = [], []
+
+        def load(_canvas_id):
+            with lock:
+                return copy.deepcopy(stored)
+
+        def save(canvas):
+            with lock:
+                canvas["revision"] = stored["revision"] + 1
+                stored.clear()
+                stored.update(copy.deepcopy(canvas))
+                saves.append(copy.deepcopy(canvas))
+
+        executor = HeadlessCanvas(load, save, lock, lambda *_: None, lambda *_: None,
+                                  lambda *_: {"runnable": True}, lambda canvas: notices.append(copy.deepcopy(canvas)))
+
+        def write(title):
+            return asyncio.run(executor.execute("guarded", "create_node", {
+                "kind": "material", "title": title, "expected_canvas_revision": 1,
+            }, f"concurrent-{title}"))
+
+        def outcome(title):
+            try:
+                return write(title)
+            except HeadlessCanvasError as exc:
+                return exc
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(outcome, ("并发一", "并发二")))
+        self.assertEqual(sum(isinstance(result, dict) for result in results), 1)
+        conflict = next(result for result in results if isinstance(result, Exception))
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(stored["revision"], 2)
+        self.assertEqual(len(stored["nodes"]), 1)
+        self.assertEqual((len(saves), len(notices)), (1, 1))
 
     async def test_hypit_dynamic_app_preserves_explicit_field_for_unknown_media(self):
         self._use_hypit_settings_canvas()
@@ -555,6 +695,20 @@ class HeadlessCanvasTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(arranged["node_ids"], [group["node_id"]])
 
+        source_id = audio["node_id"]
+        saved_edges = copy.deepcopy(self.stored["connections"])
+        await self.executor.execute("canvas-1", "arrange", {"positions": {source_id: [100, 100]}}, "position-audio")
+        group_args = {"node_ids": [source_id], "group_id": group["node_id"], "title": "音色资产", "bounds": [0, 0, 900, 700]}
+        edited = await self.executor.execute("canvas-1", "group_nodes", group_args, "label-audio")
+        self.assertEqual(edited["node"]["displayNumber"], group["node"]["displayNumber"])
+        self.assertEqual(edited["node"]["items"], [source_id])
+        self.assertEqual(edited["node"]["h"], 700)
+        self.assertEqual(self.stored["connections"], saved_edges)
+        before = copy.deepcopy(self.stored)
+        with self.assertRaises(HeadlessCanvasError):
+            await self.executor.execute("canvas-1", "group_nodes", {**group_args, "bounds": [0, 0, 1, 1]}, "invalid-bounds")
+        self.assertEqual(self.stored, before)
+
         disconnected = await self.executor.execute(
             "canvas-1",
             "disconnect",
@@ -598,7 +752,9 @@ class ServerExecutorRouterTests(unittest.IsolatedAsyncioTestCase):
         app = FastAPI()
         app.include_router(create_agent_router(".", load_canvas, executor=execute))
         with TestClient(app) as client:
-            self.assertFalse(client.get("/api/agent/capabilities").json()["requires_open_canvas"])
+            capabilities = client.get("/api/agent/capabilities").json()
+            self.assertFalse(capabilities["requires_open_canvas"])
+            self.assertNotIn("content_write_guard", capabilities)
             submitted = client.post(
                 "/api/agent/canvases/canvas-1/commands",
                 json={"request_id": "server-1", "action": "snapshot", "args": {}},

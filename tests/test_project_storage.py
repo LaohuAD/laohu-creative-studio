@@ -141,6 +141,25 @@ class ProjectStorageTests(unittest.TestCase):
             self.storage.canvas_task_index_path.write_text('{broken',encoding='utf-8')
             with self.assertRaises(StorageError): self.storage.get_canvas_task('cached')
 
+    def test_startup_scan_supplies_settings_status_without_reloading_private_tasks(self):
+        task = {"id": "checked", "status": "succeeded", "canvas_id": "article-settings",
+                "hypit_source_recipe_fingerprint": "recipe", "hypit_supported_output_slots": ["image"],
+                "result": {"media": [{"kind": "image", "resultId": "one", "text": "unused"}]},
+                "private_snapshot": {"prompt": "private"}}
+        self.storage.create_canvas_task(task)
+        with patch.object(self.storage, "_load_index", wraps=self.storage._load_index) as load:
+            self.storage.recover_interrupted_canvas_tasks()
+            summary = self.storage.get_settings_canvas_task("checked")
+            self.assertNotIn("private_snapshot", summary)
+            self.assertEqual(summary["result"]["media"], [{"kind": "image", "resultId": "one"}])
+            summary["hypit_supported_output_slots"].clear()
+            self.assertEqual(self.storage.get_settings_canvas_task("checked")["hypit_supported_output_slots"], ["image"])
+            self.assertIsNone(self.storage.get_settings_canvas_task("missing"))
+            self.assertEqual(load.call_count, 1)
+            ProjectStorage(self.root).update_canvas_task("checked", status="failed")
+            self.assertEqual(self.storage.get_settings_canvas_task("checked")["status"], "failed")
+            self.assertEqual(self.storage.get_canvas_task("checked")["private_snapshot"], task["private_snapshot"])
+
     def test_canvas_tasks_persist_across_storage_instances(self):
         created = self.storage.create_canvas_task({
             "id": "canvas_img_1",
@@ -407,6 +426,24 @@ class ProjectStorageTests(unittest.TestCase):
         self.assertEqual(updated["source_canvas"]["id"], "canvas-1")
         self.assertEqual(updated["source_canvas"]["title"], "产品主图")
         self.assertEqual(self.storage.list_results()[0]["source_canvas"]["kind"], "smart")
+
+    def test_result_lookup_reuses_index_and_observes_external_updates(self):
+        source = self.root / "result.txt"
+        source.write_text("result")
+        result_id = self.storage.store_result_file(source, "result.txt")["id"]
+        origin = {"id": "one", "title": "First", "kind": "smart"}
+        self.storage.set_result_source_canvas(result_id, origin)
+        with patch.object(self.storage, "_load_index", wraps=self.storage._load_index) as load:
+            self.storage.get_result(result_id)["source_canvas"]["title"] = "local edit"
+            self.assertEqual(self.storage.get_result(result_id)["source_canvas"], origin)
+            self.assertIsNone(self.storage.get_result("missing"))
+            self.assertEqual(load.call_count, 1)
+            ProjectStorage(self.root).set_result_source_canvas(result_id, {**origin, "title": "New"})
+            self.assertEqual(self.storage.get_result(result_id)["source_canvas"]["title"], "New")
+            self.assertEqual(load.call_count, 2)
+        with patch.object(self.storage, "_save_index", wraps=self.storage._save_index) as save:
+            self.storage.set_result_source_canvas(result_id, {**origin, "title": "New"})
+            save.assert_not_called()
 
     def test_renaming_material_updates_readable_file_name_and_keeps_original_name(self):
         item = self.storage.store_material_bytes(b"image", "旧名称.png", scope="temporary")

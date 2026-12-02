@@ -42,10 +42,13 @@ class SmartNodeContractTests(unittest.TestCase):
         data = run_node("""
 const assert=require('node:assert/strict');
 const CanvasCreation=require('./static/js/canvas-creation.js');
+const CanvasCost=require('./static/js/canvas-cost.js');
+const canvasModelClient={},cascadeRunBtn=null,dynamicParams={querySelectorAll:()=>[]};
+const queueMicrotask=()=>{};
 const a={id:'a',type:'text',creationTasks:[]},b={id:'b',type:'text',creationTasks:[]};
 let nodes=[a,b],current=a,starts=0,cancels=0,releaseRun,releaseStop;
-const runBtn={dataset:{},innerHTML:'',disabled:false};
-const window={},hypitNodeRunOperations=new Map(),SMART_NODE_TYPES={textGenerator:'text'};
+const runBtn={dataset:{},innerHTML:'',disabled:false,querySelector:()=>null,classList:{remove(){},toggle(){}}};
+const window={},isSettingsCanvasMode=false,hypitNodeRunOperations=new Map(),SMART_NODE_TYPES={textGenerator:'text'};
 const selectedNode=()=>current,smartNodeInFlight=n=>!!n.pending,isSmartRunnableNode=()=>true;
 const smartCascadeIsLoopRunning=()=>false,settingsNodeModelOptionsReady=()=>true;
 const escapeHtml=s=>s,tr=s=>s,savePromptDraftForCurrent=()=>{};
@@ -510,7 +513,7 @@ console.log(JSON.stringify({created,edited}));
         self.assertEqual(data["created"][0]["type"], "smart-material")
         self.assertEqual(data["created"][0]["images"][0]["kind"], "text")
         self.assertEqual(data["created"][0]["sourceKind"], "input")
-        self.assertEqual(data["edited"], [{"id": "text-input", "index": 0}])
+        self.assertEqual(data["edited"], [], "创建素材后由用户主动打开编辑器")
 
     def test_material_upload_keeps_identity_lock_history_and_rejects_stale_uploads(self):
         source = (ROOT / 'static/js/smart-canvas.js').read_text(encoding='utf-8')
@@ -568,6 +571,8 @@ console.log(JSON.stringify({initial,connected}));
 """)
         self.assertEqual([item['status'] for item in data['initial']], ['local', 'empty', 'local'])
         self.assertEqual(data['connected']['status'], 'mapped')
+        self.assertTrue(all(state['source'] is None for state in data['initial']))
+        self.assertEqual(data['connected']['source']['id'], 'text')
         self.assertTrue(data['connected']['connected']['pending'])
         self.assertEqual(data['connected']['connected']['name'], '待生成台词')
 
@@ -711,7 +716,7 @@ const input=()=>({files:[{kind:'audio'}],dataset:{rhFieldUpload:'2::audio',rhFie
         self.assertIn("Date.now() - Number(log?.createdAt || 0) < 5000", source)
         self.assertIn("openSmartCanvasLog()", source[source.index("function toast"):source.index("let generationCompleteSoundAt")])
         self.assertIn("toast-action", source)
-        self.assertIn("errorToast((e.message || tr('smart.errRunFailed')).slice(0, 160))", source)
+        self.assertIn("errorToast(e.message || tr('smart.errRunFailed'), {log:false})", source)
         self.assertIn("position:fixed", css[css.index(".toast {"):css.index(".selection-box")])
         self.assertIn("left:50%", css[css.index(".toast {"):css.index(".selection-box")])
         self.assertIn(".toast-action", css)
@@ -800,6 +805,8 @@ let settings={}, recentSmartSettingsByMode={}, selectedId='', nodes=[];
 const canvasDefaultSmartSettings={engine:'api',provider_id:'platform',model:'initial',count:1};
 const initialSmartSettings=canvasDefaultSmartSettings;
 const saveRecentSmartSettings=()=>{};
+const smartCanvasPersonalizationStore=()=>({parameterOptionOrder:{}});
+const capabilityOptionOrderScope=()=> 'fixture';
 const capabilityRegionForProvider=()=>'';
 const capabilityProfileFor=()=>null;
 const sanitizeSmartApiSelection=()=>{};
@@ -814,7 +821,14 @@ const profile={model_id:'m',parameters:{
  task_id:{level:'required',type:'text'}
 }};
 const values=capabilityParameterSubmissionValues(profile,{capabilityParameters:{m:{resolution:CAPABILITY_PARAMETER_UNSET}}});
-assert.deepEqual(values,{audio:false,strength:0});
+assert.deepEqual(values,{resolution:'1K',audio:false,strength:0});
+const memoryKey=capabilityParameterMemoryKey(profile,{});
+recentSmartSettingsByMode.__modelParameters={[memoryKey]:{resolution:'2K',audio:true}};
+assert.deepEqual(capabilityParameterSubmissionValues(profile,{}),{resolution:'2K',audio:true,strength:0});
+assert.deepEqual(capabilityParameterSubmissionValues({...profile,provider_id:'another-provider'},{}),
+    {resolution:'1K',audio:false,strength:0});
+assert.deepEqual(capabilityParameterSubmissionValues(profile,{capabilityParameters:{m:{resolution:'1K',audio:false}}}),
+    {resolution:'1K',audio:false,strength:0});
 const image={id:'old-image',type:SMART_NODE_TYPES.imageGenerator};
 const original={engine:'api',provider_id:'chosen-platform',model:'chosen',imageFamilyId:'family',count:3,
  capabilityParameters:{chosen:{resolution:'2K',audio:false,strength:0,prompt:'do not copy',task_id:'old-run'}},
@@ -849,8 +863,8 @@ console.log(JSON.stringify({ok:true}));
         self.assertIn("function capabilityParameterControlKind", source)
         self.assertIn("if(capabilityParameterSemantic(key, spec) === 'duration') return 'select'", source)
         self.assertIn("function capabilityParameterSubmissionValues", source)
-        self.assertIn("renderCapabilityUnsetChoice", renderer)
-        self.assertIn("data-capability-unset", source)
+        self.assertNotIn("renderCapabilityUnsetChoice", renderer)
+        self.assertIn("capabilityFixedChoices(profile,key,spec)", renderer)
         self.assertNotIn("spec.options.length <= 12", renderer)
         self.assertIn("capabilityParameterSubmissionValues(textCapabilitySelection.profile, runSettings)", source)
 
@@ -858,9 +872,9 @@ console.log(JSON.stringify({ok:true}));
         source = (ROOT / "static/js/smart-canvas.js").read_text(encoding="utf-8")
         defaults = source[source.index("function capabilityParameterDefaultValue"):source.index("function capabilityProfileHasParameterDefaults")]
         editor = source[source.index("function renderCapabilityParameterEditor"):source.index("function renderCapabilitySettingsControl")]
-        self.assertNotIn("options[0]", defaults)
+        self.assertIn("choices[0]", defaults)
         self.assertNotIn("Number(spec.min)", defaults)
-        self.assertIn("保持未设置", defaults)
+        self.assertIn("capabilityParameterIsOptional(spec) ? CAPABILITY_PARAMETER_UNSET : undefined", defaults)
         self.assertIn("storedValue ?? (defaultIsValid ? spec?.default : '')", editor)
         self.assertIn("defaultIsValid ? spec?.default : ''", editor)
         self.assertNotIn("spec?.default ?? spec?.min ?? ''", editor)
@@ -954,14 +968,20 @@ console.log(JSON.stringify({ok:true}));
         self.assertIn("grid-template-columns:repeat(3,minmax(0,1fr))", css)
         self.assertIn(".smart-popover { position:absolute; left:50%; bottom:calc(100% + 8px)", css)
         self.assertIn("renderCapabilityParameters(profile, 'image')", source)
-        self.assertIn("renderCapabilityParameters(profile, 'video')", source)
+        video_renderer = source[
+            source.index("function renderApiVideoParams"):
+            source.index("function renderApiAudioParams")
+        ]
+        self.assertIn("renderCapabilityParameters(parameterProfile, 'video')", video_renderer)
+        self.assertIn("delete parameters.aspect_ratio", video_renderer)
+        self.assertIn("Frame aspect follows the first frame", video_renderer)
         self.assertIn("renderCapabilityParameters(profile, 'audio')", source)
         self.assertIn("renderCapabilityParameters(profile, 'music')", source)
         text_renderer = source[
             source.index("function renderTextGenerationParams"):
             source.index("function renderApiParams")
         ]
-        self.assertIn("renderCapabilityParameterBundle(selection.profile)", text_renderer)
+        self.assertIn("renderCapabilityParameterBundle(selection.savedProfile || selection.profile)", text_renderer)
 
     def test_execution_settings_explain_parameters_and_keep_shortcuts_ordered(self):
         source = (ROOT / "static/js/smart-canvas.js").read_text(encoding="utf-8")
@@ -1071,7 +1091,7 @@ console.log(JSON.stringify({ok:true}));
         self.assertIn("width:42px", css[css.index(".execution-count-control {"):css.index(".execution-count-options {")])
         self.assertIn("headerActions.appendChild(smartExecutionCountControl)", placement)
         self.assertIn("composerActions.insertBefore(smartExecutionCountControl, runBtn)", placement)
-        self.assertIn("padding-right:76px", css)
+        self.assertIn("padding-right:var(--execution-action-width,76px)", css)
         self.assertNotIn("padding-right:138px", css)
 
     def test_price_comparison_supports_provider_lookup_search_and_wheel_scroll(self):
@@ -1102,7 +1122,9 @@ console.log(JSON.stringify({ok:true}));
             source.index("function renderRunningHubParams")
         ]
 
-        self.assertIn("renderCapabilityParameters(profile, 'video')", video)
+        self.assertIn("renderCapabilityParameters(parameterProfile, 'video')", video)
+        self.assertIn("seedance25AspectRatioFollowsFirstFrame(profile, selectedExecutionMode)", video)
+        self.assertIn("delete parameters.aspect_ratio", video)
         self.assertNotIn("compatibleControls", video)
         self.assertNotIn("renderVideoTrustedAssetControl", video)
         self.assertNotIn("renderVideoTrustedAssetControl", volcengine)
@@ -2761,9 +2783,28 @@ console.log(JSON.stringify([managerWithoutInput,managerWithWrongInput,formalWith
         source = (ROOT / "static/js/smart-canvas.js").read_text(encoding="utf-8")
         css = (ROOT / "static/css/smart-canvas.css").read_text(encoding="utf-8")
 
-        self.assertIn("点击复制错误信息", source)
+        self.assertIn("复制排查信息", source)
         self.assertIn("data-copy-error", source)
         self.assertIn(".log-error-copy-hint", css)
+
+    def test_generation_diagnostic_copies_lookup_fields_and_handles_historical_empty_reason(self):
+        source = (ROOT / "static/js/smart-canvas.js").read_text()
+        logic = source[source.index("function smartLogDiagnostic("):source.index("function renderSmartCanvasLog(")]
+        data = run_node("const capabilityUiText = zh => zh;\n" + logic + """
+const log={id:'log_1',createdAt:1000,nodeId:'node_1',runId:'run_1',attemptId:'attempt_1',
+ request:{provider_id:'ai-money',model:'voice-1',api_key:'private-key'},prompt:'private prompt',
+ error:['音频 · 提交生成请求：等待响应超时','未取得受理回执，请先核对平台使用记录。',
+ '诊断编号：diag_'+'a'.repeat(32),'错误码：ReadTimeout','请求接口：POST /v1/audio/generations',
+ '平台请求编号：req_2','Authorization：private-key','素材：https://private.example'].join(String.fromCharCode(10))};
+console.log(JSON.stringify([smartLogDiagnostic(log,'canvas_1'), smartLogDiagnostic({...log,error:'请求 laohu 音频接口失败：'},'canvas_1')]));
+""")
+        report, legacy = data
+        for value in ("等待响应超时", "ReadTimeout", "req_2", "canvas_1", "attempt_1", "voice-1"):
+            self.assertIn(value, report["report"])
+        self.assertNotIn("private", report["report"])
+        self.assertNotIn("诊断编号", report["summary"])
+        self.assertIn("没有保存具体原因", legacy["summary"])
+        self.assertNotIn("ReadTimeout", legacy["report"])
 
     def test_material_double_click_previews_all_media_and_execution_focuses(self):
         source = (ROOT / "static/js/smart-canvas.js").read_text(encoding="utf-8")
@@ -2789,7 +2830,7 @@ console.log(JSON.stringify([managerWithoutInput,managerWithWrongInput,formalWith
         self.assertIn("function handleSmartNodeShiftDoubleClick", source)
         self.assertIn("world.addEventListener('dblclick', handleSmartNodeShiftDoubleClick, true)", source)
         self.assertIn("const nodeEl = event.target?.closest?.('.image-node')", source)
-        self.assertIn("nodeEl?.querySelectorAll('.node-head,.result-version-switcher,.smart-node-floating-menu,.smart-popover", focus)
+        self.assertIn("nodeEl?.querySelectorAll('.node-head,.smart-node-floating-menu,.smart-popover", focus)
         self.assertIn("[data-smart-node-id=", focus)
         self.assertIn("const targetScale = Math.max(0.35", focus)
         self.assertIn("cubic-bezier(.22,1,.36,1)", css)
@@ -3110,16 +3151,11 @@ console.log(JSON.stringify({
         self.assertIn("setSmartNodeOverlayOwner(promptTemplatePanel, nodeId)", source)
         self.assertIn(".image-node,.smart-node-owned-overlay,.composer", source)
 
-    def test_composer_stays_inside_viewport_and_repositions_after_params_render(self):
+    def test_composer_follows_node_and_repositions_after_params_render(self):
         source = (ROOT / "static/js/smart-canvas.js").read_text(encoding="utf-8")
         position = source[source.index("function positionComposerForNode"):source.index("function setSmartNodeOverlayOwner")]
         dynamic = source[source.index("function renderDynamicParams"):source.index("function bindDynamicParams")]
 
-        self.assertIn("const hasRoomBelow = belowTop + cardH <= visibleBottom", position)
-        self.assertIn("const hasRoomAbove = aboveTop >= visibleTop", position)
-        self.assertIn("visibleRight - cardW", position)
-        self.assertIn("visibleBottom - cardH", position)
-        self.assertIn("composer.classList.toggle('composer-above'", position)
         self.assertIn("requestAnimationFrame(() =>", dynamic)
         self.assertIn("positionComposerForNode(active)", dynamic)
         self.assertIn("window.addEventListener('resize', () =>", source)
@@ -3237,7 +3273,7 @@ console.log(JSON.stringify({
         self.assertIn("migration_version:smartNodeMigrationPending ? SMART_NODE_SCHEMA_VERSION : 0", canvas_source)
         self.assertIn("smartNodeMigrationPending = Number(canvas.node_schema_version || 0) < SMART_NODE_SCHEMA_VERSION;", canvas_source)
         self.assertIn("Number(data.canvas?.node_schema_version || 0) >= SMART_NODE_SCHEMA_VERSION", canvas_source)
-        self.assertIn("smart.toastMigrationRestart", canvas_source)
+        self.assertIn("document.getElementById('canvasMigrationNotice').hidden = migrationConfirmed", canvas_source)
 
     def test_canvas_save_contract_uses_revision_for_conflicts_and_atomic_writes(self):
         backend = (ROOT / "main.py").read_text(encoding="utf-8")
@@ -3470,10 +3506,8 @@ console.log(JSON.stringify(c.reconcileRunningHubInputBindings(fields,refs,{
         self.assertNotIn("hasRoomRight", position)
         self.assertNotIn("classList.toggle('composer-side'", position)
         self.assertIn("classList.remove('composer-side'", position)
-        self.assertIn("const forceBelow = isSmartExecutionNode(node) || isSmartMaterialNode(node)", position)
-        self.assertIn("const belowTop = rect.y + rect.height + gap", position)
-        self.assertIn("top = forceBelow ? belowTop", position)
-        self.assertIn("if(!forceBelow) top = Math.min", position)
+        self.assertIn("--ai-app-param-list-max-height", position)
+        self.assertIn("shell.clientHeight - bottom", position)
 
     def test_runninghub_connection_bindings_keep_each_media_item_and_field_stable(self):
         script = """
@@ -3565,7 +3599,6 @@ console.log(JSON.stringify({explicit,resolved}));
         css = (ROOT / "static/css/smart-canvas.css").read_text(encoding="utf-8")
 
         field = source[source.index("function renderRhAiAppFieldRow"):source.index("function renderRhSettingField")]
-        self.assertIn("const connected = bound[key]", field)
         self.assertIn("renderRhConnectedInputControl", field)
         self.assertIn("renderRhUnconnectedInputControl", field)
         self.assertNotIn("data-rh-direct-text", field)
@@ -3721,19 +3754,35 @@ console.log(JSON.stringify({explicit,resolved}));
             source.index("function renderApiVideoParams"):
             source.index("function renderApiAudioParams")
         ]
-        self.assertIn("videoCapabilityInputRoles(refs, settings, true)", video_renderer)
+        self.assertIn("const promptPresent=capabilityPromptPresentForNode(subject);", video_renderer)
+        self.assertIn("videoCapabilityInputRoles(refs, settings, promptPresent)", video_renderer)
         self.assertIn("renderVideoInputModeControl(profile, refs)", video_renderer)
+        video_model_renderer = source[
+            source.index("function renderVideoModelControl"):
+            source.index("function renderAudioProviderControl")
+        ]
+        self.assertIn("const promptPresent=capabilityPromptPresentForNode(subject);", video_model_renderer)
+        self.assertIn("capabilityInputCounts('video',subject)", video_model_renderer)
+        self.assertIn("videoCapabilityInputRoles(refs, settings, promptPresent)", video_model_renderer)
+        prompt_state = source[
+            source.index("function capabilityPromptPresentForNode"):
+            source.index("function capabilityInputCounts")
+        ]
+        self.assertIn("node?.promptDraftText", prompt_state)
+        self.assertIn("inputPromptTextFor(node).trim()", prompt_state)
+        self.assertIn("counts.__prompt_present = promptPresent", source)
+        self.assertIn("if(apiKind === 'video') counts.__draft_prompt_present = promptPresent", source)
         self.assertIn("data-video-input-mode", source)
         self.assertIn("function resolveCapabilityForRun(providerId, nodeType, inputCounts, familyId='', legacyModelId='', operation='', inputRoles={}, parameters={}, region='')", source)
         self.assertIn("resolveCapabilityFamilySelection(providerId, nodeType, inputCounts, familyId, legacyModelId, operation, inputRoles, parameters, region)", source)
         self.assertIn("capabilityProvidersFor(descriptor.nodeType, inputCounts, [], inputRoles, parameters, region)", source)
-        self.assertIn("capabilityParameterIntent(runSettings.videoProvider, runSettings.videoModel, 'video_generation', runSettings)", source)
+        self.assertIn("capabilityParameterIntent(runSettings.videoProvider, runSettings.videoModel, 'video_generation', runSettings, currentExecutionMode)", source)
         text_renderer = source[
             source.index("function renderTextGenerationParams"):
             source.index("function renderApiParams")
         ]
         self.assertNotIn("${models.length ? `", text_renderer)
-        self.assertIn("${!models.length ? `", text_renderer)
+        self.assertIn("capabilityFamilySelectionNote(selection)", text_renderer)
         text_platform = source[
             source.index("function renderTextExecutionPlatformControl"):
             source.index("function chatModelOptions")
@@ -3900,11 +3949,12 @@ console.log(JSON.stringify({
             source.index("function blockedInputRefKeys")
         ]
         visible = source[
-            source.index("function visibleReferenceImagesFor"):
+            source.index("function orderedPromptReferences"):
             source.index("function inputMentionCandidateImages")
         ]
         self.assertIn("REFERENCE_MEDIA_ORDER", ordered)
         self.assertIn("groupReferenceItemsByMediaKind", ordered)
+        self.assertIn("orderedPromptReferences(node,base,primary)", visible)
         self.assertIn("orderedInputReferencesForNode", visible)
         media_kind = source[
             source.index("function mediaKindForItem"):
@@ -3945,16 +3995,16 @@ console.log(JSON.stringify({
     def test_raw_at_mention_picker_closes_globally_and_space_reopens_it(self):
         source = (ROOT / "static/js/smart-canvas.js").read_text(encoding="utf-8")
         prompt_events = source[
-            source.index("promptInput.addEventListener('input', maybeOpenMentionPicker)"):
-            source.index("promptInput.addEventListener('mouseover'")
+            source.index("function handleMentionEditorKey"):
+            source.index("function insertMentionToken")
         ]
         outside_close = source[
             source.index("function closeMentionPickerOnOutsidePointer"):
             source.index("promptInput.addEventListener('input', maybeOpenMentionPicker)")
         ]
 
-        self.assertIn("event.key === ' '", prompt_events)
-        self.assertIn("/@$/.test(textBeforeCaret())", prompt_events)
+        self.assertIn("event.key===' '", prompt_events)
+        self.assertIn("/[@＠]$/.test(textBeforeCaret(editor))", prompt_events)
         self.assertIn("showMentionPicker()", prompt_events)
         self.assertIn("document.addEventListener('pointerdown', closeMentionPickerOnOutsidePointer, true)", outside_close)
         self.assertNotIn("textContent", outside_close)
@@ -4135,7 +4185,7 @@ console.log(JSON.stringify(c.normalizeRunningHubOutputs(payload)));
 
         self.assertNotIn("text-generation-input-summary", renderer)
         self.assertNotIn("smart.textInputNone", renderer)
-        self.assertIn("errorToast((error.message || tr('smart.noVerifiedTextModel'))", source)
+        self.assertIn("errorToast(error.message || tr('smart.noVerifiedTextModel'), {node})", source)
 
     def test_connection_kind_keeps_execution_outputs_out_of_model_inputs(self):
         script = """
@@ -4410,7 +4460,7 @@ console.log(JSON.stringify({text:c.textContentForNode(node)}));
         source = (ROOT / "static/js/smart-canvas.js").read_text(encoding="utf-8")
 
         self.assertIn("if(isSmartMaterialNode(node) || isSmartExecutionNode(node)) return SMART_NODE_CONTRACT.textContentForNode(node);", source)
-        self.assertIn("const inputPrompt = inputPromptTextFor(node, ctx).trim();", source)
+        self.assertIn("inputPromptTextFor(node, ctx, mentionedTextSourceNodeIds).trim()", source)
         self.assertIn("function imageRefsOnly(refs)", source)
         self.assertIn("mediaKindForItem(ref) === 'image'", source)
         self.assertIn("function videoRefsOnly(refs)", source)

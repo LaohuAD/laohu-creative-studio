@@ -16,7 +16,24 @@
     const isCreation=n=>TYPES.has(n?.type);
     const stable=v=>JSON.stringify(v, function(k,x){return x && typeof x==='object' && !Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(key=>[key,x[key]])):x;});
     function recipe(n){
-        return clone({type:n.type,runSettings:n.runSettings||{},promptDraftText:n.promptDraftText||'',manualInputRefs:n.manualInputRefs||[],blockedInputRefs:n.blockedInputRefs||[],inputRefOrder:n.inputRefOrder||[],creationInputBinding:n.creationInputBinding||[]});
+        const runSettings=clone(n.runSettings||{});
+        runSettings.videoTempShLinks=(runSettings.videoTempShLinks||[]).filter(item=>item?.manual===true);
+        const result={type:n.type,runSettings,promptDraftText:n.promptDraftText??'',manualInputRefs:n.manualInputRefs??[],blockedInputRefs:n.blockedInputRefs??[],inputRefOrder:n.inputRefOrder??[],creationInputBinding:n.creationInputBinding??[]};
+        if(n.promptDraftHtml!=null && n.promptDraftHtml!=='') result.promptDraftHtml=n.promptDraftHtml;
+        for(const key of ['runInputRefs','runPromptRefs']){
+            if(n[key]!=null && (!Array.isArray(n[key]) || n[key].length)) result[key]=n[key];
+        }
+        if(n.hypitInputLocked!=null && n.hypitInputLocked!==false) result.hypitInputLocked=n.hypitInputLocked;
+        return clone(result);
+    }
+    function signatureMatches(n,signature){
+        if(typeof signature!=='string') return false;
+        const expected=stable(recipe(n));
+        if(signature===expected) return true;
+        try {
+            const previous=JSON.parse(signature);
+            return previous && typeof previous==='object' && 'type' in previous && 'runSettings' in previous && stable(recipe(previous))===expected;
+        } catch(_) { return false; }
     }
     // 仅用于历史结构化说明的单向导入；新说明始终保存自由 Markdown。
     function detailsMarkdown(value){
@@ -55,6 +72,7 @@
             }
             const signature=stable(recipe(n));
             if(n.creationSignature!==signature){
+                if(signatureMatches(n,n.creationSignature)) { n.creationSignature=signature; continue; }
                 n.creationParentId=n.creationId;
                 n.creationId=id();
                 n.creationOwnerNodeId=n.id;
@@ -67,7 +85,8 @@
         return clone({...recipe(n),type:n.creationType||n.type,id,creationId:n.creationId,creationOwnerNodeId:n.creationOwnerNodeId,creationDetails:n.creationDetails,images:clone(n.images||[]),outputKind:n.outputKind,title:n.title,
             runPrompt:n.runPrompt||n.promptDraftText||'',runModelPrompt:n.runModelPrompt||n.runPrompt||n.promptDraftText||'',
             promptDraftHtml:n.promptDraftHtml||'',runInputRefs:clone(n.runInputRefs||n.manualInputRefs||[]),
-            runPromptRefs:clone(n.runPromptRefs||[]),runRef:clone(n.runRef),runSnapshot:clone(n.runSnapshot),createdAt:n.runFinishedAt||n.created_at||Date.now()});
+            runPromptRefs:clone(n.runPromptRefs||[]),runRef:clone(n.runRef),runSnapshot:clone(n.runSnapshot),
+            runCostEstimate:clone(n.runCostEstimate),runSettledCost:clone(n.runSettledCost),createdAt:n.runFinishedAt||n.created_at||Date.now()});
     }
     function begin(nodes,n,id=newId){
         reconcile(nodes,id);
@@ -87,7 +106,7 @@
         const version={...snapshot(task,task.id),images:clone(media)};
         task.images=clone(media);
         for(const n of nodes){
-            if(n.creationId!==task.creationId || stable(recipe(n))!==task.creationSignature) continue;
+            if(n.creationId!==task.creationId || !signatureMatches(n,task.creationSignature)) continue;
             const versions=n.resultVersions ||= (n.images?.length?[snapshot(n,`initial:${n.id}`)]:[]);
             const index=versions.findIndex(v=>v.id===task.id);
             if(index<0) versions.push(clone(version)); else versions[index]=clone(version);

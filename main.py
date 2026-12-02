@@ -32,13 +32,13 @@ import ipaddress
 import socket
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import List, Dict, Any, Optional, Tuple, Literal
+from typing import List, Dict, Any, Optional, Tuple, Literal, Annotated
 from threading import Lock, RLock, Thread
 import httpx
 import qrcode
 from PIL import Image, ImageOps
 from io import BytesIO
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, UploadFile, File, Form, Header, Request
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect, UploadFile, File, Form, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, Response, StreamingResponse, JSONResponse
@@ -103,6 +103,7 @@ app.add_middleware(LocalRequestBoundary)
 # 实时通知独立于业务与存储，单个客户端失败不会阻塞其他客户端。
 from canvas_core.creation_records import records_for_nodes
 from canvas_core.realtime import ConnectionManager
+from canvas_core.generation_errors import diagnostic_id_value, generation_failure, generation_http_failure, missing_output, poll_deadline, task_failure_message
 from canvas_core.transport import httpx_request_with_transient_retries
 from canvas_core.json_store import read_json as read_json_file, write_json as atomic_write_json, DataFileError
 
@@ -132,6 +133,10 @@ async def startup_event():
             print(f"已将 {len(recovered_tasks)} 个未完成画布任务标记为待恢复，未自动重新提交")
     except Exception as exc:
         print(f"恢复画布任务记录失败: {exc}")
+    try:
+        await asyncio.to_thread(STUDIO_ARTICLES.migrate_standalone_spoken_projects)
+    except Exception as exc:
+        print(f"旧口播稿共享正文迁移未完成: {exc}")
     # 启动时整理资产库：给所有图片分组（含默认角色/场景）建好文件夹，并把根目录里的旧素材归整进去。
     try:
         await asyncio.to_thread(migrate_asset_library_into_dirs)
@@ -351,7 +356,7 @@ JIMENG_DEFAULT_VIDEO_MODELS = [
     "seedance2.0fast",
     "seedance2.0mini",
 ]
-CODEX_DEFAULT_IMAGE_MODELS = []
+CODEX_DEFAULT_IMAGE_MODELS = ["native-image"]
 CODEX_DEFAULT_CHAT_MODELS = ["auto", "gpt-5.5"]
 GEMINI_CLI_DEFAULT_IMAGE_MODELS = ["auto"]
 GEMINI_CLI_DEFAULT_CHAT_MODELS = ["auto"]
@@ -1131,8 +1136,7 @@ def merge_default_api_providers(providers, inject_missing=True):
         default_chat_models = CODEX_DEFAULT_CHAT_MODELS if current_protocol == "codex" else GEMINI_CLI_DEFAULT_CHAT_MODELS
         image_models = current.get("image_models") or []
         if current_protocol == "codex":
-            image_models = [item for item in image_models if str(item or "").strip().lower() != "$imagegen"]
-            image_models = []
+            image_models = [item for item in image_models if item in CODEX_DEFAULT_IMAGE_MODELS]
         current["image_models"] = model_list_from_values(image_models)
         current["chat_models"] = model_list_from_values(
             current.get("chat_models") or []
@@ -1685,7 +1689,7 @@ def normalize_provider(item):
     if protocol in {"codex", "gemini-cli"}:
         base_url = ""
     if protocol == "codex":
-        image_models = []
+        image_models = [item for item in image_models if item in CODEX_DEFAULT_IMAGE_MODELS]
         video_models = []
         audio_models = []
     runninghub_region = ""
@@ -1725,7 +1729,7 @@ def normalize_provider(item):
         "image_edit_endpoint": image_edit_endpoint,
         "enabled": bool(item.get("enabled", True)),
         "primary": bool(item.get("primary", False)),
-        "image_models": [] if protocol == "codex" else model_list_from_values(image_models),
+        "image_models": model_list_from_values(image_models),
         "chat_models": model_list_from_values(chat_models),
         "video_models": video_models,
         "audio_models": audio_models,
@@ -2013,6 +2017,7 @@ def build_model_capability_catalog(providers=None):
     catalog = MODEL_CAPABILITY_REGISTRY.build_catalog(active_providers)
     # 同一次目录构建共用身份快照；下一次请求重新读取，不缓存用户配置或旧候选。
     identity_document = studio_model_selection.load_identity_document(Path(studio_model_selection.__file__).resolve().parent)
+    identity_document = studio_model_selection.IdentityIndex(identity_document)
     _filter_disabled_model_options(catalog, active_providers, identity_document=identity_document)
     # 统一可执行选项投影：前端不再自行计算稳定标识，避免前后端各算一套（§13.5、§11.2）。
     try:
@@ -2020,6 +2025,7 @@ def build_model_capability_catalog(providers=None):
     except Exception:  # pragma: no cover - 投影失败不得让目录接口整体不可用
         options = []
     options = _filter_compiled_disabled_options(options, active_providers)
+    studio_model_selection.attach_catalog_option_ids(catalog, options)
     catalog["options"] = options
     catalog["catalog_revision"] = studio_model_selection.catalog_revision(options)
     catalog["selection_contract_version"] = studio_model_selection.SCHEMA_VERSION
@@ -2289,6 +2295,7 @@ def _build_model_management_catalog(providers=None):
         for item in (configured or []) if isinstance(item, dict)
     }
     visible_options = []
+    enabled_models_by_scope = {}
     for option in options:
         if (
             option.get("validation_mode") != "strict"
@@ -2311,11 +2318,15 @@ def _build_model_management_catalog(providers=None):
                 continue
         else:
             config = provider
-        configured_ids = model_list_from_values(config.get(field_name) or [])
-        if option.get("capability_provider_id") == "ai-money":
-            configured_ids = laohu_model_list(configured_ids)
-        disabled_options = set(normalize_model_option_ids(config.get("disabled_model_options")))
-        item = copy.deepcopy(option)
+        scope = (id(config), field_name, option.get("capability_provider_id"))
+        if scope not in enabled_models_by_scope:
+            configured_ids = model_list_from_values(config.get(field_name) or [])
+            if option.get("capability_provider_id") == "ai-money":
+                configured_ids = laohu_model_list(configured_ids)
+            disabled = normalize_model_option_ids(config.get("disabled_model_options"))
+            enabled_models_by_scope[scope] = set(configured_ids), set(disabled)
+        configured_ids, disabled_options = enabled_models_by_scope[scope]
+        item = dict(option)
         item["enabled"] = (
             str(item.get("catalog_model_id") or "") in configured_ids
             and str(item.get("option_id") or "") not in disabled_options
@@ -2345,8 +2356,51 @@ def _build_model_management_catalog(providers=None):
     }
 
 
+# Keep only the latest immutable HTTP snapshot of each catalog. Execution and
+# enablement writes still validate their own current provider snapshot.
+_canvas_catalog_cache = {}
+_canvas_catalog_locks = {False: Lock(), True: Lock()}
+
+
+def _canvas_catalog_file_signature():
+    registry = MODEL_CAPABILITY_REGISTRY
+    directory = registry.registry_path.parent
+    manifest = read_json_file(registry.registry_path)
+    paths = {registry.registry_path}
+    for ref in manifest.get("providers") or []:
+        relative = str(ref.get("file") or "").strip()
+        if relative:
+            paths.add(registry.root / relative)
+    paths.update((directory / "snapshots").glob("*.json"))
+    # Identity bindings and the built-in Laohu adapter are read relative to the application.
+    app_catalog = Path(studio_model_selection.__file__).resolve().parent / "data" / "model_capabilities"
+    paths.update((app_catalog / "model-identities.json", app_catalog / "providers" / "ai-money.json"))
+    signature = []
+    for path in sorted(paths):
+        try:
+            info = path.stat()
+            signature.append((path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+        except FileNotFoundError:
+            signature.append((path, None))
+    return tuple(signature)
+
+
+def _canvas_catalog_json(management=False):
+    with _canvas_catalog_locks[management]:
+        providers = load_api_providers(migrate_legacy_env=not management)
+        inputs = json.dumps(providers, ensure_ascii=False, separators=(",", ":")).encode()
+        key = hashlib.sha256(inputs).digest(), _canvas_catalog_file_signature()
+        cached = _canvas_catalog_cache.get(management)
+        if cached and cached[0] == key:
+            return cached[1]
+        build = _build_model_management_catalog if management else build_model_capability_catalog
+        body = JSONResponse(build(providers)).body
+        _canvas_catalog_cache[management] = key, body
+        return body
+
+
 def build_model_management_catalog():
-    return _build_model_management_catalog()
+    return json.loads(_canvas_catalog_json(management=True))
 
 
 def _guard_disabled_model_option(
@@ -2632,7 +2686,7 @@ def validate_model_capability_request(
 def resolve_model_capability_request(
     provider_id, model_id, family_id, node_type, input_counts=None, input_roles=None,
     parameters=None, operation="", providers=None, region="", option_id="",
-    allow_disabled_option=False, endpoint_id="",
+    allow_disabled_option=False, endpoint_id="", input_metadata=None,
 ):
     active_providers = providers if providers is not None else load_api_providers()
     execution_context = _validated_studio_model_context(
@@ -2715,6 +2769,7 @@ def resolve_model_capability_request(
                     input_counts=input_counts or {},
                     input_roles=input_roles or {},
                     parameters=parameters or {},
+                    input_metadata=input_metadata,
                     operation=effective_operation,
                     endpoint_id=effective_endpoint_id,
                     region=region,
@@ -2738,6 +2793,7 @@ def resolve_model_capability_request(
                 input_counts=input_counts or {},
                 input_roles=input_roles or {},
                 parameters=parameters or {},
+                input_metadata=input_metadata,
                 operation=effective_operation,
             )
             return guard_profile(profile)
@@ -2749,6 +2805,7 @@ def resolve_model_capability_request(
                 input_counts=input_counts or {},
                 input_roles=input_roles or {},
                 parameters=parameters or {},
+                input_metadata=input_metadata,
                 operation=effective_operation,
                 endpoint_id=effective_endpoint_id,
                 region=region,
@@ -3990,7 +4047,7 @@ CANVAS_TASK_HANDLES: Dict[str, asyncio.Task] = {}
 CANVAS_TASK_LOCK = Lock()
 
 class CanvasVideoRequest(BaseModel):
-    prompt: str = Field(min_length=1, max_length=VIDEO_PROMPT_REQUEST_MAX_LENGTH)
+    prompt: str = Field(default="", max_length=VIDEO_PROMPT_REQUEST_MAX_LENGTH)
     provider_id: str = "comfly"
     region: str = ""
     model: str = "veo3-fast"
@@ -4015,7 +4072,7 @@ class CanvasVideoRequest(BaseModel):
     parameters: Dict[str, Any] = Field(default_factory=dict)
 
 class CanvasAudioRequest(BaseModel):
-    prompt: str = Field(min_length=1, max_length=VIDEO_PROMPT_MAX_LENGTH)
+    prompt: str = Field(default="", max_length=VIDEO_PROMPT_MAX_LENGTH)
     provider_id: str = "ai-money"
     region: str = ""
     model: str = "doubao-seed-audio-1.0"
@@ -4055,13 +4112,27 @@ def canvas_video_capability_parameters(payload: CanvasVideoRequest) -> Dict[str,
 
 def validate_canvas_video_prompt(profile: Dict[str, Any], prompt: str) -> None:
     prompt_spec = ((profile or {}).get("inputs") or {}).get("prompt") or {}
-    max_chars = int(prompt_spec.get("max_chars") or VIDEO_PROMPT_MAX_LENGTH)
-    characters = len(str(prompt or ""))
+    text = str(prompt or "")
+    characters = len(text)
+    byte_count = len(text.encode("utf-8"))
+    model_id = str((profile or {}).get("model_id") or "当前模型")
+    min_chars = int(prompt_spec.get("min_chars") or 0)
+    max_chars = int(prompt_spec["max_chars"]) if prompt_spec.get("max_chars") is not None else VIDEO_PROMPT_MAX_LENGTH
+    max_bytes = int(prompt_spec["max_bytes"]) if prompt_spec.get("max_bytes") is not None else None
+    if characters < min_chars:
+        raise HTTPException(
+            status_code=400,
+            detail=f"模型 {model_id} 的提示词当前 {characters} 个字符，至少需要 {min_chars} 个字符",
+        )
     if characters > max_chars:
-        model_id = str((profile or {}).get("model_id") or "当前模型")
         raise HTTPException(
             status_code=400,
             detail=f"模型 {model_id} 的提示词当前 {characters} 个字符，最多允许 {max_chars} 个字符",
+        )
+    if max_bytes is not None and byte_count > max_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail=f"模型 {model_id} 的提示词当前 {byte_count} 个 UTF-8 字节，最多允许 {max_bytes} 个字节",
         )
 
 def canvas_audio_capability_parameters(payload: CanvasAudioRequest) -> Dict[str, Any]:
@@ -4095,6 +4166,8 @@ class RunningHubSubmitRequest(BaseModel):
     instanceType: str = ""
     useWallet: bool = False
     region: str = ""
+    apiVersion: Literal["legacy", "v2"] = "legacy"
+    usePersonalQueue: bool = False
 
 class RunningHubWorkflowSubmitRequest(BaseModel):
     workflowId: str = ""
@@ -4107,6 +4180,7 @@ class RunningHubUploadAssetRequest(BaseModel):
     url: str = ""
     useWallet: bool = False
     region: str = ""
+    apiVersion: Literal["legacy", "v2"] = "legacy"
 
 class JimengHelpRequest(BaseModel):
     command: str = ""
@@ -4224,6 +4298,11 @@ class CanvasPreflightRequest(BaseModel):
     connections: List[Dict[str, Any]] = Field(default_factory=list)
     ai_app_id: str = ""
     app_field_values: Dict[str, Any] = Field(default_factory=dict)
+
+class CanvasCostEstimateRequest(CanvasPreflightRequest):
+    # count 是浏览器实际提交的独立请求次数；原生参数 n 已包含在单次报价中。
+    count: int = Field(default=1, ge=1, le=8)
+    preview_only: bool = False
 
 class CanvasRunStatusRequest(BaseModel):
     status: str = Field(min_length=1, max_length=40)
@@ -5792,37 +5871,6 @@ def resolve_chat_provider(provider: str, model: str, ms_model: str, region: str 
     hdrs = api_headers(provider=api_provider, model=mdl)
     return base, hdrs, mdl
 
-def log_net_error(context, exc, url=""):
-    """把网络请求异常的完整链路（含底层 SSL/socket 原因）打到控制台，方便排查 VPN/代理问题。
-    httpx 通常把真正的 SSL/连接错误包在 __cause__/__context__ 里，这里把整条链都打出来，
-    并附上请求 URL 与当前生效的系统代理，便于判断是「代理瞬时 TLS 错误」还是「线路不通」。
-    日志本身绝不能影响主流程，全部包在 try 里。"""
-    try:
-        chain = []
-        cur = exc
-        seen = 0
-        while cur is not None and seen < 6:
-            chain.append(f"{type(cur).__module__}.{type(cur).__name__}: {str(cur)[:200]}")
-            nxt = getattr(cur, "__cause__", None) or getattr(cur, "__context__", None)
-            if nxt is cur:
-                break
-            cur = nxt
-            seen += 1
-        if not url:
-            req = getattr(exc, "request", None)
-            if req is not None:
-                url = str(getattr(req, "url", "") or "")
-        try:
-            proxies = urllib.request.getproxies() or "无"
-        except Exception:
-            proxies = "?"
-        print(f"[NET-ERR] {context} | url={url or '?'} | sys_proxy={proxies} | " + " <- ".join(chain), flush=True)
-    except Exception:
-        try:
-            print(f"[NET-ERR] {context} | {type(exc).__name__}: {exc}", flush=True)
-        except Exception:
-            pass
-
 def api_headers(json_body=True, provider=None, model=""):
     if provider:
         if is_codex_provider(provider) or is_gemini_cli_provider(provider):
@@ -5933,7 +5981,7 @@ IMAGE_OUTPUT_KEY_HINTS = (
     "result_url", "resultUrl", "download_url", "downloadUrl", "asset_url", "assetUrl",
 )
 IMAGE_CONTAINER_KEY_HINTS = (
-    "images", "image", "output", "outputs", "result", "results", "data", "items", "files",
+    "images", "image_urls", "image", "output", "outputs", "result", "results", "content", "data", "items", "files",
 )
 IMAGE_BASE64_KEY_HINTS = ("b64_json", "base64", "image_base64", "imageBase64")
 
@@ -6938,26 +6986,6 @@ async def run_codex_cli(prompt, model="", image_paths=None, timeout=None, output
         raise HTTPException(status_code=502, detail=f"OpenAI Codex CLI 调用失败：{message[:1200]}")
     return {"text": last_text or out_text, "_stdout": out_text, "_stderr": err_text}
 
-def codex_output_image_files(since_time=0):
-    exts = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
-    root = os.path.abspath(OUTPUT_OUTPUT_DIR)
-    files = []
-    try:
-        for name in os.listdir(root):
-            path = os.path.join(root, name)
-            if not os.path.isfile(path):
-                continue
-            ext = os.path.splitext(name)[1].lower()
-            if ext not in exts:
-                continue
-            mtime = os.path.getmtime(path)
-            if mtime + 1 < float(since_time or 0):
-                continue
-            files.append((mtime, path))
-    except Exception:
-        return []
-    return [path for _mtime, path in sorted(files, reverse=True)]
-
 def codex_output_url_from_path(path):
     path = os.path.abspath(str(path or ""))
     root = os.path.abspath(OUTPUT_OUTPUT_DIR)
@@ -7084,8 +7112,110 @@ def codex_models_payload(raw=None):
         "raw": raw or {},
     }
 
+def codex_native_image_data(item, thread_id):
+    encoded = item.get("result")
+    if isinstance(encoded, str) and encoded:
+        try:
+            content = base64.b64decode(encoded, validate=True)
+        except ValueError as exc:
+            raise HTTPException(502, "Codex 返回了无效的图片数据") from exc
+    else:
+        saved = Path(item.get("savedPath") or "")
+        home = Path(codex_cli_env().get("CODEX_HOME") or Path.home() / ".codex")
+        thread_root = (home / "generated_images" / str(uuid.UUID(thread_id))).resolve()
+        if not saved.is_absolute() or not saved.resolve().is_relative_to(thread_root) or not saved.is_file():
+            raise HTTPException(502, "Codex 未返回本次任务可读取的图片")
+        content = saved.read_bytes()
+    try:
+        with Image.open(BytesIO(content)) as img:
+            mime = Image.MIME.get(img.format)
+            img.verify()
+        if mime not in {"image/png", "image/jpeg", "image/webp"}:
+            raise ValueError("unsupported image format")
+    except (OSError, ValueError, SyntaxError) as exc:
+        raise HTTPException(502, "Codex 返回的文件不是有效的生成图片") from exc
+    return {"type": "b64", "value": encoded or base64.b64encode(content).decode("ascii"), "mime_type": mime}
+
+
+async def codex_image_turn(proc, workdir, prompt, paths):
+    async def send(message):
+        proc.stdin.write((json.dumps(message, ensure_ascii=False) + "\n").encode())
+        await proc.stdin.drain()
+
+    async def request(id_, method, params):
+        await send({"id": id_, "method": method, "params": params})
+
+    await request(1, "initialize", {"clientInfo": {"name": "laohu-canvas", "version": "1"},
+                                    "capabilities": {"experimentalApi": True}})
+    thread_id = turn_id = ""
+    image = None
+    while line := await proc.stdout.readline():
+        msg = json.loads(line)
+        id_, method = msg.get("id"), msg.get("method")
+        params = msg.get("params") or {}
+        if id_ is not None and method:
+            await send({"id": id_, "error": {"code": -32601, "message": "Unsupported client request"}})
+        elif msg.get("error"):
+            raise HTTPException(502, f"Codex 生图接口返回错误：{str(msg['error'].get('message', ''))[:300]}")
+        elif id_ == 1:
+            await send({"method": "initialized"})
+            await request(2, "thread/start", {"cwd": workdir, "ephemeral": True, "sandbox": "read-only",
+                          "approvalPolicy": "never", "developerInstructions": "Use the native image_generation tool once. Do not use shell commands or substitute drawings."})
+        elif id_ == 2:
+            thread_id = msg["result"]["thread"]["id"]
+            inputs = [{"type": "text", "text": prompt, "text_elements": []}]
+            inputs.extend({"type": "localImage", "path": str(Path(path).resolve())} for path in paths)
+            await request(3, "turn/start", {"threadId": thread_id, "input": inputs})
+        elif id_ == 3:
+            turn_id = msg["result"]["turn"]["id"]
+        elif method == "item/completed" and thread_id and params.get("threadId") == thread_id:
+            item = params.get("item") or {}
+            if item.get("type") == "imageGeneration" and item.get("status") == "completed" and not item.get("failure"):
+                image = (params.get("turnId"), item)
+            elif item.get("type") == "imageGeneration" and (item.get("failure") or {}).get("type") == "usageLimitExceeded" and params.get("turnId") == turn_id:
+                raise HTTPException(429, "当前 Codex 账户的生图额度已用完。")
+        elif method == "turn/completed" and thread_id and params.get("threadId") == thread_id:
+            turn = params["turn"]
+            if turn_id and turn["id"] != turn_id:
+                continue
+            if turn.get("status") == "completed" and image and image[0] == turn["id"]:
+                return codex_native_image_data(image[1], thread_id)
+            error = (turn.get("error") or {}).get("message") or "本次任务没有返回原生图片，请检查 Codex 登录、模型及生图权限。"
+            raise HTTPException(502, str(error)[:400])
+    raise HTTPException(502, "Codex 生图服务已退出，未收到任务完成回执。")
+
+
 async def generate_codex_provider_image(prompt, size, model, reference_images=None, provider=None):
-    raise HTTPException(status_code=400, detail="OpenAI Codex CLI 当前只支持文本生成，不支持图片生成。")
+    if model not in CODEX_DEFAULT_IMAGE_MODELS:
+        raise HTTPException(400, "该模型不支持图片生成，请选择 GPT CLI 原生生图。")
+    exe = codex_cli_executable()
+    if not exe:
+        raise HTTPException(400, "未找到本机 Codex CLI。")
+    paths, temp_paths = await codex_reference_paths(reference_images)
+    try:
+        with tempfile.TemporaryDirectory(prefix="codex-image-", dir=OUTPUT_OUTPUT_DIR) as workdir:
+            proc = await asyncio.create_subprocess_exec(
+                exe, "app-server", cwd=workdir, env=codex_cli_env(),
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, limit=96 * 1024 * 1024,
+            )
+            try:
+                request = f"请生成一张图片。画幅或尺寸：{size or 'auto'}。\n{prompt}"
+                image = await asyncio.wait_for(codex_image_turn(proc, workdir, request, paths), codex_timeout())
+            finally:
+                if proc.returncode is None:
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+                await proc.communicate()
+        return image, {"provider": "codex"}
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(504, "等待 Codex 原生图片超时。") from exc
+    finally:
+        for path in temp_paths:
+            Path(path).unlink(missing_ok=True)
+
 
 def codex_chat_prompt(payload, history_messages=None):
     parts = []
@@ -7267,24 +7397,53 @@ async def run_gemini_cli(prompt, model="", timeout=None, allow_tools=False):
     except FileNotFoundError as exc:
         raise HTTPException(status_code=400, detail=f"未找到 {gemini_cli_display_name(exe)}：{exe}") from exc
     out_text, err_text = codex_decode_output(stdout, stderr)
-    raw, text = gemini_cli_parse_stdout(out_text)
     if proc.returncode != 0:
         message = err_text or out_text or f"exit={proc.returncode}"
         raise HTTPException(status_code=502, detail=f"{gemini_cli_display_name(exe)} 调用失败：{message[:1200]}")
+    if is_antigravity_cli(exe) and not allow_tools:
+        # agy -p writes the answer itself, including JSON requested by the user.
+        text = out_text.strip()
+        if not text:
+            raise HTTPException(status_code=502, detail="Antigravity CLI 未返回文本。")
+        raw = {"text": text}
+    else:
+        raw, text = gemini_cli_parse_stdout(out_text)
     return {"text": text or out_text, "raw": raw, "_stdout": out_text, "_stderr": err_text}
 
-def gemini_cli_models_payload(raw=None):
-    all_models = [*GEMINI_CLI_DEFAULT_IMAGE_MODELS, *GEMINI_CLI_DEFAULT_CHAT_MODELS]
+async def discover_antigravity_models():
+    exe = gemini_cli_executable()
+    if not exe or not is_antigravity_cli(exe):
+        return {}
+    try:
+        result = await asyncio.to_thread(
+            subprocess.run, [exe, "models"], capture_output=True, text=True, timeout=25, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return {}
+    if result.returncode:
+        return {}
+    models = {}
+    for row in result.stdout.splitlines():
+        model_id, separator, label = row.strip().partition("\t")
+        if separator and label and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]*", model_id):
+            models[model_id] = label.strip()
+    return models
+
+
+def gemini_cli_models_payload(raw=None, model_names=None):
+    chat_models = model_list_from_values([*GEMINI_CLI_DEFAULT_CHAT_MODELS, *(model_names or {})])
+    all_models = [*GEMINI_CLI_DEFAULT_IMAGE_MODELS, *chat_models]
     all_models = model_list_from_values(all_models)
     return {
         "ok": True,
         "protocol": "gemini-cli",
         "status": 200,
-        "message": "Antigravity CLI 可用，模型列表使用 auto 默认模型。",
+        "message": "已读取 Antigravity CLI 模型目录。" if model_names else "使用本机 CLI 默认模型。",
         "model_count": len(all_models),
         "total": len(all_models),
         "image_models": GEMINI_CLI_DEFAULT_IMAGE_MODELS,
-        "chat_models": GEMINI_CLI_DEFAULT_CHAT_MODELS,
+        "chat_models": chat_models,
+        "model_names": model_names or {},
         "video_models": [],
         "audio_models": [],
         "all": all_models,
@@ -7326,43 +7485,38 @@ def gemini_cli_image_size_instruction(size="", model=""):
 
 async def generate_gemini_cli_provider_image(prompt, size, model, reference_images=None, provider=None):
     ref_paths, temp_paths = await gemini_cli_reference_paths(reference_images)
-    since = time.time()
     try:
-        ref_text = ""
-        if ref_paths:
-            ref_text = "\n参考图片本地路径：\n" + "\n".join(ref_paths)
-        size_context = f"{model or ''} {prompt or ''}"
-        image_prompt = (
-            f"你正在为 Infinite Canvas 生成图片。\n"
-            f"任务：{prompt}\n\n"
-            f"{gemini_cli_image_size_instruction(size, size_context)}\n"
-            f"{ref_text}\n\n"
-            f"如果当前 Antigravity CLI/模型支持图片生成或图片编辑，请把最终图片保存到这个本地目录：{OUTPUT_OUTPUT_DIR}\n"
-            "文件格式优先 png 或 jpg。只输出最终文件路径和一句简短说明；不要修改项目代码，不要创建额外文档。\n"
-            "如果你无法真正创建图片文件，请在 60 秒内直接回复“无法生成图片文件”，不要只写计划，也不要持续尝试。"
-        )
-        raw = await run_gemini_cli(
-            image_prompt,
-            model=model or GEMINI_CLI_DEFAULT_IMAGE_MODELS[0],
-            timeout=gemini_cli_image_timeout() if is_antigravity_cli(gemini_cli_executable()) else gemini_cli_timeout(),
-            allow_tools=True,
-        )
-        files = codex_output_image_files(since)
-        urls = []
-        for path in files:
-            processed_path = codex_postprocess_image_to_requested_size(path, size, "gemini-cli")
-            url = codex_output_url_from_path(processed_path or path)
-            if url and url not in urls:
-                urls.append(url)
-        if not urls:
-            text = f"{raw.get('text') or raw.get('_stdout') or ''}\n{raw.get('_stderr') or ''}"
-            pattern = r"([A-Za-z]:\\[^\r\n\"'<>]+\.(?:png|jpe?g|webp|gif)|/[^\r\n\"'<>]+\.(?:png|jpe?g|webp|gif))"
-            for match in re.findall(pattern, text, flags=re.I):
-                match_path = match.strip()
-                processed_path = codex_postprocess_image_to_requested_size(match_path, size, "gemini-cli")
-                url = codex_output_url_from_path(processed_path or match_path)
-                if url and url not in urls:
-                    urls.append(url)
+        with tempfile.TemporaryDirectory(prefix="agy-image-", dir=OUTPUT_OUTPUT_DIR) as folder:
+            ref_text = ""
+            if ref_paths:
+                ref_text = "\n参考图片本地路径：\n" + "\n".join(ref_paths)
+            size_context = f"{model or ''} {prompt or ''}"
+            image_prompt = (
+                f"你正在为 Infinite Canvas 生成图片。\n"
+                f"任务：{prompt}\n\n"
+                f"{gemini_cli_image_size_instruction(size, size_context)}\n"
+                f"{ref_text}\n\n"
+                f"如果当前 Antigravity CLI/模型支持图片生成或图片编辑，请把最终图片保存到这个本地目录：{folder}\n"
+                "文件格式优先 png 或 jpg。只输出最终文件路径和一句简短说明；不要修改项目代码，不要创建额外文档。\n"
+                "如果你无法真正创建图片文件，请在 60 秒内直接回复“无法生成图片文件”，不要只写计划，也不要持续尝试。"
+            )
+            raw = await run_gemini_cli(
+                image_prompt,
+                model=model or GEMINI_CLI_DEFAULT_IMAGE_MODELS[0],
+                timeout=gemini_cli_image_timeout() if is_antigravity_cli(gemini_cli_executable()) else gemini_cli_timeout(),
+                allow_tools=True,
+            )
+            urls = []
+            for path in sorted(Path(folder).iterdir()):
+                if path.is_symlink() or not path.is_file() or path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+                    continue
+                with Image.open(path) as image:
+                    image.verify()
+                processed = codex_postprocess_image_to_requested_size(str(path), size, "gemini-cli")
+                source = Path(processed) if processed else path
+                destination = Path(OUTPUT_OUTPUT_DIR) / f"agy_{uuid.uuid4().hex}{source.suffix}"
+                source.replace(destination)
+                urls.append(codex_output_url_from_path(destination))
         if not urls:
             status_text = (raw.get("text") or raw.get("_stdout") or raw.get("_stderr") or "")[:1200]
             raise HTTPException(status_code=502, detail=f"{gemini_cli_display_name()} 已返回，但没有在输出目录发现图片：{status_text}")
@@ -8075,8 +8229,8 @@ def jimeng_video_resolution(model, resolution):
     elif requested in {"480p", "480"}:
         requested = "480p"
     else:
-        raise HTTPException(status_code=400, detail="即梦视频分辨率无效：Seedance 2.5 支持 480p、720p；Seedance 2.0 VIP 支持 720p、1080p、4k；其他模型支持 720p。")
-    allowed = ["480p", "720p"] if version == "seedance2.5" else (["720p", "1080p", "4k"] if version == "seedance2.0_vip" else ["720p"])
+        raise HTTPException(status_code=400, detail="即梦视频分辨率无效：Seedance 2.5 支持 480p、720p、1080p；Seedance 2.0 VIP 支持 720p、1080p、4k；其他模型支持 720p。")
+    allowed = ["480p", "720p", "1080p"] if version == "seedance2.5" else (["720p", "1080p", "4k"] if version == "seedance2.0_vip" else ["720p"])
     if requested not in allowed:
         raise HTTPException(status_code=400, detail=f"即梦模型 {version or model} 只支持 {'、'.join(allowed)}。")
     return requested
@@ -8168,11 +8322,14 @@ def jimeng_video_ratio(aspect_ratio, default="16:9"):
         raise HTTPException(status_code=400, detail="即梦视频比例仅支持 1:1、3:4、16:9、4:3、9:16、21:9。")
     return ratio
 
-def jimeng_append_model_resolution_args(args, payload: CanvasVideoRequest, model_version="", resolution=None):
+def jimeng_append_model_resolution_args(args, payload: CanvasVideoRequest, model_version="", resolution=None, command="", aspect_ratio=""):
     if model_version:
         args.append(f"--model_version={model_version}")
     requested_resolution = payload.resolution if resolution is None else resolution
     args.append(f"--video_resolution={jimeng_video_resolution_arg(model_version or payload.model, requested_resolution)}")
+    version = jimeng_video_model_version(model_version or payload.model)
+    if command in {"image2video", "frames2video"} and version.startswith("seedance2.0") and str(aspect_ratio or "").strip():
+        args.append(f"--ratio={jimeng_video_ratio(aspect_ratio)}")
 
 def jimeng_multiframe_resolution(resolution):
     value = str(resolution or "").strip().lower()
@@ -8367,12 +8524,19 @@ JIMENG_UPSCALE_RESOLUTIONS = {"2k", "4k", "8k"}
 
 def jimeng_normalize_upscale_resolution(value):
     resolution = str(value or "").strip().lower()
-    return resolution if resolution in JIMENG_UPSCALE_RESOLUTIONS else "2k"
+    if not resolution:
+        return "2k"
+    if resolution not in JIMENG_UPSCALE_RESOLUTIONS:
+        raise HTTPException(status_code=400, detail="即梦图片放大分辨率仅支持 2k、4k 或 8k。")
+    return resolution
 
 async def generate_jimeng_upscale_image(reference_images, resolution_type):
     refs = [ref for ref in (reference_images or []) if ref.get("url")]
     if not refs:
         raise HTTPException(status_code=400, detail="请先选择要放大的图片")
+    if len(refs) != 1:
+        raise HTTPException(status_code=400, detail="即梦图片放大一次只接受一张图片，请移除多余输入。")
+    resolution = jimeng_normalize_upscale_resolution(resolution_type)
     temp_paths = []
     try:
         image_path, created = await jimeng_prepare_local_media(refs[0]["url"], "image")
@@ -8380,7 +8544,7 @@ async def generate_jimeng_upscale_image(reference_images, resolution_type):
         raw = await run_jimeng_cli([
             "image_upscale",
             f"--image={jimeng_cli_path_arg(image_path)}",
-            f"--resolution_type={jimeng_normalize_upscale_resolution(resolution_type)}",
+            f"--resolution_type={resolution}",
             f"--poll={jimeng_poll_seconds()}",
         ], timeout=jimeng_poll_seconds() + 120)
         urls = await jimeng_store_outputs(raw, "image")
@@ -8394,51 +8558,54 @@ async def generate_jimeng_upscale_image(reference_images, resolution_type):
 
 def jimeng_canvas_video_parameters(payload: CanvasVideoRequest, capability_parameters=None):
     values = dict(capability_parameters or {})
+    explicit_fields = explicit_request_fields(payload)
+    aspect_ratio = values.get("aspect_ratio")
+    if aspect_ratio in (None, ""):
+        aspect_ratio = values.get("ratio")
+    if aspect_ratio in (None, "") and "aspect_ratio" in explicit_fields:
+        aspect_ratio = payload.aspect_ratio
+    request_parameters = payload.parameters if isinstance(payload.parameters, dict) else {}
+    if aspect_ratio in (None, ""):
+        aspect_ratio = request_parameters.get("aspect_ratio") or request_parameters.get("ratio") or ""
     return {
         "duration": values.get("duration", payload.duration),
-        "aspect_ratio": values.get("aspect_ratio", payload.aspect_ratio),
+        "aspect_ratio": aspect_ratio,
         "resolution": values.get("resolution", payload.resolution),
     }
 
 
-def jimeng_video_reference_ratio(reference) -> float:
-    def value(name):
-        raw = reference.get(name) if isinstance(reference, dict) else getattr(reference, name, 0)
-        try:
-            return max(0.0, float(raw or 0))
-        except (TypeError, ValueError):
-            return 0.0
+def jimeng_seedance25_image_frame_command(payload: CanvasVideoRequest, image_refs=None) -> str:
+    images = list(image_refs if image_refs is not None else [ref for ref in (payload.images or []) if jimeng_video_ref_url(ref)])
+    if payload.videos or payload.audios:
+        return ""
+    roles = {jimeng_video_ref_role(ref) for ref in images}
+    if len(images) == 2 and {"first_frame", "last_frame"}.issubset(roles) and not payload.multimodal:
+        return "frames2video"
+    if len(images) == 1 and not payload.multimodal:
+        return "image2video"
+    return ""
 
-    width = value("natural_w") or value("width")
-    height = value("natural_h") or value("height")
-    return width / height if width > 0 and height > 0 else 0.0
 
-
-def jimeng_video_requested_ratio(value) -> float:
-    parts = str(value or "").strip().split(":")
-    if len(parts) != 2:
-        return 0.0
-    try:
-        width, height = float(parts[0]), float(parts[1])
-    except (TypeError, ValueError):
-        return 0.0
-    return width / height if width > 0 and height > 0 else 0.0
+def jimeng_has_explicit_aspect_ratio(payload: CanvasVideoRequest, capability_parameters=None) -> bool:
+    values = dict(capability_parameters or {})
+    request_parameters = payload.parameters if isinstance(payload.parameters, dict) else {}
+    candidates = (
+        values.get("aspect_ratio"), values.get("ratio"),
+        request_parameters.get("aspect_ratio"), request_parameters.get("ratio"),
+    )
+    if any(value is not None and str(value).strip() for value in candidates):
+        return True
+    return "aspect_ratio" in explicit_request_fields(payload) and bool(str(payload.aspect_ratio or "").strip())
 
 
 def jimeng_video_requires_multimodal(payload: CanvasVideoRequest, capability_parameters=None) -> bool:
     image_refs = [ref for ref in (payload.images or []) if jimeng_video_ref_url(ref)]
     roles = {jimeng_video_ref_role(ref) for ref in image_refs}
-    if len(image_refs) == 2 and {"first_frame", "last_frame"}.issubset(roles):
+    if len(image_refs) == 2 and {"first_frame", "last_frame"}.issubset(roles) and not payload.multimodal and not payload.videos and not payload.audios:
         return False
     if payload.multimodal or payload.videos or payload.audios or len(image_refs) > 1:
         return True
-    if len(image_refs) != 1:
-        return False
-    requested = jimeng_video_requested_ratio(jimeng_canvas_video_parameters(payload, capability_parameters)["aspect_ratio"])
-    if not requested:
-        return False
-    source = jimeng_video_reference_ratio(image_refs[0])
-    return not source or abs(source - requested) / requested > 0.01
+    return False
 
 
 async def generate_jimeng_video(payload: CanvasVideoRequest, provider, capability_parameters=None):
@@ -8450,6 +8617,8 @@ async def generate_jimeng_video(payload: CanvasVideoRequest, provider, capabilit
     video_refs = [url for url in (payload.videos or []) if str(url or "").strip()]
     audio_refs = [url for url in (payload.audios or []) if str(url or "").strip()]
     is_seedance_25 = jimeng_video_model_version(payload.model) == "seedance2.5"
+    if is_seedance_25 and jimeng_seedance25_image_frame_command(payload, image_refs) and jimeng_has_explicit_aspect_ratio(payload, capability_parameters):
+        raise HTTPException(status_code=400, detail="Seedance 2.5 图生视频与首尾帧命令不接受显式比例；请清除 ratio，由首帧自动决定。")
     temp_paths = []
     try:
         if jimeng_video_requires_multimodal(payload, capability_parameters):
@@ -8506,7 +8675,10 @@ async def generate_jimeng_video(payload: CanvasVideoRequest, provider, capabilit
                     f"--duration={duration}",
                     f"--poll={jimeng_poll_seconds()}",
                 ]
-                jimeng_append_model_resolution_args(args, payload, model_version, payload_resolution)
+                jimeng_append_model_resolution_args(
+                    args, payload, model_version, payload_resolution,
+                    command="frames2video", aspect_ratio=payload_aspect_ratio,
+                )
             else:
                 image_paths = []
                 for ref in image_refs:
@@ -8544,7 +8716,10 @@ async def generate_jimeng_video(payload: CanvasVideoRequest, provider, capabilit
                 f"--duration={duration}",
                 f"--poll={jimeng_poll_seconds()}",
             ]
-            jimeng_append_model_resolution_args(args, payload, model_version, payload_resolution)
+            jimeng_append_model_resolution_args(
+                args, payload, model_version, payload_resolution,
+                command="image2video", aspect_ratio=payload_aspect_ratio,
+            )
         else:
             model_version = jimeng_video_model_for_command(payload.model, "text2video")
             duration = jimeng_video_duration(payload_duration, model_version, "text2video")
@@ -8601,11 +8776,21 @@ def merge_request_body(base, overlay):
     return result
 
 def ai_money_image_request_body(prompt, model, reference_urls=None, aspect_ratio="", resolution="", capability_parameters=None):
+    model_name = normalize_laohu_model_id(selected_model(model, "seedream-v5-pro-t2i"))
+    references = [str(url or "").strip() for url in (reference_urls or []) if str(url or "").strip()]
+    if model_name.lower() in AI_MONEY_IMAGE_UPSCALER_MODELS:
+        validation_parameters = capability_parameters or {}
+        validate_laohu_protocol_inputs(
+            model_name, prompt, validation_parameters, {"image": len(references)},
+        )
+        body = {"model": model_name}
+        if references:
+            body["images"] = references
+        return merge_request_body(body, capability_parameters)
     body = {
-        "model": normalize_laohu_model_id(selected_model(model, "seedream-v5-pro-t2i")),
+        "model": model_name,
         "prompt": str(prompt or ""),
     }
-    references = [str(url or "").strip() for url in (reference_urls or []) if str(url or "").strip()]
     if references:
         body["images"] = references
     metadata = {}
@@ -8615,7 +8800,46 @@ def ai_money_image_request_body(prompt, model, reference_urls=None, aspect_ratio
         metadata["resolution"] = str(resolution).strip()
     if metadata:
         body["metadata"] = metadata
+    validation_parameters = capability_parameters
+    if validation_parameters is None:
+        validation_parameters = {"metadata": metadata} if metadata else {}
+    if model_name in LAOHU_NOVEMBER_IMAGE_PROTOCOL_MODELS:
+        validate_laohu_protocol_inputs(
+            model_name, prompt, validation_parameters,
+            {"image": len(references)},
+        )
     return merge_request_body(body, capability_parameters)
+
+
+AI_MONEY_IMAGE_UPSCALER_MODELS = {"vosr2-image-upscale"}
+AI_MONEY_VIDEO_UPSCALER_MODELS = {
+    "laohu-upscaler", "vosr2-video-upscale", "flashvsr_video_upscale",
+    "fashvsr_video_upscale", "fashvsr-video-upscale", "topaz-upscale-lowpirce",
+}
+
+
+LAOHU_NOVEMBER_IMAGE_PROTOCOL_MODELS = {
+    "seedream-v5.5-t2i", "seedream-v5.5-i2i", "seedream-v5.5-layer-decomposition",
+    "dola-seedream-5.5-t2i", "dola-seedream-5.5-i2i", "dola-seedream-5.5-layer-decomposition",
+    "minimax-h3-image", "qwen-image-2.1-turbo", "laohu-image-g-v2.6-lowprice",
+} | AI_MONEY_IMAGE_UPSCALER_MODELS
+
+from laohu_protocols import HEYGEN_AVATAR_MODELS, MINIMAX_WORKFLOW_MODELS, SEEDANCE_25_MODELS
+
+LAOHU_NOVEMBER_VIDEO_PROTOCOL_MODELS = {
+    "minimax-h3-comfyui-max", "kling-v4-flash", "laohu-video-g-omni-1.2-flash-lowprice",
+    "seedance-2.5-standard-draft-to-video", "seedance-2.5-global-standard-draft-to-video",
+} | AI_MONEY_VIDEO_UPSCALER_MODELS | SEEDANCE_25_MODELS | HEYGEN_AVATAR_MODELS | MINIMAX_WORKFLOW_MODELS
+
+
+def validate_laohu_protocol_inputs(model, prompt, parameters, counts):
+    model_name = normalize_laohu_model_id(model)
+    try:
+        from laohu_protocols import validate_parameters
+        validate_parameters(model_name, parameters or {}, counts or {}, prompt=prompt)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return model_name
 
 def ai_money_video_request_body(model, prompt, seconds, aspect_ratio="", resolution="", image_urls=None, video_urls=None, audio_urls=None, generate_audio=False, return_last_frame=False, seed=None, capability_parameters=None):
     model_name = normalize_laohu_model_id(selected_model(model, "seedance-2.0-fast-t2v"))
@@ -8623,6 +8847,14 @@ def ai_money_video_request_body(model, prompt, seconds, aspect_ratio="", resolut
     images = [str(url or "").strip() for url in (image_urls or []) if str(url or "").strip()]
     videos = [str(url or "").strip() for url in (video_urls or []) if str(url or "").strip()]
     audios = [str(url or "").strip() for url in (audio_urls or []) if str(url or "").strip()]
+    if model_name in LAOHU_NOVEMBER_VIDEO_PROTOCOL_MODELS or lower_model in AI_MONEY_VIDEO_UPSCALER_MODELS:
+        validation_parameters = dict(capability_parameters or {})
+        if not any(key in validation_parameters for key in ("seconds", "duration")):
+            validation_parameters["seconds"] = seconds
+        validate_laohu_protocol_inputs(
+            model_name, prompt, validation_parameters,
+            {"image": len(images), "video": len(videos), "audio": len(audios)},
+        )
     from laohu_protocols import native_video_body
     try:
         native = native_video_body(model_name, str(prompt or ""), seconds, images, videos, audios, capability_parameters)
@@ -8718,6 +8950,9 @@ def ai_money_suno_request_body(model, prompt, capability_parameters=None):
         body.pop("audio_url", None)
     if action == "generation" and not body.get("version") and not body.get("custom_model_id"):
         body["version"] = "v6"
+    if action == "generation" and body.get("custom") is not True:
+        for field in ("title", "style", "negative_tags", "auto_lyrics", "persona_id"):
+            body.pop(field, None)
     return body
 
 def ai_money_flowmusic_request_body(model, prompt, reference_audio_url="", capability_parameters=None):
@@ -8741,7 +8976,11 @@ def ai_money_flowmusic_request_body(model, prompt, reference_audio_url="", capab
 
 def ai_money_audio_request_body(model, prompt, reference_audio_url="", speaker="", audio_format="mp3", sample_rate=24000, speech_rate=0, loudness_rate=0, pitch_rate=0, capability_parameters=None):
     model_name = normalize_laohu_model_id(selected_model(model, "doubao-seed-audio-1.0"))
-    if model_name in {"doubao-seed-tts-2.0", "kling-lip-sync-tts"}:
+    if model_name in {
+        "doubao-seed-tts-2.0", "kling-lip-sync-tts", "laohu/gm-2.5-flash-tts",
+        "laohu/gm-2.5-pro-tts", "qwen-audio-3.1-tts-flash", "qwen-audio-3.1-tts-plus",
+        "qwen-audio-3.1-tts-next", "qwen/qwen3-tts-1.7b",
+    }:
         return merge_request_body({"model": model_name, "prompt": str(prompt or "")}, capability_parameters)
     if model_name.lower().startswith("flowmusic-"):
         return ai_money_flowmusic_request_body(model_name, prompt, reference_audio_url, capability_parameters)
@@ -8876,53 +9115,66 @@ def ai_money_flowmusic_result(raw, action):
     url = str(first.get("audio_url") or first.get("wav_url") or first.get("url") or "").strip()
     return {"audios": [url] if url else []}
 
-async def wait_for_ai_money_audio_task(client, provider, task_id):
+def audio_platform_receipt(response, kind, provider, model, task_id=""):
+    try:
+        raw = response.json()
+    except ValueError:
+        raw = None
+    if isinstance(raw, dict):
+        data = raw["data"] if isinstance(raw.get("data"), dict) else raw
+        status = str(data.get("status") or raw.get("status") or "").strip().upper()
+        if status in VIDEO_TASK_FAILURE_STATUSES:
+            error = data.get("error") or raw.get("error")
+            code = (error.get("code") if isinstance(error, dict) else None) or data.get("code")
+            task_id = task_id or extract_task_id(raw) or raw.get("id")
+            reason = {"INSUFFICIENT_QUOTA": "平台额度不足", "INVALID_VOICE_ID": "平台不识别该音色编号",
+                      "CONTENT_POLICY_VIOLATION": "平台内容审核未通过"}.get(str(code or "").upper())
+            advice = "请按原任务编号核对平台执行记录。" if task_id else "请按时间和平台请求编号核对平台执行记录。"
+            raise generation_failure(kind, provider, model, "terminal", reason or f"平台返回终态 {status}", advice,
+                                     code=status, task_id=task_id, upstream_code=code, request_id=response.headers.get("x-request-id"))
+        return raw
+    raise generation_failure(kind, provider, model, "query" if task_id else "submit", "平台回执格式异常",
+                             "请查询原任务。" if task_id else "未取得有效受理回执，请核对平台使用记录。",
+                             code="INVALID_RECEIPT", task_id=task_id, request_id=response.headers.get("x-request-id"))
+
+
+async def wait_for_ai_money_audio_task(client, provider, task_id, model=""):
     base_url = laohu_api_base_url(provider)
     task_url = f"{base_url}/v1/audio/generations/{urllib.parse.quote(str(task_id), safe='')}"
     deadline = time.monotonic() + VIDEO_POLL_TIMEOUT
     delay = max(2.0, IMAGE_POLL_INTERVAL)
-    last_payload = {}
     while time.monotonic() < deadline:
         await asyncio.sleep(delay)
         response = await client.get(task_url, headers=api_headers(provider=provider))
         response.raise_for_status()
-        raw = response.json()
-        last_payload = raw
+        raw = audio_platform_receipt(response, "音频", provider, model, task_id)
         data = raw.get("data") if isinstance(raw, dict) and isinstance(raw.get("data"), dict) else raw
         status = str((data or {}).get("status") or (raw or {}).get("status") or "").upper()
         if ai_money_audio_output_urls(raw) and status not in VIDEO_TASK_FAILURE_STATUSES:
             return raw
         if status in VIDEO_TASK_SUCCESS_STATUSES:
             return raw
-        if status in VIDEO_TASK_FAILURE_STATUSES:
-            reason = (data or {}).get("message") or (data or {}).get("error") or (raw or {}).get("message") or str(raw)
-            raise HTTPException(status_code=502, detail=f"laohu 音频任务失败：{reason}")
         delay = min(delay * 1.5, 10.0)
-    raise HTTPException(status_code=504, detail=f"laohu 音频任务超时：{last_payload or task_id}")
+    raise poll_deadline("音频", provider, task_id, model)
 
-async def wait_for_ai_money_music_task(client, provider, task_id):
+async def wait_for_ai_money_music_task(client, provider, task_id, model=""):
     base_url = laohu_api_base_url(provider)
     task_url = f"{base_url}/v1/music/tasks/{urllib.parse.quote(str(task_id), safe='')}"
     deadline = time.monotonic() + VIDEO_POLL_TIMEOUT
     delay = max(2.0, IMAGE_POLL_INTERVAL)
-    last_payload = {}
     while time.monotonic() < deadline:
         await asyncio.sleep(delay)
         response = await client.get(task_url, headers=api_headers(provider=provider))
         response.raise_for_status()
-        raw = response.json()
-        last_payload = raw
+        raw = audio_platform_receipt(response, "音乐", provider, model, task_id)
         data = raw.get("data") if isinstance(raw, dict) and isinstance(raw.get("data"), dict) else raw
         status = str((data or {}).get("status") or "").strip().lower()
         if ai_money_audio_output_urls(raw) and status not in {"failed", "failure", "error", "cancelled", "canceled"}:
             return raw
         if status in {"completed", "complete", "success", "succeeded"}:
             return raw
-        if status in {"failed", "failure", "error", "cancelled", "canceled"}:
-            reason = (data or {}).get("message") or (data or {}).get("error") or str(raw)
-            raise HTTPException(status_code=502, detail=f"laohu Suno 任务失败：{reason}")
         delay = min(delay * 1.5, 10.0)
-    raise HTTPException(status_code=504, detail=f"laohu Suno 任务超时：{last_payload or task_id}")
+    raise poll_deadline("音乐", provider, task_id, model)
 
 async def generate_ai_money_audio(provider, model, prompt, reference_audio_url="", reference_audio_urls=None, speaker="", audio_format="mp3", sample_rate=24000, speech_rate=0, loudness_rate=0, pitch_rate=0, capability_parameters=None):
     api_key = provider_env_key_value((provider or {}).get("id") or "ai-money")
@@ -8943,9 +9195,9 @@ async def generate_ai_money_audio(provider, model, prompt, reference_audio_url="
                 json=body,
             )
             response.raise_for_status()
-            raw = response.json()
+            raw = audio_platform_receipt(response, "音乐", provider, model)
             task_id = extract_task_id(raw) or midjourney_task_id(raw)
-            result = await wait_for_ai_money_music_task(client, provider, task_id) if task_id else raw
+            result = await wait_for_ai_money_music_task(client, provider, task_id, model) if task_id else raw
             outputs = ai_money_flowmusic_result(result, action)
             if outputs.get("texts"):
                 texts = [{"url": save_comfy_text_output(text, prefix="ai_money_flowmusic_", name=name), "kind": "text", "name": name} for text, name in outputs["texts"]]
@@ -8958,7 +9210,7 @@ async def generate_ai_money_audio(provider, model, prompt, reference_audio_url="
                 return {"files": [url for url in files if url], "task_id": task_id, "raw": result}
             audios = [await save_remote_audio_to_output(url, prefix="ai_money_flowmusic_") for url in outputs.get("audios", []) if url]
             if not audios:
-                raise HTTPException(status_code=502, detail=f"laohu FlowMusic 任务没有返回音频地址：{str(result)[:500]}")
+                raise missing_output("音乐", provider, model, task_id, "音频地址")
             return {"audios": [url for url in audios if url], "task_id": task_id, "raw": result}
         if str(model or "").strip().lower().startswith("suno-"):
             action = str(model or "").strip().lower().removeprefix("suno-")
@@ -8977,9 +9229,9 @@ async def generate_ai_money_audio(provider, model, prompt, reference_audio_url="
                 json=body,
             )
             response.raise_for_status()
-            raw = response.json()
+            raw = audio_platform_receipt(response, "音乐", provider, model)
             task_id = extract_task_id(raw) or midjourney_task_id(raw)
-            result = raw if ai_money_audio_output_urls(raw) else await wait_for_ai_money_music_task(client, provider, task_id) if task_id else raw
+            result = raw if ai_money_audio_output_urls(raw) else await wait_for_ai_money_music_task(client, provider, task_id, model) if task_id else raw
             if action == "create-model":
                 result_data = (result.get("data") or {}).get("result") or result.get("result") or {}
                 if not isinstance(result_data, dict) or not result_data.get("model_id"):
@@ -8988,27 +9240,36 @@ async def generate_ai_money_audio(provider, model, prompt, reference_audio_url="
                 return {"texts": [{"url": save_comfy_text_output(result_text, prefix="suno_model_", name="Suno 自定义模型"), "kind": "text", "name": "Suno 自定义模型"}], "task_id": task_id, "raw": result}
             urls = ai_money_audio_output_urls(result)
             if not urls:
-                raise HTTPException(status_code=502, detail=f"laohu Suno 任务没有返回音频地址：{str(result)[:500]}")
+                raise missing_output("音乐", provider, model, task_id, "音频地址")
             local_urls = [await save_remote_audio_to_output(url, prefix="ai_money_suno_") for url in urls]
             return {"audios": [url for url in local_urls if url], "task_id": task_id, "raw": result}
         model_name = str(model or "").strip().lower()
         body = ai_money_audio_request_body(model, prompt, reference_url, speaker, audio_format, sample_rate, speech_rate, loudness_rate, pitch_rate, capability_parameters)
+        if model_name == "qwen-audio-3.1-tts-next":
+            references = list(reference_audio_urls or ([reference_audio_url] if reference_audio_url else []))
+            if len(references) > 3:
+                raise HTTPException(400, "Qwen TTS Next 最多接受三段参考音频")
+            if references:
+                body.setdefault("metadata", {})["audio_urls"] = [
+                    reference_url if url == reference_audio_url else await ai_money_upload_reference(client, provider, url, "audio")
+                    for url in references
+                ]
         response = await client.post(
             f"{base_url}/v1/audio/generations",
             headers=api_headers(provider=provider, model=body["model"]),
             json=body,
         )
         response.raise_for_status()
-        raw = response.json()
+        raw = audio_platform_receipt(response, "音频", provider, model)
         task_id = extract_task_id(raw) or str(raw.get("id") or "") if isinstance(raw, dict) else ""
         result = raw
         immediate_text = ai_money_audio_result_text(raw) if model_name == "minimax-voice-clone" else ""
         if not ai_money_audio_output_urls(raw) and not immediate_text and task_id:
-            result = await wait_for_ai_money_audio_task(client, provider, task_id)
+            result = await wait_for_ai_money_audio_task(client, provider, task_id, model)
         if model_name == "minimax-voice-clone":
             result_text = ai_money_audio_result_text(result)
             if not result_text:
-                raise HTTPException(status_code=502, detail=f"laohu 音色克隆成功但没有返回音色 ID：{str(result)[:500]}")
+                raise missing_output("音频", provider, model, task_id, "音色 ID")
             return {
                 "texts": [{"url": result_text, "kind": "text", "name": result_text}],
                 "task_id": task_id,
@@ -9016,7 +9277,7 @@ async def generate_ai_money_audio(provider, model, prompt, reference_audio_url="
             }
         urls = ai_money_audio_output_urls(result)
         if not urls:
-            raise HTTPException(status_code=502, detail=f"laohu 音频生成成功但没有返回音频地址：{str(result)[:500]}")
+            raise missing_output("音频", provider, model, task_id, "音频地址")
         local_urls = [await save_remote_audio_to_output(url, prefix="ai_money_audio_") for url in urls]
         return {"audios": [url for url in local_urls if url], "task_id": task_id, "raw": result}
 
@@ -9083,13 +9344,23 @@ async def ai_money_upload_reference(client, provider, ref_url, kind="image"):
         files={"file": (filename, content, mime)},
     )
     response.raise_for_status()
-    uploaded_url = ai_money_file_url(response.json())
+    try:
+        uploaded_url = ai_money_file_url(response.json())
+    except ValueError:
+        uploaded_url = ""
     if not uploaded_url:
-        raise HTTPException(status_code=502, detail=f"laohu 素材上传成功但没有返回可用地址：{response.text[:400]}")
+        raise generation_failure("素材", provider, "", "upload", "平台回执缺少素材地址", "尚未提交本次生成。请核对素材上传记录。",
+                                 code="MISSING_UPLOAD_URL", request_id=response.headers.get("x-request-id"))
     return uploaded_url
 
 async def generate_ai_money_image(prompt, size, quality, model, reference_images, provider, aspect_ratio="", resolution="", capability_parameters=None):
     base_url = laohu_api_base_url(provider)
+    model_name = normalize_laohu_model_id(model)
+    if model_name in LAOHU_NOVEMBER_IMAGE_PROTOCOL_MODELS:
+        validate_laohu_protocol_inputs(
+            model_name, prompt, capability_parameters or {},
+            {"image": len(reference_images or [])},
+        )
     references = []
     async with httpx.AsyncClient(timeout=AI_REQUEST_TIMEOUT) as client:
         for ref in (reference_images or [])[:ONLINE_IMAGE_REFERENCE_MAX]:
@@ -9112,10 +9383,9 @@ async def generate_ai_money_image(prompt, size, quality, model, reference_images
             result = await wait_for_image_task(client, str(task_id), provider)
             return ai_money_extract_image(result), result
 
-async def generate_ai_money_midjourney_image(prompt, size, model, reference_images, provider, capability_parameters=None, operation=""):
+def ai_money_midjourney_body(prompt, size, image_urls, capability_parameters=None, operation="", mask_url=""):
     parameters = dict(capability_parameters or {})
     action = str(operation or "").strip().lower().removeprefix("midjourney_") or "imagine"
-    image_urls = await midjourney_reference_urls(reference_images)
     speed = str(parameters.get("speed") or "relax").strip().lower()
     if speed not in MIDJOURNEY_SPEEDS:
         raise HTTPException(status_code=400, detail="Midjourney 速度仅支持 relax、fast 或 turbo。")
@@ -9153,8 +9423,6 @@ async def generate_ai_money_midjourney_image(prompt, size, model, reference_imag
         task_id = str(parameters.get("upstream_task_id") or "").strip()
         if not task_id:
             raise HTTPException(status_code=400, detail="Midjourney 局部重绘需要上游任务 ID。")
-        mask_ref = next((ref for ref in (reference_images or []) if str(ref.get("role") or "").strip().lower() == "mask"), None)
-        mask_url = await midjourney_modal_mask_url(mask_ref)
         if not mask_url:
             raise HTTPException(status_code=400, detail="Midjourney 局部重绘需要连接一个遮罩图片节点。")
         body.update({"task_id": task_id, "prompt": prompt_value, "mask_url": mask_url})
@@ -9187,6 +9455,16 @@ async def generate_ai_money_midjourney_image(prompt, size, model, reference_imag
         path = MIDJOURNEY_ACTION_PATHS.get(action)
         if not path:
             raise HTTPException(status_code=400, detail=f"不支持的 Midjourney 操作：{action}")
+    return path, body
+
+
+async def generate_ai_money_midjourney_image(prompt, size, model, reference_images, provider, capability_parameters=None, operation=""):
+    image_urls = await midjourney_reference_urls(reference_images)
+    mask_url = ""
+    if operation == "midjourney_modal":
+        mask_ref = next((ref for ref in (reference_images or []) if str(ref.get("role") or "").strip().lower() == "mask"), None)
+        mask_url = await midjourney_modal_mask_url(mask_ref)
+    path, body = ai_money_midjourney_body(prompt, size, image_urls, capability_parameters, operation, mask_url)
     raw, task_id = await apimart_midjourney_request(provider, path, body)
     result = await midjourney_result(provider, task_id)
     if result.get("status") != "succeeded" or not result.get("images"):
@@ -9240,13 +9518,25 @@ async def generate_laohu_minimax_h3(payload, provider, capability_parameters):
 async def generate_ai_money_video(payload, provider, capability_parameters=None):
     if payload.model == "MiniMax-H3":
         return await generate_laohu_minimax_h3(payload, provider, capability_parameters)
+    model_name = normalize_laohu_model_id(payload.model)
+    if model_name in LAOHU_NOVEMBER_VIDEO_PROTOCOL_MODELS or model_name.lower() in AI_MONEY_VIDEO_UPSCALER_MODELS:
+        validate_laohu_protocol_inputs(
+            model_name,
+            payload.prompt,
+            capability_parameters or {},
+            {
+                "image": len(payload.images or []),
+                "video": len(payload.videos or []),
+                "audio": len(payload.audios or []),
+            },
+        )
     base_url = laohu_api_base_url(provider)
     async with httpx.AsyncClient(timeout=VIDEO_POLL_TIMEOUT) as client:
         if str(payload.model or "").strip().lower() in {"fashvsr_video_upscale", "fashvsr-video-upscale", "flashvsr_video_upscale", "vosr2-video-upscale"}:
             if len(payload.videos or []) != 1:
-                raise HTTPException(status_code=400, detail="FashVSR 视频放大需要且只能连接一个输入视频。")
+                raise HTTPException(status_code=400, detail="视频放大需要且只能连接一个输入视频。")
             if payload.images or payload.audios:
-                raise HTTPException(status_code=400, detail="FashVSR 视频放大只接受视频输入，不接受图片或音频。")
+                raise HTTPException(status_code=400, detail="视频放大只接受视频输入，不接受图片或音频。")
             uploaded_video = await ai_money_upload_reference(client, provider, payload.videos[0], "video")
             body = ai_money_fashvsr_request_body(payload.model, uploaded_video)
             submit_url = f"{base_url}/v1/video/generations"
@@ -9264,7 +9554,7 @@ async def generate_ai_money_video(payload, provider, capability_parameters=None)
             result = raw if video_output_urls(raw) else await wait_for_video_task(client, provider, str(task_id), submit_url) if task_id else raw
             urls = video_output_urls(result)
             if not urls:
-                raise HTTPException(status_code=502, detail=f"laohu FashVSR 成功但没有返回视频：{result}")
+                raise missing_output("视频", provider, payload.model, task_id, "视频地址")
             return {"videos": [await save_remote_video_to_output(url, prefix="ai_money_fashvsr_") for url in urls], "task_id": task_id, "raw": result}
         image_urls = []
         for ref in (payload.images or []):
@@ -9308,7 +9598,7 @@ async def generate_ai_money_video(payload, provider, capability_parameters=None)
         result = raw if video_output_urls(raw) else await wait_for_video_task(client, provider, str(task_id), f"{base_url}{submit_endpoint}") if task_id else raw
         urls = video_output_urls(result)
         if not urls:
-            raise HTTPException(status_code=502, detail=f"laohu 视频生成成功但没有返回视频：{result}")
+            raise missing_output("视频", provider, payload.model, task_id, "视频地址")
         return {"videos": [await save_remote_video_to_output(url, prefix="ai_money_video_") for url in urls], "task_id": task_id, "raw": result}
 
 def image_task_data(payload):
@@ -9365,9 +9655,7 @@ async def wait_for_image_task(client, task_id, provider=None):
         if status in IMAGE_TASK_FAILED_STATUSES:
             raise HTTPException(status_code=502, detail=f"生图任务失败：{image_task_fail_reason(last_payload)}")
         await asyncio.sleep(min(interval, max(0.0, deadline - time.monotonic())))
-    raw_text = json.dumps(last_payload, ensure_ascii=False)[:800] if last_payload else ""
-    extra = f"，最后响应：{raw_text}" if raw_text else ""
-    raise HTTPException(status_code=504, detail=f"生图任务超时（已等待 {int(timeout)} 秒），task_id={task_id}{extra}")
+    raise poll_deadline("图片", provider, task_id)
 
 def output_storage(category="output"):
     return (OUTPUT_INPUT_DIR, "input") if category == "input" else (OUTPUT_OUTPUT_DIR, "output")
@@ -9853,6 +10141,9 @@ async def register_external_cli_material_result(payload: ExternalCliMaterialResu
 
 @app.get("/api/results")
 async def list_generation_results(kind: str = "all", prune_missing: bool = True):
+    return await asyncio.to_thread(_generation_results_listing, kind, prune_missing)
+
+def _generation_results_listing(kind: str, prune_missing: bool):
     sync_all_canvas_result_origins()
     selected_kind = "" if kind in {"", "all"} else kind
     removed_missing = PROJECT_STORAGE.prune_missing_results("audio" if selected_kind == "music" else selected_kind) if prune_missing else 0
@@ -10119,6 +10410,7 @@ def studio_article_media_references(reference_kind: str, reference_ids) -> dict[
                 entry["locations"].append(f"{location}[{index}]")
 
         record(article.get("cover_variants"), "cover_variants")
+        record(article.get("spoken_cover_variants"), "spoken_cover_variants")
         record(article.get("media_refs"), "media_refs")
         if reference_kind == "result":
             variants = article.get("variants")
@@ -10212,9 +10504,11 @@ def studio_article_media_references(reference_kind: str, reference_ids) -> dict[
     }
 
 
-def ensure_no_studio_article_media_references(reference_kind: str, reference_ids) -> None:
+def ensure_no_project_media_references(reference_kind: str, reference_ids) -> None:
     references = studio_article_media_references(reference_kind, reference_ids)
     if not references:
+        if PROJECT_STORAGE.check_project_references:
+            PROJECT_STORAGE.check_project_references(reference_ids)
         return
     label = "文章封面或正文" if reference_kind == "asset" else "文章封面、媒体或排版正文"
     cited_articles = {}
@@ -10237,7 +10531,7 @@ async def delete_generation_results(payload: Dict[str, Any], request: Request):
     ensure_same_origin_request(request)
     ids = [str(item or "").strip() for item in ((payload or {}).get("ids") or []) if str(item or "").strip()]
     # 先检查整批文章引用，避免批量操作删到一半才撞上被文章使用的结果。
-    ensure_no_studio_article_media_references("result", ids)
+    ensure_no_project_media_references("result", ids)
     removed = sum(1 for result_id in ids if PROJECT_STORAGE.delete_result(result_id))
     return {"removed": removed}
 
@@ -10714,7 +11008,7 @@ def remove_asset_library_file(item) -> None:
         return
     material_id = str((item or {}).get("material_id") or "").strip() if isinstance(item, dict) else ""
     if material_id:
-        ensure_no_studio_article_media_references("asset", [material_id])
+        ensure_no_project_media_references("asset", [material_id])
         material = PROJECT_STORAGE.get_material(material_id)
         scopes = set((material or {}).get("scopes") or [])
         referenced = PROJECT_STORAGE.material_reference_count(material_id) > 0 and scopes <= {"asset"}
@@ -12524,7 +12818,7 @@ async def save_ai_image_to_output(image_data, prefix="online_", category="output
                 f.write(response.content)
             return output_url_for(filename, category)
     except Exception as e:
-        print(f"保存上游图片失败: {e}; url={value}")
+        print(f"[图片] 保存上游结果失败：{type(e).__name__}")
         return value
 
 MEDIA_KIND_ALIASES = {
@@ -12670,7 +12964,7 @@ async def save_remote_video_to_output(url, prefix="video_", category="output"):
                 raise RuntimeError("empty video response")
             return output_url_for(filename, category)
     except Exception as e:
-        print(f"保存上游视频失败: {e}")
+        print(f"[视频] 保存上游结果失败：{type(e).__name__}")
         try:
             if os.path.exists(path):
                 os.remove(path)
@@ -12722,7 +13016,7 @@ async def save_remote_audio_to_output(url, prefix="audio_", category="output"):
                 raise RuntimeError("empty audio response")
             return output_url_for(filename, category)
     except Exception as exc:
-        print(f"保存上游音频失败: {exc}")
+        print(f"[音频] 保存上游结果失败：{type(exc).__name__}")
         try:
             if os.path.exists(path):
                 os.remove(path)
@@ -13201,7 +13495,6 @@ async def generate_modelscope_provider_image(prompt, size, model, reference_imag
                 raise HTTPException(status_code=502, detail=f"ModelScope 未返回 task_id：{raw}")
 
         deadline = time.monotonic() + AI_REQUEST_TIMEOUT
-        last_payload = raw
         while time.monotonic() < deadline:
             await asyncio.sleep(IMAGE_POLL_INTERVAL)
             result = await client.get(
@@ -13210,17 +13503,16 @@ async def generate_modelscope_provider_image(prompt, size, model, reference_imag
             )
             result.raise_for_status()
             data = result.json()
-            last_payload = data
             status = str(data.get("task_status") or "").upper()
             if status == "SUCCEED":
                 images = data.get("output_images") or []
                 if not images:
-                    raise HTTPException(status_code=502, detail=f"ModelScope 成功但没有返回图片：{data}")
+                    raise missing_output("图片", provider, model, task_id, "图片地址")
                 return {"type": "url", "value": images[0]}, data
             if status in {"FAILED", "FAIL", "ERROR", "CANCELED", "CANCELLED", "TIMEOUT", "REVOKED"}:
                 detail = data.get("error_info") or data.get("message") or data.get("detail") or str(data)
                 raise HTTPException(status_code=502, detail=f"ModelScope 任务失败：{detail}")
-        raise HTTPException(status_code=504, detail=f"ModelScope 生图任务超时：{last_payload}")
+        raise poll_deadline("图片", provider, task_id, model)
 
 def gemini_model_name(model):
     value = selected_model(model, "gemini-3-pro-image-preview").strip()
@@ -13528,7 +13820,7 @@ def runninghub_fail_reason(raw):
     if isinstance(data, dict):
         values.extend([data.get("failedReason"), data.get("failReason"), data.get("message"), data.get("error"), data.get("errorMessage")])
     if isinstance(raw, dict):
-        values.extend([raw.get("msg"), raw.get("message"), raw.get("error"), raw.get("errorMessage")])
+        values.extend([raw.get("failedReason"), raw.get("failReason"), raw.get("msg"), raw.get("message"), raw.get("error"), raw.get("errorMessage")])
     for value in values:
         if not value:
             continue
@@ -13589,13 +13881,11 @@ def runninghub_error_detail(message, raw=None, **extra):
     return detail
 
 def log_runninghub_error(stage, raw=None, **extra):
-    try:
-        payload = {"stage": stage, **{k: v for k, v in extra.items() if v not in (None, "")}}
-        if raw is not None:
-            payload["raw"] = raw
-        print(f"RunningHub error: {json.dumps(payload, ensure_ascii=False)[:4000]}")
-    except Exception:
-        print(f"RunningHub error: {stage}")
+    fields = {key: diagnostic_id_value(extra.get(key)) for key in ("taskId", "code", "status", "error_type")}
+    if isinstance(raw, dict):
+        fields["code"] = fields["code"] or diagnostic_id_value(raw.get("code"))
+    facts = " | ".join(f"{key}={value}" for key, value in fields.items() if value)
+    print(f"[RunningHub] {stage} | {facts}", flush=True)
 
 def runninghub_infer_workflow_field_type(field_name, field_value):
     key = f"{field_name or ''} {field_value or ''}".lower()
@@ -14036,6 +14326,33 @@ def runninghub_schema_field(params, *keys):
             return field
     return None
 
+
+def runninghub_schema_prompt_field(params):
+    """Return only a schema field the shared profile builder classifies as text prompt input."""
+    prompt_names = {"prompt", "text", "content", "input"}
+    prompt_field = None
+    for field in params or []:
+        if not isinstance(field, dict):
+            continue
+        field_key = str(field.get("fieldKey") or field.get("name") or "").strip().lower()
+        field_type = str(field.get("type") or "").strip().upper()
+        if field_key in prompt_names and field_type in {"STRING", "TEXT"}:
+            prompt_field = field
+    return prompt_field
+
+
+def runninghub_parameters_without_prompt(parameters, model):
+    values = copy.deepcopy(parameters or {}) if isinstance(parameters, dict) else {}
+    aliases = {"prompt", "text", "content", "input"}
+    for target in (values, values.get("metadata") if isinstance(values.get("metadata"), dict) else {}):
+        for key in aliases:
+            if key not in target:
+                continue
+            value = target.pop(key)
+            if value is not None and str(value).strip():
+                raise HTTPException(status_code=400, detail=f"RunningHub 模型 {model} 的提示词必须作为文本输入提交，不能通过 parameters 覆盖。")
+    return values
+
 def runninghub_aspect_from_size(size, fallback="1:1"):
     width, height = parse_size_pair(size)
     if width and height:
@@ -14190,14 +14507,12 @@ async def runninghub_upload_reference(client, provider, ref):
 async def wait_for_runninghub_image_task(client, provider, task_id):
     query_url = runninghub_openapi_url(provider, "query")
     deadline = time.monotonic() + 1800
-    last_payload = None
     while time.monotonic() < deadline:
         await asyncio.sleep(2)
         response = await client.post(query_url, headers=runninghub_api_headers(provider), json={"taskId": task_id})
         response.raise_for_status()
         raw = response.json()
         raise_for_runninghub_rejection(raw, "图片")
-        last_payload = raw
         status = runninghub_query_status(raw)
         if status in {"success", "succeeded", "completed", "complete", "finished", "finish", "done", "3"}:
             return raw
@@ -14207,7 +14522,7 @@ async def wait_for_runninghub_image_task(client, provider, task_id):
             return {"data": {"results": [runninghub_extract_image(raw)]}}
         except HTTPException:
             pass
-    raise HTTPException(status_code=504, detail=f"RunningHub 生图任务超时：{last_payload}")
+    raise poll_deadline("图片", provider, task_id)
 
 RUNNINGHUB_ENTRY_MODEL_RE = re.compile(r"^(app|workflow):(.+)$")
 
@@ -14657,7 +14972,6 @@ async def generate_runninghub_entry_image(prompt, size, model, reference_images,
 
         query_url = runninghub_endpoint_url(provider, "/task/openapi/outputs")
         deadline = time.monotonic() + 1800
-        last_payload = None
         while time.monotonic() < deadline:
             await asyncio.sleep(2.5)
             query_response = await client.post(
@@ -14666,7 +14980,6 @@ async def generate_runninghub_entry_image(prompt, size, model, reference_images,
                 json={"apiKey": api_key, "taskId": task_id},
             )
             query_raw = query_response.json()
-            last_payload = query_raw
             code = query_raw.get("code") if isinstance(query_raw, dict) else None
             if code in (0, "0"):
                 outputs = runninghub_extract_outputs(query_raw.get("data"))
@@ -14677,7 +14990,7 @@ async def generate_runninghub_entry_image(prompt, size, model, reference_images,
             if code in (805, "805"):
                 raise HTTPException(status_code=502, detail=f"RunningHub 任务失败：{runninghub_fail_reason(query_raw) or query_raw}")
             # 804 运行中 / 813 排队中 / 其他状态继续轮询
-        raise HTTPException(status_code=504, detail=f"RunningHub 任务超时：{last_payload}")
+        raise poll_deadline("图片", provider, task_id, model)
 
 async def generate_runninghub_provider_image(prompt, size, model, reference_images=None, provider=None, capability_parameters=None):
     entry = runninghub_entry_config_from_model(provider, model, region=(provider or {}).get("rh_region", ""))
@@ -14688,8 +15001,13 @@ async def generate_runninghub_provider_image(prompt, size, model, reference_imag
     params = model_def.get("params") if isinstance(model_def.get("params"), list) else []
     aspect = runninghub_aspect_from_size(size, "1:1")
     resolution = runninghub_resolution_from_size(size, "2k")
-    body = {"prompt": prompt}
-    body.update(capability_parameters or {})
+    prompt_field = runninghub_schema_prompt_field(params)
+    if str(prompt or "").strip() and not prompt_field:
+        raise HTTPException(status_code=400, detail=f"RunningHub 模型 {model} 不支持提示词输入。")
+    body = {}
+    if prompt_field:
+        body[str(prompt_field.get("fieldKey") or "prompt")] = str(prompt or "")
+    body.update(runninghub_parameters_without_prompt(capability_parameters, model))
     if runninghub_schema_field(params, "aspectRatio"):
         field = runninghub_schema_field(params, "aspectRatio")
         body["aspectRatio"] = runninghub_schema_value(field, aspect)
@@ -14738,14 +15056,16 @@ async def generate_runninghub_provider_image(prompt, size, model, reference_imag
 async def wait_for_runninghub_openapi_task(client, provider, task_id, output_kind=""):
     query_url = runninghub_openapi_url(provider, "query")
     deadline = time.monotonic() + 1800
-    last_payload = None
     while time.monotonic() < deadline:
         await asyncio.sleep(3)
-        response = await client.post(query_url, headers=runninghub_json_headers(provider), json={"taskId": task_id})
-        response.raise_for_status()
+        try:
+            response = await client.post(query_url, headers=runninghub_json_headers(provider), json={"taskId": task_id})
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            kind = {"audio": "音频", "video": "视频", "image": "图片"}.get(output_kind, "生成")
+            raise generation_http_failure(exc, kind, provider, stage="query", task_id=task_id) from exc
         raw = response.json()
         raise_for_runninghub_rejection(raw, output_kind or "任务")
-        last_payload = raw
         status = runninghub_query_status(raw).upper()
         if status in {"SUCCESS", "SUCCEEDED", "COMPLETED", "COMPLETE", "FINISHED", "DONE", "3"}:
             return raw
@@ -14753,15 +15073,20 @@ async def wait_for_runninghub_openapi_task(client, provider, task_id, output_kin
             raise HTTPException(status_code=502, detail=f"RunningHub 任务失败：{runninghub_fail_reason(raw) or raw}")
         if output_kind == "video" and video_output_urls(raw):
             return raw
-    raise HTTPException(status_code=504, detail=f"RunningHub 任务超时：{last_payload or task_id}")
+    raise poll_deadline("生成", provider, task_id)
 
 async def generate_runninghub_video(payload, provider, capability_parameters=None):
     model_def = await runninghub_model_definition(provider, payload.model)
     endpoint = runninghub_task_endpoint(provider, model_def.get("endpoint") or payload.model)
     image_to_video = runninghub_is_image_to_video(payload.model) or runninghub_is_image_to_video(model_def.get("endpoint")) or runninghub_is_image_to_video(endpoint)
     params = model_def.get("params") if isinstance(model_def.get("params"), list) else []
-    body = {"prompt": str(payload.prompt or "")}
-    body.update(capability_parameters or {})
+    prompt_field = runninghub_schema_prompt_field(params)
+    if str(payload.prompt or "").strip() and not prompt_field:
+        raise HTTPException(status_code=400, detail=f"RunningHub 模型 {payload.model} 不支持提示词输入。")
+    body = {}
+    if prompt_field:
+        body[str(prompt_field.get("fieldKey") or "prompt")] = str(payload.prompt or "")
+    body.update(runninghub_parameters_without_prompt(capability_parameters, payload.model))
     aspect = str(payload.aspect_ratio or "16:9").strip() or "16:9"
     if runninghub_schema_field(params, "aspectRatio"):
         field = runninghub_schema_field(params, "aspectRatio")
@@ -14853,7 +15178,7 @@ async def generate_runninghub_video(payload, provider, capability_parameters=Non
             outputs = runninghub_extract_outputs(result)
             urls = [url for url in outputs if str(url).startswith(("http://", "https://", "/output/", "/assets/"))]
         if not urls:
-            raise HTTPException(status_code=502, detail=f"RunningHub 视频生成成功但没有返回视频：{result}")
+            raise missing_output("视频", provider, payload.model, task_id, "视频地址")
         local_urls = [await save_remote_video_to_output(url, prefix="rh_video_") for url in urls]
         return {"videos": local_urls, "task_id": task_id, "raw": result}
 
@@ -15547,7 +15872,9 @@ async def upload_image(files: List[UploadFile] = File(...)):
     return {"files": uploaded_files}
 
 @app.post("/api/ai/upload")
-async def upload_ai_reference(files: List[UploadFile] = File(...)):
+async def upload_ai_reference(files: List[UploadFile] = File(...), canvas_id: Annotated[str, Form(max_length=128)] = ""):
+    if canvas_id:
+        await asyncio.to_thread(STUDIO_MEDIA.project, "canvas", canvas_id)
     uploaded = []
     image_exts = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
     video_exts = {".mp4", ".webm", ".mov", ".m4v", ".flv"}
@@ -15589,6 +15916,7 @@ async def upload_ai_reference(files: List[UploadFile] = File(...)):
                 file.filename or f"素材{ext}",
                 scope="temporary",
                 content_type=content_type,
+                source_canvas_id=canvas_id,
             )
         except StorageError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -16148,7 +16476,7 @@ async def delete_local_assets(payload: dict, request: Request):
     names = payload.get("names") if isinstance(payload, dict) else None
     if not isinstance(names, list):
         names = []
-    ensure_no_studio_article_media_references(
+    ensure_no_project_media_references(
         "asset", [str(name) for name in names if str(name).startswith("mat_")]
     )
     deleted = []
@@ -16401,11 +16729,41 @@ async def runninghub_app_info(webappId: str = "", region: str = ""):
     data = raw.get("data")
     if not isinstance(data, dict) or not data:
         raise HTTPException(status_code=404, detail=f"未找到 AI 应用 {webapp_id}，请确认 ID、当前站点和 API Key 属于同一 RunningHub 账号。")
+    returned_id = str(data.get("webappId") or "").strip()
+    if returned_id and returned_id != webapp_id:
+        raise HTTPException(502, detail=f"RunningHub 应用资料身份不匹配：{webapp_id}")
     app_title = str(data.get("webappName") or data.get("title") or "").strip()
+    if not app_title and isinstance(data.get("nodeInfoList"), list) and data["nodeInfoList"]:
+        # 调用示例可能名称为空而参数完整。只补同站点同应用的展示资料，不替换运行参数。
+        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=20.0)) as client:
+            try:
+                detail_response = await client.post(
+                    runninghub_endpoint_url(provider, "/api/webapp/detail"),
+                    headers=runninghub_app_headers(True, provider=provider, region=active_region, api_key=api_key),
+                    json={"webappId": webapp_id},
+                )
+                detail_raw = detail_response.json()
+            except (httpx.HTTPError, ValueError) as exc:
+                raise HTTPException(502, detail=f"应用 {webapp_id} 的输入字段已取得，但名称补读失败。") from exc
+        if detail_response.status_code >= 400 or not isinstance(detail_raw, dict) or detail_raw.get("code") not in (0, "0", None):
+            message = runninghub_response_message(detail_raw, "详情接口未返回有效资料")
+            raise HTTPException(detail_response.status_code if detail_response.status_code >= 400 else 400,
+                                detail=f"读取应用 {webapp_id} 名称失败：{message}")
+        detail = runninghub_app_snapshot_from_detail(detail_raw.get("data"), webapp_id)
+        def contract(fields):
+            items = [(str(f.get("nodeId") or ""), str(f.get("fieldName") or ""), rh_field_kind(f))
+                     for f in fields if isinstance(f, dict)]
+            if len(items) != len(fields) or len({item[:2] for item in items}) != len(items):
+                raise HTTPException(502, detail=f"应用 {webapp_id} 字段定义无效或重复。")
+            return set(items)
+        if contract(data["nodeInfoList"]) != contract(detail["nodeInfoList"]):
+            raise HTTPException(409, detail=f"应用 {webapp_id} 的调用示例与详情字段不一致，请重新同步后核对。")
+        data = {**detail, **data, "webappId": webapp_id, "webappName": detail["webappName"]}
+        app_title = detail["webappName"]
     if not app_title or not isinstance(data.get("nodeInfoList"), list):
         raise HTTPException(
             status_code=502,
-            detail=f"RunningHub 返回的 AI 应用 {webapp_id} 资料不完整，请确认应用 ID、当前站点和 API Key 属于同一站点。",
+            detail=f"RunningHub 返回的 AI 应用 {webapp_id} 资料不完整：缺少应用名称或输入字段定义。",
         )
     return {"success": True, "data": sanitize_runninghub_app_snapshot(data or {})}
 
@@ -16436,15 +16794,32 @@ async def _runninghub_submit(payload: RunningHubSubmitRequest, *, trusted_fields
     if instance_type:
         body["instanceType"] = instance_type
     url = runninghub_endpoint_url(provider, "/task/openapi/ai-app/run")
+    if payload.apiVersion == "v2":
+        url = runninghub_openapi_url(provider, f"run/ai-app/{urllib.parse.quote(webapp_id, safe='')}")
+        body = {"nodeInfoList": sanitize_runninghub_node_info_list(node_info_list),
+                "usePersonalQueue": payload.usePersonalQueue}
+        if instance_type:
+            body["instanceType"] = instance_type
     async with httpx.AsyncClient(timeout=httpx.Timeout(connect=20.0, read=180.0, write=120.0, pool=20.0)) as client:
         try:
-            response = await client.post(url, headers=runninghub_app_headers(True, payload.useWallet, provider=provider, region=payload.region), json=body)
+            response = await client.post(url, headers=runninghub_app_headers(True, payload.useWallet, provider=provider, region=payload.region, api_key=api_key), json=body)
             raw = response.json()
+        except httpx.HTTPError as exc:
+            raise generation_http_failure(exc, "生成", provider, stage="submit") from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail=runninghub_error_detail(f"提交 RunningHub 任务失败：{exc}", endpoint=url, webappId=webapp_id)) from exc
     if response.status_code >= 400:
         log_runninghub_error("submit-http", raw, endpoint=url, webappId=webapp_id, status=response.status_code)
         raise HTTPException(status_code=response.status_code, detail=runninghub_error_detail(f"RunningHub HTTP {response.status_code}", raw, endpoint=url, webappId=webapp_id))
+    if payload.apiVersion == "v2" and isinstance(raw, dict):
+        task_id = str(raw.get("taskId") or "").strip()
+        if task_id:
+            # 已有任务身份即受理；不能因终态失败或异常状态改用旧接口重复提交。
+            return {"success": True, "data": {"taskId": task_id, "apiVersion": "v2",
+                    "status": raw.get("status"), "raw": raw}}
+        raise HTTPException(400 if raw.get("errorCode") else 502,
+                            detail=runninghub_error_detail(runninghub_fail_reason(raw) or "RunningHub V2 未返回 taskId",
+                                                           raw, endpoint=url, webappId=webapp_id))
     if isinstance(raw, dict) and raw.get("code") in (0, "0"):
         task_id = raw.get("data", {}).get("taskId") if isinstance(raw.get("data"), dict) else ""
         if not task_id:
@@ -16489,6 +16864,8 @@ async def _runninghub_workflow_submit(payload: RunningHubWorkflowSubmitRequest, 
         try:
             response = await client.post(url, headers=runninghub_app_headers(True, payload.useWallet, provider=provider, region=payload.region), json=body)
             raw = response.json()
+        except httpx.HTTPError as exc:
+            raise generation_http_failure(exc, "生成", provider, stage="submit") from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail=runninghub_error_detail(f"提交 RunningHub 工作流失败：{exc}", endpoint=url, workflowId=workflow_id)) from exc
     if response.status_code >= 400:
@@ -16673,26 +17050,54 @@ def delete_runninghub_workflow(workflow_id: str, region: str = ""):
     return {"success": True}
 
 @app.get("/api/runninghub/query")
-async def runninghub_query(taskId: str = "", useWallet: bool = False, region: str = ""):
-    return await _runninghub_query(taskId, useWallet, region, strict=False)
+async def runninghub_query(taskId: str = "", useWallet: bool = False, region: str = "",
+                          apiVersion: Literal["legacy", "v2"] = "legacy"):
+    return await _runninghub_query(taskId, useWallet, region, strict=False, apiVersion=apiVersion)
 
 
-async def _runninghub_query(taskId: str = "", useWallet: bool = False, region: str = "", *, strict=False):
+async def _runninghub_query(taskId: str = "", useWallet: bool = False, region: str = "", *, strict=False, apiVersion="legacy"):
     task_id = str(taskId or "").strip()
     if not task_id:
         raise HTTPException(status_code=400, detail="taskId 必填")
     provider = runninghub_provider(region, require_enabled=False)
     api_key = runninghub_api_key(provider, use_wallet=useWallet, region=region)
     url = runninghub_endpoint_url(provider, "/task/openapi/outputs")
+    if apiVersion not in {"legacy", "v2"}:
+        raise HTTPException(400, detail="不支持的 RunningHub 查询协议版本")
+    if apiVersion == "v2":
+        url = runninghub_openapi_url(provider, "query")
     async with httpx.AsyncClient(timeout=httpx.Timeout(connect=20.0, read=240.0, write=30.0, pool=20.0)) as client:
         try:
-            response = await client.post(url, headers=runninghub_app_headers(True, useWallet, provider=provider, region=region), json={"apiKey": api_key, "taskId": task_id})
+            response = await client.post(url, headers=runninghub_app_headers(True, useWallet, provider=provider, region=region, api_key=api_key),
+                                        json={"taskId": task_id} if apiVersion == "v2" else {"apiKey": api_key, "taskId": task_id})
             raw = response.json()
+        except httpx.HTTPError as exc:
+            raise generation_http_failure(exc, "生成", provider, stage="query", task_id=task_id) from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail=runninghub_error_detail(f"查询 RunningHub 任务失败：{exc}", endpoint=url, taskId=task_id)) from exc
         if response.status_code >= 400:
             log_runninghub_error("query-http", raw, endpoint=url, taskId=task_id, status=response.status_code)
             raise HTTPException(status_code=response.status_code, detail=runninghub_error_detail(f"RunningHub HTTP {response.status_code}", raw, endpoint=url, taskId=task_id))
+        original_raw = raw
+        v2_state = ""
+        v2_text = ""
+        if apiVersion == "v2":
+            if not isinstance(raw, dict):
+                raise HTTPException(502, detail="RunningHub V2 查询未返回有效对象")
+            v2_state = str(raw.get("status") or "").upper()
+            if v2_state not in {"QUEUED", "RUNNING", "SUCCESS", "FAILED", "CANCELLED", "CANCELED"}:
+                raise HTTPException(400 if raw.get("errorCode") else 502,
+                                    detail=runninghub_error_detail(runninghub_fail_reason(raw) or "RunningHub V2 返回未知任务状态", raw, taskId=task_id))
+            returned_id = str(raw.get("taskId") or "")
+            if returned_id != task_id:
+                raise HTTPException(502, detail="RunningHub V2 查询返回的任务身份不匹配")
+            results = raw.get("results") or []
+            if not isinstance(results, list):
+                raise HTTPException(502, detail="RunningHub V2 结果列表格式无效")
+            v2_text = "\n".join(str(item["text"]) for item in results
+                                if isinstance(item, dict) and isinstance(item.get("text"), str) and item["text"])
+            mapped_code = {"SUCCESS": 0, "RUNNING": 804, "QUEUED": 813}.get(v2_state, 805)
+            raw = {"code": mapped_code, "data": results, "msg": runninghub_fail_reason(raw)}
         code = raw.get("code") if isinstance(raw, dict) else None
         status = "PENDING"
         urls = []
@@ -16738,7 +17143,11 @@ async def _runninghub_query(taskId: str = "", useWallet: bool = False, region: s
         else:
             status = "UNKNOWN"
             log_runninghub_error("query-unknown", raw, endpoint=url, taskId=task_id, code=code)
-        result = {"success": True, "data": {"status": status, "urls": urls, "image_items": image_items, "failReason": runninghub_fail_reason(raw), "code": code, "raw": raw}}
+        if v2_state in {"CANCELLED", "CANCELED"}:
+            status = "CANCELLED"
+        text_value = v2_text or text_value
+        result = {"success": True, "data": {"status": status, "urls": urls, "image_items": image_items,
+                  "failReason": runninghub_fail_reason(raw), "code": code, "raw": original_raw, "apiVersion": apiVersion}}
         if text_value:
             result["data"]["text"] = text_value
         return result
@@ -16774,8 +17183,13 @@ async def runninghub_upload_asset(payload: RunningHubUploadAssetRequest):
         upload_url = runninghub_endpoint_url(provider, "/task/openapi/upload")
         files = {"file": (filename, content, content_type)}
         data = {"apiKey": api_key, "fileType": "input"}
+        if payload.apiVersion == "v2":
+            upload_url = runninghub_openapi_url(provider, "media/upload/binary")
         try:
-            response = await client.post(upload_url, headers=runninghub_app_headers(False, payload.useWallet, provider=provider, region=payload.region), data=data, files=files)
+            upload_args = {"files": files}
+            if payload.apiVersion == "legacy":
+                upload_args["data"] = data
+            response = await client.post(upload_url, headers=runninghub_app_headers(False, payload.useWallet, provider=provider, region=payload.region, api_key=api_key), **upload_args)
             raw = response.json()
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"上传素材到 RunningHub 失败：{exc}") from exc
@@ -17144,10 +17558,8 @@ async def api_providers():
 
 @app.get("/api/model-capabilities")
 async def model_capabilities():
-    return JSONResponse(
-        build_model_capability_catalog(),
-        headers={"Cache-Control": "no-store"},
-    )
+    body = await asyncio.to_thread(_canvas_catalog_json)
+    return Response(body, media_type="application/json", headers={"Cache-Control": "no-store"})
 
 @app.get("/api/model-pricing")
 async def model_pricing():
@@ -17156,6 +17568,225 @@ async def model_pricing():
         raise HTTPException(status_code=404, detail="模型价格索引不存在")
     with path.open("r", encoding="utf-8") as handle:
         return JSONResponse(json.load(handle))
+
+@app.get("/api/laohu/model-prices")
+async def laohu_model_prices():
+    from canvas_pricing import PRICE_PAGE, laohu_price_cards
+
+    return {"models": await laohu_price_cards(), "source_url": PRICE_PAGE}
+
+
+@app.post("/api/canvas-cost-estimate")
+async def canvas_cost_estimate(payload: CanvasCostEstimateRequest):
+    """独立只读报价：不调用 preflight、任务、素材上传或保存链路。"""
+    from canvas_pricing import (
+        image_reference_quote, laohu_price_cards, normalize_quote, remote_reference, static_quote,
+        tariff_reference_quote, text_reference_quote, unavailable, video_reference_quote,
+    )
+
+    def reply(value):
+        return JSONResponse(value, headers={"Cache-Control": "no-store"})
+
+    if payload.node_type not in NODE_MODEL_FIELDS:
+        return reply(unavailable("usage", "按实际用量或账号额度结算；可在价格对比查看单价"))
+    if not payload.provider_id.strip() or not payload.model_id.strip():
+        return reply(unavailable("missing_input", "选择平台和模型后查询本次费用"))
+    inputs = payload.inputs
+    prompt = str(inputs.get("prompt") or "").strip()
+
+    def urls(key):
+        raw = inputs.get(key) or []
+        raw = raw if isinstance(raw, list) else [raw]
+        return [str(item.get("url") or "") if isinstance(item, dict) else str(item or "") for item in raw]
+
+    images = urls("first_frame") + urls("last_frame") + urls("reference")
+    videos, audios = urls("source_video"), urls("reference_audio")
+    masks = urls("mask")
+    preview_only = payload.preview_only and not prompt
+    if not preview_only and not prompt and not (images or videos or audios or masks or payload.parameters):
+        return reply(unavailable("missing_input", "补充创作内容后查询本次费用"))
+    try:
+        provider = get_api_provider_exact(payload.provider_id)
+        if payload.provider_id == "runninghub":
+            provider = runninghub_provider_for_region(provider, payload.region)
+        manager_option = None
+        if payload.canvas_id == CANVAS_SETTINGS_CANVAS_ID and payload.option_id:
+            manager_option = _canvas_settings_selected_option(payload, load_canvas_any(payload.canvas_id))
+        if manager_option:
+            provider = _provider_for_canvas_settings_test(manager_option)[0]
+        counts = {"prompt": int(bool(prompt or preview_only)),
+                  "image": len(images) + len(masks), "video": len(videos), "audio": len(audios)}
+        roles = payload.input_roles or {"prompt": int(bool(prompt)), "reference": len(urls("reference")),
+                    "first_frame": len(urls("first_frame")), "last_frame": len(urls("last_frame")),
+                    "mask": len(masks), "source_video": len(videos), "reference_audio": len(audios)}
+        if preview_only:
+            roles = {**roles, "prompt": 1}
+        operation_hint = payload.operation
+        if (not manager_option and not payload.option_id and payload.node_type == "image_generation"
+                and operation_hint in {"text_to_image", "image_to_image"}):
+            # Old graph snapshots stored either operation for models with a combined input mode.
+            current = MODEL_CAPABILITY_REGISTRY.find_model(
+                [provider], payload.provider_id, payload.model_id, payload.node_type, region=payload.region,
+            )
+            if current and current.get("operation") == "text_or_reference_to_image":
+                operation_hint = current["operation"]
+        profile = resolve_model_capability_request(payload.provider_id, payload.model_id, "",
+            payload.node_type, input_counts=counts, input_roles=roles, parameters=payload.parameters,
+            providers=[provider], region=payload.region, operation=operation_hint, option_id="" if manager_option else payload.option_id,
+            allow_disabled_option=bool(manager_option),
+            endpoint_id=(manager_option or {}).get("endpoint_id", ""),
+            input_metadata={} if preview_only else
+                {"prompt": [{"characters": len(prompt), "bytes": len(prompt.encode("utf-8"))}]})
+        model = str(profile.get("model_id") or payload.model_id)
+        # 与生成使用同一字段映射及默认值，显式 false/0/空值保留。
+        platform = MODEL_CAPABILITY_REGISTRY.platform_parameters(profile, payload.parameters)
+        if not is_ai_money_provider(provider):
+            path = Path(BASE_DIR) / "data/model_capabilities/pricing.json"
+            with path.open(encoding="utf-8") as handle:
+                catalog = json.load(handle)
+            value = static_quote(catalog, payload.provider_id, model, payload.parameters, prompt, payload.count)
+            return reply({**value, "reference_only": True} if preview_only else value)
+        operation = str(profile.get("operation") or "")
+        async def published_image_reference():
+            if payload.node_type != "image_generation" or masks or operation.startswith("midjourney_"):
+                return None
+            metadata = platform.get("metadata")
+            params = {**payload.parameters, **platform, **(metadata if isinstance(metadata, dict) else {})}
+            if params.get("n", params.get("count", 1)) != 1:
+                return None
+            cards = await laohu_price_cards()
+            card = cards.get(model, {})
+            return (tariff_reference_quote(card, params, {"resolution", "quality"}, payload.count)
+                    or image_reference_quote(card, params, bool(images), payload.count))
+
+        if preview_only:
+            value = await published_image_reference()
+            if payload.node_type == "video_generation" and not (images or videos or audios):
+                cards = await laohu_price_cards()
+                params = {**payload.parameters, **platform}
+                card = cards.get(model, {})
+                value = (tariff_reference_quote(card, params, {"resolution"}, payload.count)
+                         or video_reference_quote(card, params, payload.count))
+            return reply({**value, "reference_only": True} if value
+                         else unavailable("missing_input", "补充创作内容后查询本次费用"))
+        if payload.node_type == "text_generation" and operation in {"chat", "chat_or_agent_text", "multimodal_chat"}:
+            if images or videos or audios:
+                return reply(unavailable("multimodal_usage", "文本模型的媒体用量无法在运行前可靠换算"))
+            cards = await laohu_price_cards()
+            return reply(text_reference_quote(cards.get(model, {}), prompt,
+                str(inputs.get("system_prompt") or ""), {**payload.parameters, **platform}, payload.count))
+        if model == "MiniMax-H3":
+            if audios and payload.parameters.get("audio_role") == "drive_audio":
+                return reply(unavailable("media_duration", "驱动音频决定实际输出时长，无法用设置面板秒数估价"))
+            cards = await laohu_price_cards()
+            params = {"duration": platform.get("duration", 5), "resolution": platform.get("resolution", "480P")}
+            value = tariff_reference_quote(cards.get(model, {}), params, {"resolution"}, payload.count)
+            return reply(value or unavailable("no_public_rate", "MiniMax-H3 V2 当前参数没有匹配的公开价目"))
+        if any(not remote_reference(url) for url in images + videos + audios + masks):
+            reference = await published_image_reference()
+            if reference:
+                return reply(reference)
+            return reply(unavailable("local_reference", "参考素材尚无可用于报价的远端地址"))
+        if payload.node_type == "text_generation":
+            if operation == "transcription":
+                return reply(unavailable("media_duration", "同步转写按输入时长计费，当前请求无可核对的计费时长"))
+            if operation == "asset_creation":
+                body = ai_money_text_asset_body(model, prompt, platform, images, videos, audios)
+                endpoint = "/v1/video/generations/estimate"
+            elif operation == "prompt_enhancement":
+                body = ai_money_video_request_body(model, prompt, platform.get("seconds", 5),
+                    image_urls=images, video_urls=videos, audio_urls=audios, capability_parameters=platform)
+                endpoint = "/v1/video/generations/estimate"
+            elif operation == "image_description":
+                return reply(unavailable("unsupported_operation", "Midjourney 图片描述的报价接口未开放"))
+            else:
+                return reply(unavailable("unsupported_operation", "该操作没有可用的报价协议"))
+        elif payload.node_type == "image_generation":
+            if operation.startswith("midjourney_"):
+                path, body = ai_money_midjourney_body(prompt, "", images, platform, operation,
+                                                     masks[0] if masks else "")
+                endpoint = f"{path}/estimate"
+            else:
+                body = ai_money_image_request_body(prompt, model, images, capability_parameters=platform)
+                endpoint = "/v1/image/generations/estimate"
+        elif payload.node_type == "video_generation":
+            if model.lower() in {"fashvsr_video_upscale", "fashvsr-video-upscale", "flashvsr_video_upscale", "vosr2-video-upscale"}:
+                if len(videos) != 1 or images or audios:
+                    return reply(unavailable("missing_input", "视频放大需要一个视频输入"))
+                body = ai_money_fashvsr_request_body(model, videos[0])
+            else:
+                body = ai_money_video_request_body(model, prompt,
+                    payload.parameters.get("duration", payload.parameters.get("seconds", 5)),
+                    image_urls=images, video_urls=videos, audio_urls=audios, capability_parameters=platform)
+            endpoint = "/v1/video/generations/estimate"
+        else:
+            reference = audios[0] if audios else ""
+            if model.lower().startswith(("suno-", "flowmusic-")):
+                family, action = model.lower().split("-", 1)
+                args = dict(platform)
+                if family == "suno":
+                    if action == "create-model":
+                        args["audio_urls"] = audios
+                    if reference and not any(args.get(key) for key in ("audio_url", "audioFilePath")):
+                        args["audio_url"] = reference
+                    body = ai_money_suno_request_body(model, prompt, args)
+                else:
+                    body = ai_money_flowmusic_request_body(model, prompt, reference, args)
+                suffix = "" if action == "generation" else f"/{action}"
+                endpoint = f"/v1/music/generations{suffix}/estimate"
+            else:
+                body = ai_money_audio_request_body(model, prompt, reference,
+                    speaker=payload.parameters.get("speaker", ""), capability_parameters=platform)
+                if model == "qwen-audio-3.1-tts-next" and audios:
+                    body.setdefault("metadata", {})["audio_urls"] = audios
+                endpoint = "/v1/audio/generations/estimate"
+        # Some actions carry media URLs in parameters as well as in the input graph.
+        from canvas_pricing import has_unready_media
+        # 通用视频报价接口的 seconds 使用字符串，即使原生生成接口使用数字。
+        if endpoint == "/v1/video/generations/estimate" and type(body.get("seconds")) is int:
+            body["seconds"] = str(body["seconds"])
+        if has_unready_media(body):
+            return reply(unavailable("local_reference", "参考素材尚无可用于报价的远端地址"))
+        try:
+            headers = api_headers(provider=provider, model=model)
+        except HTTPException:
+            return reply(unavailable("authentication", "当前账号或 Key 无法查询报价，请检查 API 设置"))
+        async with httpx.AsyncClient(timeout=httpx.Timeout(12, connect=5), follow_redirects=False) as client:
+            response = await client.post(f"{laohu_api_base_url(provider)}{endpoint}", headers=headers, json=body)
+        if response.status_code in {401, 403}:
+            return reply(unavailable("authentication", "当前账号或 Key 无法查询报价，请检查 API 设置"))
+        if response.status_code == 429:
+            return reply(unavailable("rate_limited", "费用查询较频繁，请稍后重查"))
+        raw_quote = response.json() if response.is_success else {}
+        if (payload.node_type == "video_generation" and not (images or videos or audios)
+                and not payload.parameters.get("generate_audio")
+                and operation == "text_to_video"
+                and (response.status_code == 404 or isinstance(raw_quote, dict) and raw_quote.get("estimate_available") is False)):
+            prices = await laohu_price_cards()
+            reference = video_reference_quote(prices.get(model, {}), payload.parameters, payload.count)
+            if reference:
+                return reply(reference)
+        if response.status_code in {404, 405, 501}:
+            return reply(unavailable("unsupported_operation", "中转站没有为当前操作返回可用的报价接口"))
+        if response.status_code in {400, 422}:
+            return reply(unavailable("quote_rejected", "中转站未能按当前参数或源任务取得报价"))
+        if not response.is_success:
+            return reply(unavailable("upstream_error", "平台暂未提供本次报价，可重查或完成后结算"))
+        result = normalize_quote(raw_quote, payload.count)
+        result.update(model_id=model, provider_id=payload.provider_id)
+        return reply(result)
+    except HTTPException as exc:
+        if any(word in str(exc.detail) for word in ("停用", "未启用", "禁用")):
+            return reply(unavailable("model_disabled", "此模型当前未启用，仍可查看公开单价"))
+        code = "authentication" if exc.status_code in {401, 403} else "invalid_input"
+        return reply(unavailable(code, "请检查当前平台、模型、必填输入与参数后重查费用"))
+    except (ModelCapabilityError, ValueError, TypeError):
+        return reply(unavailable("invalid_input", "补全模型需要的输入和参数后查询费用"))
+    except httpx.HTTPError:
+        return reply(unavailable("network", "费用查询暂时失败，请稍后重查"))
+    except OSError:
+        return reply(unavailable("unavailable", "费用参考数据暂不可用"))
+
 
 @app.get("/api/provider-integration-guide")
 async def provider_integration_guide():
@@ -17993,8 +18624,8 @@ def classify_upstream_model(mid):
     documented = Path(BASE_DIR) / "data/model_capabilities/providers/ai-money.json"
     profiles = _laohu_documented_profiles(str(documented), documented.stat().st_mtime_ns)
     exact = next((p for p in profiles.get("models", []) if p.get("model_id") == normalized and p.get("version", 0) >= 3), None)
-    if exact and exact.get("node_type") in {"text_generation", "image_generation", "video_generation", "audio_generation"}:
-        return {"text_generation":"chat", "image_generation":"image", "video_generation":"video", "audio_generation":"audio"}[exact["node_type"]]
+    if exact:
+        return {"text_generation":"chat", "image_generation":"image", "video_generation":"video", "audio_generation":"audio", "music_generation":"audio"}.get(exact.get("node_type"), "other")
     if lc in {"laohu-upscaler", "minimax-h3"}:
         return "video"
     if lc.startswith("minmax-h3-context-ir-") or lc == "whisper-1" or lc == "midjourney-describe":
@@ -18044,7 +18675,7 @@ def parse_upstream_models(raw, protocol="openai"):
             if isinstance(it, dict):
                 owner_by_id[mid] = str(it.get("owned_by") or "").strip().lower()
     ids = sorted(set(ids))
-    grouped = {"image": [], "chat": [], "video": [], "audio": []}
+    grouped = {"image": [], "chat": [], "video": [], "audio": [], "unclassified": []}
     for mid in ids:
         owner = owner_by_id.get(mid, "")
         if owner == "apimart music":
@@ -18055,7 +18686,7 @@ def parse_upstream_models(raw, protocol="openai"):
             kind = "chat"
         else:
             kind = classify_upstream_model(mid)
-        grouped[kind].append(mid)
+        grouped[kind if kind in grouped else "unclassified"].append(mid)
     return grouped, ids
 
 def apply_agnes_model_defaults(base_url, grouped, ids):
@@ -18090,7 +18721,7 @@ async def test_provider_connection(payload: TestConnectionPayload):
         return payload_models
     if protocol == "gemini-cli":
         status = await gemini_cli_status()
-        payload_models = gemini_cli_models_payload(raw={"status": status})
+        payload_models = gemini_cli_models_payload(raw={"status": status}, model_names=await discover_antigravity_models())
         payload_models.update({
             "ok": bool(status.get("installed")),
             "status": 200 if status.get("installed") else 0,
@@ -18170,7 +18801,8 @@ async def test_provider_connection(payload: TestConnectionPayload):
                     if detected:
                         message = f"{probe.get('message') or '检测到方舟/Ark 兼容入口'}；OpenAI /v1/models 不可用，已自动切换为方舟协议。请按实际方舟控制台模型名称手动填写视频模型。"
                         return volcengine_default_model_payload(status=probe.get("status") or resp.status_code, message=message, raw={"models_error": resp.text[:300], **(probe.get("raw") or {})})
-                return {"ok": False, "status": resp.status_code, "message": resp.text[:300]}
+                error = httpx.HTTPStatusError("model catalog", request=resp.request, response=resp)
+                return {"ok": False, "status": resp.status_code, "message": generation_http_failure(error, "连接测试", payload.provider_id, stage="config").detail}
             data = resp.json() if resp.text else {}
             grouped, ids = parse_upstream_models(data, protocol)
             grouped, ids = apply_agnes_model_defaults(base_url, grouped, ids)
@@ -18187,6 +18819,7 @@ async def test_provider_connection(payload: TestConnectionPayload):
                 "chat_models": grouped["chat"],
                 "video_models": grouped["video"],
                 "audio_models": grouped["audio"],
+                "unclassified_models": grouped["unclassified"],
                 "all": ids,
                 "image_request_mode": detect_image_request_mode(base_url, ids) or normalize_image_request_mode(getattr(payload, "image_request_mode", "")),
             }
@@ -18200,7 +18833,7 @@ async def test_provider_connection(payload: TestConnectionPayload):
                         return volcengine_default_model_payload(status=probe.get("status") or 0, message=message, raw={"models_error": str(e)[:300], **(probe.get("raw") or {})})
             except Exception:
                 pass
-        return {"ok": False, "status": 0, "message": str(e)[:300]}
+        return {"ok": False, "status": 0, "message": generation_http_failure(e, "连接测试", payload.provider_id, stage="config").detail}
 
 @app.post("/api/providers/probe-async")
 async def probe_async_endpoint(payload: TestConnectionPayload):
@@ -18261,7 +18894,7 @@ async def probe_async_endpoint(payload: TestConnectionPayload):
                     "raw": {"task_probe": task_probe, "openai_compat_probe": compat_probe.get("raw")},
                 }
         except httpx.HTTPError as e:
-            raise HTTPException(status_code=502, detail=str(e)[:300])
+            raise generation_http_failure(e, "协议检查", payload.provider_id, stage="config") from e
     tasks_base = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
     probe_url = f"{tasks_base}/tasks/healthcheck_probe_do_not_submit"
     try:
@@ -18370,7 +19003,7 @@ async def probe_async_endpoint(payload: TestConnectionPayload):
                 "image_request_mode": detect_image_request_mode(base_url, openai_probe.get("all") or []) or normalize_image_request_mode(getattr(payload, "image_request_mode", "")),
             }
     except httpx.HTTPError as e:
-        raise HTTPException(status_code=502, detail=str(e)[:300])
+        raise generation_http_failure(e, "协议检查", payload.provider_id, stage="config") from e
 
 async def fetch_models_from_upstream(base_url: str, api_key: str, protocol: str = "openai", image_request_mode: str = "openai", region: str = ""):
     """从上游模型列表端点拉取模型，并按名称做轻量分类。"""
@@ -18382,7 +19015,7 @@ async def fetch_models_from_upstream(base_url: str, api_key: str, protocol: str 
         return payload
     if protocol == "gemini-cli":
         status = await gemini_cli_status()
-        payload = gemini_cli_models_payload(raw={"status": status})
+        payload = gemini_cli_models_payload(raw={"status": status}, model_names=await discover_antigravity_models())
         payload["message"] = status.get("message") or payload["message"]
         return payload
     if protocol == "jimeng":
@@ -18456,7 +19089,8 @@ async def fetch_models_from_upstream(base_url: str, api_key: str, protocol: str 
                             "message": payload["message"],
                             "raw": payload["raw"],
                         }
-                raise HTTPException(status_code=resp.status_code, detail=f"上游 {endpoint_label} 失败：{resp.text[:300]}")
+                error = httpx.HTTPStatusError("model catalog", request=resp.request, response=resp)
+                raise generation_http_failure(error, "模型列表", "", stage="config")
             raw = resp.json()
     except httpx.HTTPError as e:
         if protocol == "volcengine":
@@ -18482,7 +19116,7 @@ async def fetch_models_from_upstream(base_url: str, api_key: str, protocol: str 
                         }
             except Exception:
                 pass
-        raise HTTPException(status_code=502, detail=f"请求上游模型列表失败：{e}")
+        raise generation_http_failure(e, "模型列表", "", stage="config") from e
     grouped, ids = parse_upstream_models(raw, protocol)
     grouped, ids = apply_agnes_model_defaults(base_url, grouped, ids)
     grouped = apply_locked_recommended_model_rules(base_url, grouped)
@@ -18505,6 +19139,7 @@ async def fetch_models_from_upstream(base_url: str, api_key: str, protocol: str 
         "chat_models": grouped["chat"],
         "video_models": grouped["video"],
         "audio_models": grouped["audio"],
+        "unclassified_models": grouped["unclassified"],
         "all": ids,
         "image_request_mode": detect_image_request_mode(base_url, ids) or normalize_image_request_mode(image_request_mode),
     }
@@ -18520,10 +19155,15 @@ async def fetch_upstream_models_from_payload(payload: TestConnectionPayload):
 async def fetch_upstream_models(provider_id: str, region: str = ""):
     """从已保存的上游 OpenAI 兼容接口拉取 /v1/models 列表，按名称智能分类为 image/chat/video。"""
     provider = get_api_provider_exact(provider_id)
-    if is_codex_provider(provider):
-        return await fetch_models_from_upstream("", "", "codex", provider.get("image_request_mode") or "openai")
-    if is_gemini_cli_provider(provider):
-        return await fetch_models_from_upstream("", "", "gemini-cli", provider.get("image_request_mode") or "openai")
+    if is_codex_provider(provider) or is_gemini_cli_provider(provider):
+        codex = is_codex_provider(provider)
+        protocol = "codex" if codex else "gemini-cli"
+        payload = await fetch_models_from_upstream("", "", protocol)
+        discovered = payload.get("source") == "codex_models_cache" if codex else bool(payload.get("model_names"))
+        if discovered:
+            save_provider_catalog_snapshot(Path(BASE_DIR), "codex-cli" if codex else "gemini-cli", payload,
+                                           source="codex models_cache.json" if codex else "agy models")
+        return payload
     if provider_protocol(provider) == "jimeng":
         return await fetch_models_from_upstream("", "", "jimeng", provider.get("image_request_mode") or "openai")
     selected_region = runninghub_normalize_region(region or provider.get("rh_region")) if provider["id"] == "runninghub" else ""
@@ -18569,6 +19209,10 @@ async def build_online_image_result(payload: OnlineImageRequest):
             "reference": len(image_refs),
         },
         parameters=capability_parameters,
+        input_metadata={"prompt": [{
+            "characters": len(str(payload.prompt or "")),
+            "bytes": len(str(payload.prompt or "").encode("utf-8")),
+        }]},
         providers=[provider],
     )
     model = str(profile.get("model_id") or model)
@@ -18614,15 +19258,9 @@ async def build_online_image_result(payload: OnlineImageRequest):
         return local_urls, local_items, raw_item
     try:
         generated = await asyncio.gather(*(generate_one() for _ in range(count)))
-    except httpx.HTTPStatusError as exc:
-        log_net_error(f"生图 HTTP状态错误 provider={provider.get('id')} model={model} size={request_size}", exc)
-        text = exc.response.text or ''
-        friendly = friendly_image_error_detail(text, request_size, model)
-        detail = friendly or f"上游生图接口错误：{text[:300]}"
-        raise HTTPException(status_code=exc.response.status_code, detail=detail) from exc
     except httpx.HTTPError as exc:
-        log_net_error(f"生图 网络/TLS错误 provider={provider.get('id')} model={model}", exc)
-        raise HTTPException(status_code=502, detail=f"请求上游生图接口失败：{exc}") from exc
+        hint = friendly_image_error_detail(exc.response.text, request_size, model) if isinstance(exc, httpx.HTTPStatusError) else ""
+        raise generation_http_failure(exc, "图片", provider, model, hint=hint) from exc
 
     local_urls = [url for urls, _items, _raw in generated for url in (urls or []) if url]
     local_items = [item for _urls, items, _raw in generated for item in (items or []) if item.get("url")]
@@ -18645,6 +19283,11 @@ async def build_online_image_result(payload: OnlineImageRequest):
         "params": {"provider_id": provider["id"], "model": model, "size": request_size, "requested_size": payload.size, "quality": payload.quality, "n": count, "reference_images": refs},
         "raw_usage": raw.get("usage") if isinstance(raw, dict) else None,
     }
+    # 每个独立供应商任务都已终态成功。只有全部返回实际结算才提供总实扣。
+    from canvas_pricing import settled_usage
+    settled = [settled_usage(item[2]) for item in generated]
+    if settled and all(settled) and len({item['currency'] for item in settled}) == 1:
+        result['settled_usage'] = {'amount': sum(item['amount'] for item in settled), 'currency': settled[0]['currency']}
     generation_derivation = {
         "operation": "online-image",
         "prompt": payload.prompt,
@@ -19038,22 +19681,14 @@ async def query_image_task(payload: ImageTaskQueryRequest):
                     "message": "RunningHub 任务仍在生成中",
                     "raw": raw,
                 }
-        except httpx.HTTPStatusError as exc:
-            text = exc.response.text or ""
-            raise HTTPException(status_code=exc.response.status_code, detail=f"查询 RunningHub 任务失败：{text[:300]}") from exc
         except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail=f"查询 RunningHub 任务失败：{exc}") from exc
+            raise generation_http_failure(exc, "图片", provider, stage="query", task_id=task_id) from exc
     timeout = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=20.0)
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
             raw = await fetch_image_task_payload(client, task_id, provider)
-    except httpx.HTTPStatusError as exc:
-        log_net_error(f"查询生图任务 HTTP状态错误 provider={provider.get('id')} task_id={task_id}", exc)
-        text = exc.response.text or ""
-        raise HTTPException(status_code=exc.response.status_code, detail=f"查询上游生图任务失败：{text[:300]}") from exc
     except httpx.HTTPError as exc:
-        log_net_error(f"查询生图任务 网络/TLS错误 provider={provider.get('id')} task_id={task_id}", exc)
-        raise HTTPException(status_code=502, detail=f"查询上游生图任务失败：{exc}") from exc
+        raise generation_http_failure(exc, "图片", provider, stage="query", task_id=task_id) from exc
 
     status = image_task_status(raw)
     image_items = []
@@ -19112,7 +19747,7 @@ def canvas_image_task_error(exc):
         return {"status":"jimeng_pending", "jimeng_pending":True,
                 "submit_id":exc.submit_id, "kind":exc.kind, "queue_info":exc.queue_info,
                 "message":info["message"], "error":""}
-    detail = getattr(exc, "detail", None) or str(exc)
+    detail = task_failure_message(exc)
     return {"status":"failed", "error":str(detail), "status_code":getattr(exc,"status_code",500),
             "upstream_task_id":getattr(exc,"upstream_task_id","") or extract_task_id_from_text(detail)}
 
@@ -19475,7 +20110,6 @@ async def wait_for_video_task(client, provider, task_id, submit_url=""):
     task_urls = video_task_url_candidates(provider, base_url, task_id, submit_url)
     deadline = time.monotonic() + VIDEO_POLL_TIMEOUT
     delay = max(2.0, IMAGE_POLL_INTERVAL)
-    last_payload = {}
     while time.monotonic() < deadline:
         await asyncio.sleep(delay)
         raw = None
@@ -19493,7 +20127,6 @@ async def wait_for_video_task(client, provider, task_id, submit_url=""):
             if last_error:
                 raise last_error
             raise HTTPException(status_code=502, detail=f"视频任务查询失败：{task_id}")
-        last_payload = raw
         task_data = (
             raw.get("data") if isinstance(raw.get("data"), dict)
             else raw.get("detail") if isinstance(raw.get("detail"), dict)
@@ -19511,7 +20144,7 @@ async def wait_for_video_task(client, provider, task_id, submit_url=""):
             reason = task_data.get("fail_reason") or task_data.get("message") or error.get("message") or raw.get("error") or raw.get("message") or str(raw)
             raise HTTPException(status_code=502, detail=humanize_video_task_failure(reason))
         delay = min(delay * 1.6, 12)
-    raise HTTPException(status_code=504, detail=f"视频生成任务超时：{last_payload or task_id}")
+    raise poll_deadline("视频", provider, task_id)
 
 def apimart_video_size(size):
     value = str(size or "16:9").strip()
@@ -19566,7 +20199,6 @@ async def wait_for_agnes_video_task(client, provider, video_id, model):
     legacy_url = f"{base_url}/v1/videos/{urllib.parse.quote(str(video_id), safe='')}"
     deadline = time.monotonic() + VIDEO_POLL_TIMEOUT
     delay = 5.0
-    last_payload = {}
     while time.monotonic() < deadline:
         await asyncio.sleep(delay)
         raw = None
@@ -19583,7 +20215,6 @@ async def wait_for_agnes_video_task(client, provider, video_id, model):
             if last_error:
                 raise last_error
             raise HTTPException(status_code=502, detail=f"Agnes 视频任务查询失败：{video_id}")
-        last_payload = raw
         task_data = raw.get("data") if isinstance(raw.get("data"), dict) else raw
         status = str(task_data.get("status") or raw.get("status") or "").upper()
         if status in VIDEO_TASK_SUCCESS_STATUSES or video_output_urls(raw):
@@ -19593,7 +20224,7 @@ async def wait_for_agnes_video_task(client, provider, video_id, model):
             reason = task_data.get("message") or error.get("message") or raw.get("error") or raw.get("message") or str(raw)
             raise HTTPException(status_code=502, detail=humanize_video_task_failure(reason))
         delay = min(delay * 1.35, 12)
-    raise HTTPException(status_code=504, detail=f"Agnes 视频生成任务超时：{last_payload or video_id}")
+    raise poll_deadline("视频", provider, video_id, model)
 
 async def generate_agnes_video(client, payload, provider, base_url, requested_model, capability_parameters=None):
     model = selected_model(requested_model, "agnes-video-v2.0")
@@ -19642,7 +20273,7 @@ async def generate_agnes_video(client, payload, provider, base_url, requested_mo
         result = await wait_for_video_task(client, provider, task_id, submit_url)
     urls = video_output_urls(result)
     if not urls:
-        raise HTTPException(status_code=502, detail=f"Agnes 视频生成成功但没有返回视频：{result}")
+        raise missing_output("视频", provider, model, video_id or task_id, "视频地址")
     local_urls = [await save_remote_video_to_output(url) for url in urls]
     return {"videos": local_urls, "task_id": task_id or video_id, "video_id": video_id or None, "raw": result}
 
@@ -19752,7 +20383,7 @@ async def generate_lingjing_openai_video(client, payload, provider, base_url, re
         result = await wait_for_video_task(client, provider, task_id, submit_url)
     urls = video_output_urls(result)
     if not urls:
-        raise HTTPException(status_code=502, detail=f"灵境 API 视频生成成功但没有返回视频：{result}")
+        raise missing_output("视频", provider, data["model"], task_id, "视频地址")
     local_urls = [await save_remote_video_to_output(url) for url in urls]
     return {"videos": local_urls, "task_id": task_id, "raw": result}
 
@@ -19792,7 +20423,7 @@ async def generate_yuli_openai_video(client, payload, provider, base_url, reques
         result = await wait_for_video_task(client, provider, task_id, submit_url)
     urls = video_output_urls(result)
     if not urls:
-        raise HTTPException(status_code=502, detail=f"视频生成成功但没有返回视频：{result}")
+        raise missing_output("视频", provider, payload.model, task_id, "视频地址")
     local_urls = [await save_remote_video_to_output(url) for url in urls]
     return {"videos": local_urls, "task_id": task_id, "raw": result}
 
@@ -20125,24 +20756,25 @@ async def canvas_audio_generation(payload: CanvasAudioRequest, node_type: str = 
     references = payload.reference_audios or ([payload.reference_audio] if payload.reference_audio else [])
     provider = get_api_provider(payload.provider_id, region=payload.region)
     if is_codex_provider(provider):
-        raise HTTPException(status_code=400, detail="OpenAI Codex CLI 当前只支持文本生成，不支持音频或音乐生成。")
+        raise HTTPException(status_code=400, detail="OpenAI Codex CLI 不支持音频或音乐生成。")
     if not (is_ai_money_provider(provider) or is_runninghub_provider(provider)):
         raise HTTPException(status_code=400, detail="当前平台尚未完成音频或音乐生成适配。")
     fallback_model = "minimax-music-2.6" if node_type == "music_generation" else "doubao-seed-audio-1.0"
     model = selected_model(payload.model, (provider.get("audio_models") or [fallback_model])[0])
+    prompt_count = int(bool(str(payload.prompt or "").strip()))
     profile = resolve_model_capability_request(
         provider.get("id") or payload.provider_id,
         model,
         payload.family_id,
         node_type,
         input_counts={
-            "prompt": 1,
+            "prompt": prompt_count,
             "image": 0,
             "video": 0,
             "audio": len(references),
         },
         input_roles=payload.input_roles or {
-            "prompt": 1,
+            "prompt": prompt_count,
             "reference_audio": len(references),
         },
         parameters=canvas_audio_capability_parameters(payload),
@@ -20152,16 +20784,12 @@ async def canvas_audio_generation(payload: CanvasAudioRequest, node_type: str = 
     payload.model = model
     capability_parameters = canvas_audio_capability_parameters(payload)
     platform_parameters = MODEL_CAPABILITY_REGISTRY.platform_parameters(profile, capability_parameters)
+    kind = "音乐" if node_type == "music_generation" else "音频"
     if is_runninghub_provider(provider):
         try:
             return await generate_runninghub_audio(payload, provider, platform_parameters)
-        except HTTPException:
-            raise
-        except httpx.HTTPStatusError as exc:
-            raise HTTPException(status_code=exc.response.status_code, detail=f"RunningHub {'音乐' if node_type == 'music_generation' else '音频'}接口错误：{exc.response.text[:500]}") from exc
         except httpx.HTTPError as exc:
-            log_net_error(f"{'音乐' if node_type == 'music_generation' else '音频'}(RunningHub) 网络/TLS错误 model={model}", exc)
-            raise HTTPException(status_code=502, detail=f"请求 RunningHub {'音乐' if node_type == 'music_generation' else '音频'}接口失败：{exc}") from exc
+            raise generation_http_failure(exc, kind, provider, model) from exc
     try:
         return await generate_ai_money_audio(
             provider=provider,
@@ -20177,13 +20805,8 @@ async def canvas_audio_generation(payload: CanvasAudioRequest, node_type: str = 
             pitch_rate=payload.pitch_rate,
             capability_parameters=platform_parameters,
         )
-    except HTTPException:
-        raise
-    except httpx.HTTPStatusError as exc:
-        raise HTTPException(status_code=exc.response.status_code, detail=f"laohu {'音乐' if node_type == 'music_generation' else '音频'}接口错误：{exc.response.text[:500]}") from exc
     except httpx.HTTPError as exc:
-        log_net_error(f"{'音乐' if node_type == 'music_generation' else '音频'}(laohu) 网络/TLS错误 model={model}", exc)
-        raise HTTPException(status_code=502, detail=f"请求 laohu {'音乐' if node_type == 'music_generation' else '音频'}接口失败：{exc}") from exc
+        raise generation_http_failure(exc, kind, provider, model) from exc
 
 @app.post("/api/canvas-audio")
 async def canvas_audio(payload: CanvasAudioRequest):
@@ -20197,7 +20820,7 @@ async def canvas_music(payload: CanvasAudioRequest):
 async def canvas_video(payload: CanvasVideoRequest):
     provider = get_api_provider(payload.provider_id, region=payload.region)
     if is_codex_provider(provider):
-        raise HTTPException(status_code=400, detail="OpenAI Codex CLI 当前只支持文本生成，不支持视频生成。")
+        raise HTTPException(status_code=400, detail="OpenAI Codex CLI 不支持视频生成。")
     model = selected_model(payload.model, (provider.get("video_models") or ["veo3-fast"])[0])
     capability_parameters = canvas_video_capability_parameters(payload)
     profile = resolve_model_capability_request(
@@ -20206,13 +20829,13 @@ async def canvas_video(payload: CanvasVideoRequest):
         payload.family_id,
         "video_generation",
         input_counts={
-            "prompt": 1,
+            "prompt": 1 if str(payload.prompt or "").strip() else 0,
             "image": len(payload.images or []),
             "video": len(payload.videos or []),
             "audio": len(payload.audios or []),
         },
         input_roles=payload.input_roles or {
-            "prompt": 1,
+            "prompt": 1 if str(payload.prompt or "").strip() else 0,
             "first_frame": sum(1 for item in payload.images or [] if str(item.role or "").strip().lower() == "first_frame"),
             "last_frame": sum(1 for item in payload.images or [] if str(item.role or "").strip().lower() == "last_frame"),
             "reference": sum(1 for item in payload.images or [] if str(item.role or "").strip().lower() not in {"first_frame", "last_frame"}),
@@ -20220,6 +20843,10 @@ async def canvas_video(payload: CanvasVideoRequest):
             "reference_audio": len(payload.audios or []),
         },
         parameters=capability_parameters,
+        input_metadata={"prompt": [{
+            "characters": len(str(payload.prompt or "")),
+            "bytes": len(str(payload.prompt or "").encode("utf-8")),
+        }]},
         providers=[provider],
     )
     validate_canvas_video_prompt(profile, payload.prompt)
@@ -20231,25 +20858,13 @@ async def canvas_video(payload: CanvasVideoRequest):
     if is_runninghub_provider(provider):
         try:
             return await generate_runninghub_video(payload, provider, platform_parameters)
-        except HTTPException as exc:
-            print(f"RunningHub 视频生成失败 model={payload.model}: {exc.detail}")
-            raise
-        except httpx.HTTPStatusError as exc:
-            text = exc.response.text
-            raise HTTPException(status_code=exc.response.status_code, detail=f"RunningHub 视频接口错误：{text}") from exc
         except httpx.HTTPError as exc:
-            log_net_error(f"视频(RunningHub) 网络/TLS错误 model={payload.model}", exc)
-            raise HTTPException(status_code=502, detail=f"请求 RunningHub 视频接口失败：{exc}") from exc
+            raise generation_http_failure(exc, "视频", provider, model) from exc
     if is_ai_money_provider(provider):
         try:
             return await generate_ai_money_video(payload, provider, platform_parameters)
-        except HTTPException:
-            raise
-        except httpx.HTTPStatusError as exc:
-            raise HTTPException(status_code=exc.response.status_code, detail=f"laohu 视频接口错误：{exc.response.text[:500]}") from exc
         except httpx.HTTPError as exc:
-            log_net_error(f"视频(laohu) 网络/TLS错误 model={payload.model}", exc)
-            raise HTTPException(status_code=502, detail=f"请求 laohu 视频接口失败：{exc}") from exc
+            raise generation_http_failure(exc, "视频", provider, model) from exc
     base_url = video_api_root(provider)
     if not base_url:
         raise HTTPException(status_code=400, detail=f"{provider.get('name') or provider['id']} 未配置 Base URL")
@@ -20271,13 +20886,8 @@ async def canvas_video(payload: CanvasVideoRequest):
                 if is_tudou_grok_video_model(requested_model):
                     return await generate_tudou_grok_video(tudou_client, payload, provider, base_url, requested_model)
                 return await generate_tudou_video(tudou_client, payload, provider, base_url, requested_model)
-        except httpx.HTTPStatusError as exc:
-            text = exc.response.text
-            friendly = friendly_video_error_detail(text, requested_model, provider)
-            raise HTTPException(status_code=exc.response.status_code, detail=friendly or f"土豆视频接口错误：{text}") from exc
         except httpx.HTTPError as exc:
-            log_net_error(f"视频(土豆) 网络/TLS错误 model={requested_model}", exc)
-            raise HTTPException(status_code=502, detail=f"请求土豆视频接口失败：{exc}") from exc
+            raise generation_http_failure(exc, "视频", provider, model) from exc
     is_veo31 = is_apimart and is_apimart_veo31_model(requested_model)
     if is_agnes:
         try:
@@ -20290,34 +20900,22 @@ async def canvas_video(payload: CanvasVideoRequest):
                     requested_model,
                     platform_parameters,
                 )
-        except httpx.HTTPStatusError as exc:
-            text = exc.response.text
-            raise HTTPException(status_code=exc.response.status_code, detail=f"Agnes 视频接口错误：{text}") from exc
         except httpx.HTTPError as exc:
-            log_net_error(f"视频(Agnes) 网络/TLS错误 model={requested_model}", exc)
-            raise HTTPException(status_code=502, detail=f"请求 Agnes 视频接口失败：{exc}") from exc
+            raise generation_http_failure(exc, "视频", provider, model) from exc
     if is_lingjing:
         try:
             async with httpx.AsyncClient(timeout=VIDEO_POLL_TIMEOUT) as lingjing_client:
                 return await generate_lingjing_openai_video(lingjing_client, payload, provider, base_url, requested_model)
-        except httpx.HTTPStatusError as exc:
-            text = exc.response.text
-            raise HTTPException(status_code=exc.response.status_code, detail=f"灵境 API 视频接口错误：{text}") from exc
         except httpx.HTTPError as exc:
-            log_net_error(f"视频(灵境) 网络/TLS错误 model={requested_model}", exc)
-            raise HTTPException(status_code=502, detail=f"请求灵境 API 视频接口失败：{exc}") from exc
+            raise generation_http_failure(exc, "视频", provider, model) from exc
     # 玉玉API veo3.1 走 OpenAI multipart 格式（支持 seconds 时长）；其余模型（doubao 等）
     # 沿用下方原生 /v1/video/create JSON 流程。
     if is_yuli and yuli_is_veo_openai_model(requested_model):
         try:
             async with httpx.AsyncClient(timeout=VIDEO_POLL_TIMEOUT) as yuli_client:
                 return await generate_yuli_openai_video(yuli_client, payload, provider, base_url, requested_model)
-        except httpx.HTTPStatusError as exc:
-            text = exc.response.text
-            raise HTTPException(status_code=exc.response.status_code, detail=f"上游视频接口错误：{text}") from exc
         except httpx.HTTPError as exc:
-            log_net_error(f"视频(玉玉) 网络/TLS错误 model={requested_model}", exc)
-            raise HTTPException(status_code=502, detail=f"请求上游视频接口失败：{exc}") from exc
+            raise generation_http_failure(exc, "视频", provider, model) from exc
     try:
         async with httpx.AsyncClient(timeout=VIDEO_POLL_TIMEOUT) as client:
             # --- 构造图片载荷 ---
@@ -20655,7 +21253,7 @@ async def canvas_video(payload: CanvasVideoRequest):
                 result = await wait_for_video_task(client, provider, task_id, submit_url)
             urls = video_output_urls(result)
             if not urls:
-                raise HTTPException(status_code=502, detail=f"视频生成成功但没有返回视频：{result}")
+                raise missing_output("视频", provider, payload.model, task_id, "视频地址")
             local_urls = [await save_remote_video_to_output(url) for url in urls]
             return {"videos": local_urls, "task_id": task_id, "raw": result}
     except httpx.HTTPStatusError as exc:
@@ -20669,24 +21267,24 @@ async def canvas_video(payload: CanvasVideoRequest):
         valid_models_match = re.search(r"not in\s*\[([^\]]+)\]", text)
         if valid_models_match:
             valid_models = [m.strip() for m in valid_models_match.group(1).split(",") if m.strip()]
-            sample = valid_models[:30]
+            sample = [m for m in valid_models if diagnostic_id_value(m)][:30]
             more = f"（共 {len(valid_models)} 个，仅显示前 {len(sample)} 个）" if len(valid_models) > len(sample) else ""
             hint = (
                 f"上游「{provider_name}」不识别模型「{requested_model}」。\n\n"
                 f"上游支持的视频模型清单{more}：\n  {', '.join(sample)}\n\n"
                 f"请到「API 设置」里把视频模型改成上面列表中的一个。"
             )
-            raise HTTPException(status_code=exc.response.status_code, detail=hint) from exc
+            raise generation_http_failure(exc, "视频", provider, requested_model, hint=hint) from exc
         # 2) 模型名合法但账号没开通通道
         if "channel not found" in text or "model_not_found" in text:
             hint = (
                 f"上游「{provider_name}」识别了模型「{requested_model}」，但你的 API Key 账号下**没有该模型的可用通道**。\n\n"
                 f"原因：你的账号没开通这个模型的访问权限（付费/订阅相关）。\n\n"
                 f"解决方法：\n"
-                f"  1. 登录 {provider.get('base_url') or '上游平台'} 控制台，开通该模型 / 充值；\n"
+                f"  1. 登录 上游平台 控制台，开通该模型 / 充值；\n"
                 f"  2. 或在「API 设置」里把视频模型改成你账号已开通的型号（如 veo3-fast / veo2-fast / sora-2 等）。"
             )
-            raise HTTPException(status_code=exc.response.status_code, detail=hint) from exc
+            raise generation_http_failure(exc, "视频", provider, requested_model, hint=hint) from exc
         if "text.duration" in text or "specified duration is not supported" in text:
             hint = (
                 f"上游「{provider_name}」模型「{requested_model}」不支持当前时长参数。\n\n"
@@ -20694,7 +21292,7 @@ async def canvas_video(payload: CanvasVideoRequest):
                 f"也可能自动按平台默认时长生成，例如 5 秒。\n\n"
                 f"请把视频时长切回该模型支持的值，或改用支持更长时长的视频模型。"
             )
-            raise HTTPException(status_code=exc.response.status_code, detail=hint) from exc
+            raise generation_http_failure(exc, "视频", provider, requested_model, hint=hint) from exc
         if "audio duration" in text.lower():
             too_long = "less than or equal" in text.lower() or "15.2" in text
             bound_hint = "太长（超过 15.2 秒）" if too_long else "太短（不足 1.8 秒）"
@@ -20703,7 +21301,7 @@ async def canvas_video(payload: CanvasVideoRequest):
                 f"方舟 Seedance 的参考音频时长必须在 1.8 ~ 15.2 秒之间，"
                 f"请把音频裁剪到这个区间后再作为参考音频输入。"
             )
-            raise HTTPException(status_code=exc.response.status_code, detail=hint) from exc
+            raise generation_http_failure(exc, "视频", provider, requested_model, hint=hint) from exc
         if "inputimagesensitivecontentdetected" in text.lower() or "privacyinformation" in text.lower() or "may contain real person" in text.lower():
             hint = (
                 f"上游「{provider_name}」拦截了输入参考图，原因是图片里可能包含真人身份/隐私信息。\n\n"
@@ -20713,11 +21311,10 @@ async def canvas_video(payload: CanvasVideoRequest):
                 f"  2. 先把真人脸做模糊、遮挡、裁掉，或转成明显的二次元/插画风；\n"
                 f"  3. 如果只是想做文生视频，先去掉参考图只保留文字提示词测试。"
             )
-            raise HTTPException(status_code=exc.response.status_code, detail=hint) from exc
-        raise HTTPException(status_code=exc.response.status_code, detail=f"上游视频接口错误：{text}") from exc
+            raise generation_http_failure(exc, "视频", provider, requested_model, hint=hint) from exc
+        raise generation_http_failure(exc, "视频", provider, requested_model) from exc
     except httpx.HTTPError as exc:
-        log_net_error(f"视频 网络/TLS错误 provider={provider.get('id')} model={payload.model}", exc)
-        raise HTTPException(status_code=502, detail=f"请求上游视频接口失败：{exc}") from exc
+        raise generation_http_failure(exc, "视频", provider, requested_model) from exc
 
 # --- Canvas LLM ---
 
@@ -20742,24 +21339,38 @@ def ai_money_special_text_value(raw, operation):
         return str(data.get("prompt") or data.get("description") or data.get("result_text") or "").strip()
     return str(data.get("result_text") or data.get("text") or data.get("prompt") or "").strip()
 
+def ai_money_text_asset_body(model, prompt, parameters, images, videos, audios):
+    body = {"model": model, **parameters}
+    if prompt:
+        body["prompt"] = prompt
+    if images:
+        body["images" if model == "kling-elements-advanced" else "image_urls"] = images
+    if videos:
+        if model in {"kling-elements-advanced", "kling-lip-sync-identify-face"}:
+            body.setdefault("metadata", {})["video_url"] = videos[0]
+        else:
+            body["video_url"] = videos[0]
+    if audios:
+        body["audio_url"] = audios[0]
+    return body
+
 async def wait_for_ai_money_text_task(client, provider, task_id):
     base_url = laohu_api_base_url(provider)
     task_url = f"{base_url}/v1/video/generations/{urllib.parse.quote(str(task_id), safe='')}"
     deadline = time.monotonic() + VIDEO_POLL_TIMEOUT
-    last_payload = {}
     while time.monotonic() < deadline:
         await asyncio.sleep(max(2.0, IMAGE_POLL_INTERVAL))
         response = await client.get(task_url, headers=api_headers(provider=provider))
         response.raise_for_status()
         raw = response.json()
-        last_payload = raw
         data = raw.get("data") if isinstance(raw, dict) and isinstance(raw.get("data"), dict) else raw
         status = str((data or {}).get("status") or "").strip().upper()
         if ai_money_special_text_value(raw, "prompt_enhancement"):
             return raw
         if status in VIDEO_TASK_FAILURE_STATUSES:
-            raise HTTPException(status_code=502, detail=f"laohu 文本任务失败：{str(raw)[:500]}")
-    raise HTTPException(status_code=504, detail=f"laohu 文本任务超时：{last_payload or task_id}")
+            raise generation_failure("文本", provider, "", "terminal", f"平台返回终态 {status}", "请按原任务编号查看平台执行记录。",
+                                     code=status, task_id=task_id)
+    raise poll_deadline("文本", provider, task_id)
 
 async def generate_ai_money_special_text(payload, provider, profile, platform_parameters):
     operation = str(profile.get("operation") or "").strip()
@@ -20780,19 +21391,10 @@ async def generate_ai_money_special_text(payload, provider, profile, platform_pa
             response.raise_for_status()
             raw = response.json()
         elif operation == "asset_creation":
-            body = {"model": payload.model, **platform_parameters}
-            if payload.message:
-                body["prompt"] = payload.message
-            if payload.images:
-                body["images" if payload.model == "kling-elements-advanced" else "image_urls"] = [await ai_money_upload_reference(client, provider, image, "image") for image in payload.images]
-            if payload.videos:
-                video_url = await ai_money_upload_reference(client, provider, payload.videos[0], "video")
-                if payload.model in {"kling-elements-advanced", "kling-lip-sync-identify-face"}:
-                    body.setdefault("metadata", {})["video_url"] = video_url
-                else:
-                    body["video_url"] = video_url
-            if payload.audios:
-                body["audio_url"] = await ai_money_upload_reference(client, provider, payload.audios[0], "audio")
+            images = [await ai_money_upload_reference(client, provider, image, "image") for image in payload.images]
+            videos = [await ai_money_upload_reference(client, provider, video, "video") for video in payload.videos[:1]]
+            audios = [await ai_money_upload_reference(client, provider, audio, "audio") for audio in payload.audios[:1]]
+            body = ai_money_text_asset_body(payload.model, payload.message, platform_parameters, images, videos, audios)
             response = await client.post(ai_money_text_specialist_url(provider, operation), headers=api_headers(provider=provider, model=payload.model), json=body)
             response.raise_for_status()
             raw = response.json()
@@ -20918,7 +21520,10 @@ async def canvas_llm(payload: CanvasLLMRequest):
     payload.model = model
     platform_parameters = MODEL_CAPABILITY_REGISTRY.platform_parameters(profile, payload.parameters)
     if is_ai_money_provider(_provider) and str(profile.get("operation") or "") in {"transcription", "prompt_enhancement", "image_description", "asset_creation"}:
-        return await generate_ai_money_special_text(payload, _provider, profile, platform_parameters)
+        try:
+            return await generate_ai_money_special_text(payload, _provider, profile, platform_parameters)
+        except httpx.HTTPError as exc:
+            raise generation_http_failure(exc, "文本", _provider, model) from exc
     if payload.audios:
         raise HTTPException(status_code=400, detail="当前模型虽声明音频理解能力，但该平台的音频消息适配器尚未完成。")
     # 判断协议：APIMart 异步 vs 标准 OpenAI
@@ -20983,9 +21588,9 @@ async def canvas_llm(payload: CanvasLLMRequest):
     except httpx.HTTPStatusError as exc:
         body = exc.response.text or ""
         friendly = friendly_chat_error_detail(body, model, _llm_provider)
-        raise HTTPException(status_code=exc.response.status_code, detail=friendly or f"上游接口错误：{body}") from exc
+        raise generation_http_failure(exc, "文本", _llm_provider, model, hint=friendly) from exc
     except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"请求上游接口失败：{exc}") from exc
+        raise generation_http_failure(exc, "文本", _llm_provider, model) from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -21004,18 +21609,21 @@ async def canvas_llm(payload: CanvasLLMRequest):
 # --- 画布管理 ---
 
 from canvas_agent import create_agent_router
-from studio_projects import StudioProjectStore, create_studio_projects_router
+from studio_projects import StudioProjectNotFound, StudioProjectStore, create_studio_projects_router, _guard_local_write
 from studio_manuscripts import StudioManuscriptStore, create_studio_manuscripts_router
 from studio_script_import import StudioScriptImport
 from studio_connection import create_connection_router
-from studio_articles import StudioArticleStore, create_studio_articles_router
+from studio_articles import ArticleGenerationRequest, StudioArticleStore, create_studio_articles_router
 from studio_article_generation import StudioArticleGenerationBridge
-from studio_music import StudioMusicStore
+from studio_music import MusicGenerationRequest, StudioMusicStore
 from studio_music_generation import StudioMusicGenerationBridge
-from studio_manuscript_generation import StudioManuscriptGenerationBridge, create_studio_manuscript_generation_router
+from studio_manuscript_generation import (
+    NovelGenerationRequest, ScriptGenerationRequest, StudioManuscriptGenerationBridge,
+    create_studio_manuscript_generation_router,
+)
 from studio_hypit import create_hypit_router
 from hypit_runtime import HypitRuntime
-from studio_execution import StudioExecution, input_media as studio_input_media, project_workflow_fields as studio_project_workflow_fields, recipe as studio_node_recipe, request_for as studio_request_for, stable as studio_stable
+from studio_execution import FIELDS as STUDIO_EXECUTION_FIELDS, StudioExecution, input_media as studio_input_media, project_workflow_fields as studio_project_workflow_fields, recipe as studio_node_recipe, request_for as studio_request_for, stable as studio_stable
 from studio_app_execution import StudioAppExecution, _schema_fields as studio_app_schema_fields
 from studio_hypit_models import create_hypit_models_router, _reject_secrets, _is_secret_identifier, _validate_parameters
 from studio_hypit_flow import HypitFlowRunner
@@ -21078,7 +21686,16 @@ def studio_canvas_delete(canvas_id, expected_revision=None):
 
 STUDIO_CANVAS_ADAPTER = {'list': list_canvases, 'get': load_canvas, 'create': new_canvas,
                          'rename': studio_canvas_rename, 'delete': studio_canvas_delete}
+from studio_motion import MotionWorkbenches, create_motion_router
+from studio_motion_library import MotionLibraryService, create_motion_library_router
+from studio_project_media import ProjectMedia, create_project_media_router
+
 STUDIO_PROJECTS = StudioProjectStore(BASE_DIR, STUDIO_CANVAS_ADAPTER)
+MOTION_WORKBENCHES = MotionWorkbenches(STUDIO_PROJECTS, PROJECT_STORAGE)
+MOTION_LIBRARY = MotionLibraryService(BASE_DIR, MOTION_WORKBENCHES)
+STUDIO_MEDIA = ProjectMedia(PROJECT_STORAGE, STUDIO_PROJECTS, MOTION_WORKBENCHES)
+PROJECT_STORAGE.check_project_references = STUDIO_MEDIA.check_delete
+STUDIO_PROJECTS.before_motion_archive = MOTION_WORKBENCHES.archive
 STUDIO_MANUSCRIPTS = StudioManuscriptStore(BASE_DIR, STUDIO_PROJECTS)
 HYPIT_RUNTIME = HypitRuntime(BASE_DIR)
 
@@ -21200,14 +21817,25 @@ STUDIO_MUSIC = StudioMusicStore(
 )
 
 
+@app.on_event('startup')
+async def start_motion_media_sync():
+    MOTION_WORKBENCHES.start_sync()
+
+
 @app.on_event('shutdown')
 async def studio_shutdown():
     # 仅关闭此服务创建的预览进程；原生 Build 由持久 Worker 管理，不按端口杀进程。
+    await asyncio.to_thread(MOTION_WORKBENCHES.close)
     await asyncio.to_thread(HYPIT_RUNTIME.close)
 
 
 app.include_router(create_studio_projects_router(BASE_DIR, STUDIO_CANVAS_ADAPTER, store=STUDIO_PROJECTS))
-app.include_router(create_connection_router(STUDIO_PROJECTS.get))
+app.include_router(create_connection_router(
+    STUDIO_PROJECTS.get, STUDIO_PROJECTS.connection_snapshot, read_motion_preferences=MOTION_LIBRARY.preferences,
+))
+app.include_router(create_motion_router(MOTION_WORKBENCHES))
+app.include_router(create_motion_library_router(BASE_DIR, MOTION_WORKBENCHES, service=MOTION_LIBRARY))
+app.include_router(create_project_media_router(STUDIO_MEDIA))
 app.include_router(create_hypit_router(BASE_DIR, STUDIO_PROJECTS.get, HYPIT_RUNTIME, PROJECT_STORAGE.register_managed_result))
 app.include_router(create_laohu_account_router(
     LAOHU_ACCOUNT_STATE,
@@ -21346,7 +21974,7 @@ def studio_settings_canvas_supported_output_slots(module_id, node, request):
         return []
     if module_id == "hypit":
         candidates = studio_hypit_supported_output_slots(node, request)
-    elif module_id == "article":
+    elif module_id in {"article", "motion"}:
         candidates = studio_article_supported_output_slots(node, request)
     elif module_id == "music":
         candidates = studio_music_supported_output_slots(node, request)
@@ -21373,7 +22001,7 @@ def studio_hypit_task_metadata(canvas, node, request):
                 raise HTTPException(status_code=400, detail=rejection)
         module_name = {
             "hypit": "Hypit", "article": "文章配置图", "music": "音乐配置图",
-            "script": "剧本设置图", "novel": "小说设置图",
+            "script": "剧本设置图", "novel": "小说设置图", "motion": "动画设置图",
         }[module_id]
         raise HTTPException(status_code=400, detail=f"当前生成节点不符合 {module_name} 输出契约，请检查模型设置")
     return {
@@ -21395,7 +22023,7 @@ async def studio_preflight(canvas, node, request, request_id, *, record_run=True
         if not supported_slots:
             module_name = {
                 "hypit": "Hypit", "article": "文章配置图", "music": "音乐配置图",
-                "script": "剧本设置图", "novel": "小说设置图",
+                "script": "剧本设置图", "novel": "小说设置图", "motion": "动画设置图",
             }[module_id]
             raise HTTPException(status_code=400, detail=f"当前生成节点不符合 {module_name} 输出契约，请检查模型设置")
         by_id = {str(item.get("id") or ""): item for item in canvas.get("nodes", []) if isinstance(item, dict)}
@@ -21410,7 +22038,7 @@ async def studio_preflight(canvas, node, request, request_id, *, record_run=True
         if unsupported:
             module_name = {
                 "hypit": "Hypit", "article": "文章配置图", "music": "音乐配置图",
-                "script": "剧本设置图", "novel": "小说设置图",
+                "script": "剧本设置图", "novel": "小说设置图", "motion": "动画设置图",
             }[module_id]
             raise HTTPException(status_code=400, detail=f"当前模型不适用于 {module_name} {unsupported[0]} 输出用途")
     preflight_payload = CanvasPreflightRequest(
@@ -22014,6 +22642,23 @@ HYPIT_SETTINGS_CANVAS_SERVICE = HypitSettingsCanvasService(
     broadcast_canvas_updated=manager.broadcast_canvas_updated,
     now_ms=now_ms,
 )
+MOTION_SETTINGS_CANVAS_SERVICE = HypitSettingsCanvasService(
+    load_canvas=load_canvas,
+    save_canvas=save_canvas,
+    lock=CANVAS_LOCK,
+    load_legacy_settings=lambda: None,
+    backup_legacy_settings=lambda _record: None,
+    migrate_legacy_settings=legacy_hypit_defaults_to_canvas,
+    validate_canvas=validate_hypit_settings_canvas,
+    test_statuses=lambda canvas_id, canvas: studio_hypit_test_statuses(canvas_id, canvas, module_id="motion"),
+    backup_scaffold=None,
+    broadcast_canvas_updated=manager.broadcast_canvas_updated,
+    now_ms=now_ms,
+    canvas_id="motion-settings",
+    module_id="motion",
+    title="动画生成配置",
+    migrate_legacy=False,
+)
 ARTICLE_SETTINGS_CANVAS_SERVICE = HypitSettingsCanvasService(
     load_canvas=load_canvas,
     save_canvas=save_canvas,
@@ -22106,6 +22751,7 @@ CANVAS_SETTINGS_SERVICE = CanvasSettingsService(
 )
 SETTINGS_CANVAS_SERVICES = {
     HYPIT_SETTINGS_CANVAS_ID: HYPIT_SETTINGS_CANVAS_SERVICE,
+    "motion-settings": MOTION_SETTINGS_CANVAS_SERVICE,
     ARTICLE_SETTINGS_CANVAS_ID: ARTICLE_SETTINGS_CANVAS_SERVICE,
     MUSIC_SETTINGS_CANVAS_ID: MUSIC_SETTINGS_CANVAS_SERVICE,
     SCRIPT_SETTINGS_CANVAS_ID: SCRIPT_SETTINGS_CANVAS_SERVICE,
@@ -22138,6 +22784,11 @@ app.include_router(create_hypit_settings_canvas_router(
     service=HYPIT_SETTINGS_CANVAS_SERVICE,
     submit_test=studio_hypit_submit_settings_canvas_request,
     get_test=studio_hypit_get_settings_canvas_request,
+))
+app.include_router(create_hypit_settings_canvas_router(
+    service=MOTION_SETTINGS_CANVAS_SERVICE,
+    base_path="/api/studio/motion/settings-canvas",
+    include_test_routes=False,
 ))
 app.include_router(create_hypit_settings_canvas_router(
     service=ARTICLE_SETTINGS_CANVAS_SERVICE,
@@ -22222,13 +22873,43 @@ async def studio_collect(result, request, task):
     return media
 
 
+def studio_bound_text_model_profile(canvas, node):
+    if node.get("type") not in STUDIO_EXECUTION_FIELDS:
+        return None
+    kind, provider_key, model_key = STUDIO_EXECUTION_FIELDS[node["type"]]
+    settings = node.get("runSettings") or {}
+    provider_id, model_id = settings.get(provider_key), settings.get(model_key)
+    values = (settings.get("capabilityParameters") or {}).get(model_id) or {}
+    has_mentions = any(isinstance(value, str) and ("@{text:" in value or "@{text[" in value or "@{ref:" in value) for value in values.values())
+    if not has_mentions and not any(edge.get("to", edge.get("target")) == node.get("id") and
+               str(edge.get("targetFieldKey") or edge.get("target_field_key") or "").startswith("model-text::")
+               for edge in canvas.get("connections") or []):
+        return None
+    if not provider_id or not model_id:
+        return None
+    region = (settings.get("rhRegion") or settings.get("region") or "") if provider_id == "runninghub" else ""
+    selection = node.get("modelSelection") or {}
+    provider = get_api_provider_exact(provider_id)
+    if canvas.get("id") == CANVAS_SETTINGS_CANVAS_ID and selection.get("option_id"):
+        option = _canvas_settings_selected_option(CanvasPreflightRequest(
+            canvas_id=canvas["id"], node_id=node["id"], option_id=selection["option_id"],
+            provider_id=provider_id, model_id=model_id, operation=selection.get("operation", ""),
+            node_type=kind + "_generation", region=region,
+        ), canvas)
+        if option:
+            provider = _provider_for_canvas_settings_test(option)[0]
+    return MODEL_CAPABILITY_REGISTRY.find_model([provider], provider_id, model_id, kind + "_generation",
+                                               operation=selection.get("operation", ""), region=region)
+
+
 STUDIO_EXECUTION = StudioExecution(load_canvas=load_canvas, save_canvas=save_canvas, lock=CANVAS_LOCK,
                                    storage=PROJECT_STORAGE, preflight=studio_preflight, generate=studio_generate,
                                    collect=studio_collect, notify=studio_notify,
                                    task_metadata=studio_hypit_task_metadata,
                                    bind_execution_auth=laohu_bind_execution_auth,
                                    execution_auth_scope=laohu_execution_auth_scope,
-                                   release_execution_auth=laohu_release_execution_auth)
+                                   release_execution_auth=laohu_release_execution_auth,
+                                   model_profile=studio_bound_text_model_profile)
 
 
 async def studio_app_preflight(canvas, node, request, request_id, *, record_run=True):
@@ -22297,12 +22978,13 @@ def studio_local_comfy_generate(request):
 
 async def studio_runninghub_query(task_id, request):
     return await _runninghub_query(task_id, request.get('use_wallet', False), request.get('region', ''),
-        strict=request.get('strict_result') is True)
+        strict=request.get('strict_result') is True, apiVersion=request.get('api_version', 'legacy'))
 
 
 async def studio_runninghub_upload(ref, request):
     result = await runninghub_upload_asset(RunningHubUploadAssetRequest(url=ref['url'],
-        useWallet=request.get('use_wallet', False), region=request.get('region', '')))
+        useWallet=request.get('use_wallet', False), region=request.get('region', ''),
+        apiVersion=request.get('api_version', 'legacy')))
     return result['data']['fileName']
 
 
@@ -22425,7 +23107,7 @@ async def studio_hypit_prepare_node_request(canvas, node, request_id, upstream_r
         # 通用图片兜底分类。
         request["strict_result"] = True
     else:
-        request = studio_request_for(canvas, node)
+        request = studio_request_for(canvas, node, model_profile=studio_bound_text_model_profile(canvas, node))
     requested_slot = str((user_request or {}).get("_hypit_requested_slot") or "").strip().lower()
     requested_output_id = str((user_request or {}).get("_hypit_output_node_id") or "").strip()
     if requested_slot in HYPIT_OUTPUT_KINDS and requested_output_id:
@@ -22556,7 +23238,7 @@ async def studio_hypit_preflight_node(canvas, node, request, request_id):
         if target_slot not in supported_slots:
             module_name = {
                 "hypit": "Hypit", "article": "文章配置图", "music": "音乐配置图",
-                "script": "剧本设置图", "novel": "小说设置图",
+                "script": "剧本设置图", "novel": "小说设置图", "motion": "动画设置图",
             }.get(module_id, "设置图")
             raise HTTPException(status_code=400, detail=f"当前模型不适用于 {module_name} {target_slot} 输出用途")
     return resolved
@@ -23245,6 +23927,95 @@ NOVEL_GENERATION_BRIDGE = StudioManuscriptGenerationBridge(
 )
 
 
+async def studio_quote_prepared_node(request):
+    """Use the same quote adapter for browser and server-prepared model requests."""
+    response = await canvas_cost_estimate(CanvasCostEstimateRequest(
+        provider_id=request["provider_id"], model_id=request["model"],
+        node_type=request["kind"] + "_generation", family_id=request.get("family_id", ""),
+        region=request.get("region", ""), operation=request.get("operation", ""),
+        option_id=request.get("option_id", ""), parameters=request["parameters"],
+        inputs={**request["inputs"], "prompt": request["prompt"],
+                "system_prompt": request.get("system_prompt", "")},
+        input_roles=request.get("input_roles", {}),
+        count=request.get("count", 1) if request["kind"] == "image" else 1,
+    ))
+    return json.loads(response.body)
+
+
+@app.post("/api/studio/articles/{project_id}/generations/estimate", dependencies=[Depends(_guard_local_write)])
+async def studio_article_generation_estimate(project_id: str, payload: ArticleGenerationRequest):
+    try:
+        article = STUDIO_ARTICLES.get(project_id)
+    except StudioProjectNotFound as exc:
+        raise HTTPException(404, exc.detail) from exc
+    accepted = {"accepted_revision": int(article.get("revision") or 1),
+                "source_hash": str(article.get("source_sha256") or ""),
+                "requested_revision": payload.base_revision}
+    return await ARTICLE_GENERATION_BRIDGE._submit_locked(
+        project_id, payload.model_dump(), accepted,
+        quote_canvas=load_canvas_any(ARTICLE_SETTINGS_CANVAS_ID), quote_node=studio_quote_prepared_node,
+    )
+
+
+@app.post("/api/studio/music/{project_id}/generations/estimate", dependencies=[Depends(_guard_local_write)])
+async def studio_music_generation_estimate(project_id: str, payload: MusicGenerationRequest):
+    try:
+        music = STUDIO_MUSIC.get(project_id)
+    except StudioProjectNotFound as exc:
+        raise HTTPException(404, exc.detail) from exc
+    accepted = {"accepted_revision": int(music.get("revision") or 1),
+                "source_hash": str(music.get("source_sha256") or "")}
+    return await MUSIC_GENERATION_BRIDGE._submit_locked(
+        project_id, payload.model_dump(), accepted,
+        quote_canvas=load_canvas_any(MUSIC_SETTINGS_CANVAS_ID), quote_node=studio_quote_prepared_node,
+    )
+
+
+class ScriptGenerationEstimateRequest(ScriptGenerationRequest):
+    output_node_id: str = Field(default="", max_length=160)
+
+
+class NovelGenerationEstimateRequest(NovelGenerationRequest):
+    output_node_id: str = Field(default="", max_length=160)
+
+
+async def estimate_manuscript_generation(bridge, canvas_id, project_id, payload):
+    canvas = load_canvas_any(canvas_id)
+    values = payload.model_dump(exclude_unset=True)
+    if not values.get("output_node_id"):
+        outputs = [node for node in canvas.get("nodes", [])
+                   if node.get("type") == "smart-hypit-output" and node.get("hypitSlot") == "text"]
+        if len(outputs) != 1:
+            raise HTTPException(400, "请先在该模块的 API 设置中添加一个文本输出")
+        values["output_node_id"] = outputs[0]["id"]
+    return await bridge._submit_locked(project_id, values, quote_canvas=canvas,
+                                       quote_node=studio_quote_prepared_node)
+
+
+@app.post("/api/studio/scripts/{project_id}/generations/estimate", dependencies=[Depends(_guard_local_write)])
+async def studio_script_generation_estimate(project_id: str, payload: ScriptGenerationEstimateRequest):
+    return await estimate_manuscript_generation(SCRIPT_GENERATION_BRIDGE, SCRIPT_SETTINGS_CANVAS_ID,
+                                                project_id, payload)
+
+
+@app.post("/api/studio/novels/{project_id}/generations/estimate", dependencies=[Depends(_guard_local_write)])
+async def studio_novel_generation_estimate(project_id: str, payload: NovelGenerationEstimateRequest):
+    return await estimate_manuscript_generation(NOVEL_GENERATION_BRIDGE, NOVEL_SETTINGS_CANVAS_ID,
+                                                project_id, payload)
+
+class HypitCostEstimateRequest(BaseModel):
+    slot: str
+    output_node_id: str
+    request: dict = Field(default_factory=dict)
+    base_revision: int | None = None
+
+
+@app.post("/api/hypit/settings-canvas/estimate", dependencies=[Depends(_guard_local_write)])
+async def studio_hypit_generation_estimate(payload: HypitCostEstimateRequest):
+    return await HYPIT_FLOW_RUNNER.estimate(load_canvas_any(HYPIT_SETTINGS_CANVAS_ID),
+        payload.slot, payload.output_node_id, payload.model_dump(), studio_quote_prepared_node)
+
+
 async def studio_article_submit_generation(project_id, payload, accepted_context):
     return await ARTICLE_GENERATION_BRIDGE.submit(project_id, payload, accepted_context)
 
@@ -23300,7 +24071,7 @@ def studio_hypit_test_statuses(canvas_id, canvas, *, module_id="hypit"):
         raise ValueError(f"{module_name} 运行状态只能读取对应保留配置图")
     return project_hypit_execution_statuses(
         canvas,
-        PROJECT_STORAGE.get_canvas_task,
+        PROJECT_STORAGE.get_settings_canvas_task,
         studio_hypit_verified_managed_result,
         canvas_id=str(canvas_id),
         module_id=module_id,
@@ -23468,9 +24239,11 @@ async def studio_cancel_node(canvas, node, task_id):
 
 
 STUDIO_CANVAS = HeadlessCanvas(studio_load_canvas, studio_save_canvas, CANVAS_LOCK, studio_submit_node,
-                              studio_cancel_node, studio_validate_model, studio_notify)
+                              studio_cancel_node, studio_validate_model, studio_notify,
+                              load_default_graph=CANVAS_SETTINGS_SERVICE.ensure_canvas)
 STUDIO_SCRIPT_IMPORT = StudioScriptImport(STUDIO_MANUSCRIPTS, STUDIO_CANVAS)
 STUDIO_CANVAS.script_import_handler = STUDIO_SCRIPT_IMPORT.execute
+STUDIO_CANVAS.script_source_status = STUDIO_SCRIPT_IMPORT.check_sources
 app.include_router(studio_module_models.create_module_models_router(build_model_capability_catalog))
 app.include_router(create_agent_router(BASE_DIR, studio_load_canvas, executor=STUDIO_CANVAS))
 
@@ -24323,7 +25096,7 @@ async def delete_asset_library_category(category_id: str, library_id: str = ""):
         raise HTTPException(status_code=404, detail="分类不存在")
     if cat.get("type") == "workflow" and category_id == "workflows" and (library.get("id") or "") == "default":
         raise HTTPException(status_code=400, detail="默认工作流分类不能删除")
-    ensure_no_studio_article_media_references(
+    ensure_no_project_media_references(
         "asset",
         [item.get("material_id") for item in (cat.get("items") or []) if isinstance(item, dict)],
     )
@@ -24518,10 +25291,9 @@ async def caption_image_with_provider(abs_path, prompt, provider_id, model, ms_m
     except httpx.HTTPStatusError as exc:
         body = exc.response.text or ""
         friendly = friendly_chat_error_detail(body, resolved_model, llm_provider)
-        raise HTTPException(status_code=exc.response.status_code, detail=friendly or f"上游接口错误：{body}") from exc
+        raise generation_http_failure(exc, "文本", llm_provider, resolved_model, hint=friendly) from exc
     except httpx.HTTPError as exc:
-        log_net_error(f"对话 网络/TLS错误 provider={llm_provider} model={resolved_model}", exc)
-        raise HTTPException(status_code=502, detail=f"请求上游接口失败：{exc}") from exc
+        raise generation_http_failure(exc, "文本", llm_provider, resolved_model) from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -24579,7 +25351,7 @@ async def delete_asset_library_item(item_id: str):
     if not removed:
         raise HTTPException(status_code=404, detail="资产不存在")
     if isinstance(removed, dict) and removed.get("material_id"):
-        ensure_no_studio_article_media_references("asset", [removed.get("material_id")])
+        ensure_no_project_media_references("asset", [removed.get("material_id")])
     remove_asset_library_file(removed)  # 同时删除本地文件，避免磁盘上堆积
     save_asset_library(lib)
     return {"library": lib}
@@ -24604,7 +25376,7 @@ async def batch_delete_asset_library_items(payload: AssetLibraryBatchDeleteReque
                 else:
                     keep.append(item)
             cat["items"] = keep
-    ensure_no_studio_article_media_references(
+    ensure_no_project_media_references(
         "asset",
         [item.get("material_id") for item in removed_items if isinstance(item, dict)],
     )

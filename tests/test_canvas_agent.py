@@ -1,6 +1,8 @@
 import json
 import tempfile
+import time
 import unittest
+from pathlib import Path
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, HTTPException
@@ -46,15 +48,71 @@ class AgentTests(unittest.TestCase):
             with self.assertRaises(HTTPException): self.mail.submit('canvas',CommandRequest(request_id='x',action=action))
         with self.assertRaises(HTTPException): self.mail.read('../outside')
 
+    def test_projected_read_and_atomic_multi_node_command(self):
+        from threading import RLock
+        from copy import deepcopy
+        from canvas_core.headless_canvas import HeadlessCanvas
+        graph = {"id":"work", "revision":5, "nodes":[
+            {"id": key, "type":"smart-material", "title":key, "x":0, "images":[], "creationDetails":"hidden"}
+            for key in ("a","b")], "connections":[{"from":"a","to":"b","kind":"story"}]}
+        graph["nodes"].append({"id":"g","type":"smart-group","items":["a","b"]})
+        reads, saves = [], []
+        def load(key):
+            reads.append(key)
+            return deepcopy(graph)
+        def save(candidate):
+            candidate["revision"] += 1
+            graph.update(deepcopy(candidate))
+            saves.append(candidate["revision"])
+        executor = HeadlessCanvas(load, save, RLock(), None, None, None)
+        app = FastAPI()
+        app.include_router(create_agent_router(self.tmp.name, load, executor=executor))
+        root = "/api/agent/canvases/work"
+        with TestClient(app) as client:
+            response = client.post(root+"/nodes/query", json={"node_ids":["b","a"],"fields":["group_ids","x"]})
+            self.assertEqual(response.json(), {"canvas_id":"work","canvas_revision":5,
+                "nodes":[{"id":k,"x":0,"group_ids":["g"]} for k in ("b","a")],"connections":graph["connections"]})
+            self.assertEqual(reads, ["work"])
+            self.assertEqual(client.post(root+"/nodes/query", json={"node_ids":["a","missing"]}).status_code,404)
+            self.assertEqual(client.post(root+"/nodes/query", json={"node_ids":["a"],"fields":["creationTasks"]}).status_code,422)
+            def submit(request, updates, revision=5):
+                args = {"updates":updates}
+                if revision is not None:
+                    args["expected_canvas_revision"] = revision
+                return client.post(root+"/commands", json={"action":"update_nodes","request_id":request,"args":args})
+            edits = [{"node_id":"a","title":"new title"},{"node_id":"b","x":360}]
+            for key, patch, rev, code in [
+                ("missing-guard",edits,None,400),("stale",edits,4,409),
+                ("invalid-second",[edits[0],{"node_id":"b","w":-1}],5,400),
+                ("no-runs",[edits[0],{"node_id":"b","action":"run_node"}],5,400)]:
+                failed = submit(key,patch,rev).json()
+                self.assertEqual((failed["status"],failed["error_status"]),("failed",code))
+                self.assertEqual(graph["nodes"][0]["title"],"a")
+                self.assertEqual(saves,[])
+            success = submit("ok",edits).json()
+            self.assertEqual(success["status"],"succeeded")
+            self.assertEqual(success["result"],{"node_ids":["a","b"],"canvas_revision":6})
+            self.assertNotIn("args",success)
+            self.assertEqual(success,submit("ok",edits).json())
+            self.assertEqual(saves,[6])
+            self.assertEqual(submit("ok",edits[:1]).status_code,409)
+            receipt=client.get(root+"/commands/"+success["id"]).json()
+            self.assertEqual(receipt["result"],success["result"])
+            self.assertEqual((graph["nodes"][0]["title"],graph["nodes"][1]["x"]),("new title",360))
+
     def test_node_context_reads_one_complete_note_without_other_segments_or_history(self):
         notes = '# 决定\n- 暂不露脸。\n' + '不截断的说明。' * 3000
-        canvas = {'nodes': [{'id': 'p100', 'type': 'smart-material', 'title': 'E01_S01_P100_告别', 'creationDetails': notes, 'creationRevision': 7, 'images': [{'kind': 'text', 'text': '完整的当前段正文'}], 'resultVersions': [{'text': '历史冗余'}]}, {'id': 'p99', 'title': '上一段', 'images': [{'text': '不应自动返回的上一段正文'}]}], 'connections': [{'from': 'p99', 'to': 'p100', 'kind': 'story'}]}
+        canvas = {'revision': 19, 'nodes': [{'id': 'p100', 'type': 'smart-material', 'title': 'E01_S01_P100_告别', 'creationDetails': notes, 'creationRevision': 7, 'images': [{'kind': 'text', 'text': '完整的当前段正文'}], 'resultVersions': [{'text': '历史冗余'}]}, {'id': 'p99', 'title': '上一段', 'images': [{'text': '不应自动返回的上一段正文'}]}], 'connections': [{'from': 'p99', 'to': 'p100', 'kind': 'story'}]}
         app = FastAPI(); app.include_router(create_agent_router(self.tmp.name, lambda _: canvas))
         with TestClient(app) as client:
+            caps = client.get('/api/agent/capabilities').json()
+            self.assertNotIn('content_write_guard', caps)
             index = client.get('/api/agent/canvases/work/nodes').json()
+            self.assertEqual(index['canvas_revision'], 19)
             self.assertEqual([n['id'] for n in index['nodes']], ['p100', 'p99'])
             self.assertNotIn(notes, json.dumps(index, ensure_ascii=False))
             context = client.get('/api/agent/canvases/work/nodes/p100').json()
+            self.assertEqual(context['canvas_revision'], 19)
             self.assertEqual(context['node']['creationDetails'], notes)
             self.assertEqual(context['node']['creationRevision'], 7)
             self.assertEqual(context['node']['images'][0]['text'], '完整的当前段正文')
@@ -62,6 +120,77 @@ class AgentTests(unittest.TestCase):
             self.assertNotIn('不应自动返回的上一段正文', json.dumps(context, ensure_ascii=False))
             self.assertEqual(context['connections'], canvas['connections'])
             self.assertEqual(client.get('/api/agent/canvases/work/nodes/missing').status_code, 404)
+
+    def test_custom_callable_executor_does_not_advertise_canvas_revision_guard(self):
+        canvas = {'revision': 3, 'nodes': [], 'connections': []}
+
+        def legacy_executor(*_args):
+            return {'ok': True}
+
+        app = FastAPI()
+        app.include_router(create_agent_router(self.tmp.name, lambda _: canvas, executor=legacy_executor))
+        with TestClient(app) as client:
+            capabilities = client.get('/api/agent/capabilities').json()
+        self.assertNotIn('content_write_guard', capabilities)
+
+    def test_command_route_preserves_guard_in_args_and_returns_structured_stale_conflict(self):
+        from threading import RLock
+        from canvas_core.headless_canvas import HeadlessCanvas
+
+        lock = RLock()
+        stored = {'id': 'work', 'revision': 4, 'nodes': [
+            {'id': 'material-1', 'type': 'smart-material', 'title': '用户当前内容', 'creationRevision': 2, 'images': []},
+        ], 'connections': [], 'settings': {}}
+        saves = []
+
+        def load(_canvas_id):
+            with lock:
+                return json.loads(json.dumps(stored))
+
+        def save(canvas):
+            with lock:
+                canvas['revision'] = stored['revision'] + 1
+                stored.clear()
+                stored.update(json.loads(json.dumps(canvas)))
+                saves.append(json.loads(json.dumps(canvas)))
+
+        executor = HeadlessCanvas(load, save, lock, lambda *_: None, lambda *_: None,
+                                  lambda *_: {'runnable': True})
+        app = FastAPI()
+        app.include_router(create_agent_router(self.tmp.name, load, executor=executor))
+        with TestClient(app) as client:
+            caps = client.get('/api/agent/capabilities').json()
+            self.assertEqual(caps['content_write_guard']['field'], 'args.expected_canvas_revision')
+            self.assertIn('update_node.args.expected_revision', caps['content_write_guard']['distinct_from'])
+            self.assertTrue(caps['content_write_guard']['server_enforced'])
+            response = client.post('/api/agent/canvases/work/commands', json={
+                'request_id': 'stale-agent-update', 'action': 'update_node',
+                'args': {'node_id': 'material-1', 'title': '旧基线覆盖', 'expected_canvas_revision': 3},
+            })
+            self.assertEqual(response.status_code, 200)
+            command_id = response.json()['id']
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                current = client.get(f'/api/agent/canvases/work/commands/{command_id}').json()
+                if current['status'] == 'failed':
+                    break
+                time.sleep(0.01)
+            self.assertEqual(current['status'], 'failed')
+            self.assertEqual(current['error_status'], 409)
+            self.assertIn('CANVAS_REVISION_CONFLICT', current['error'])
+            self.assertEqual(stored['revision'], 4)
+            self.assertEqual(stored['nodes'][0]['title'], '用户当前内容')
+            self.assertEqual(saves, [])
+
+    def test_agent_guide_write_examples_use_a_revision_from_the_same_snapshot(self):
+        guide = (Path(__file__).resolve().parents[1] / 'static' / 'agent-guide.md').read_text(encoding='utf-8')
+        for sample in ('image-default-1', 'story-001-text', 'story-001-image', 'story-reference'):
+            line = next((line for line in guide.splitlines() if sample in line), '')
+            self.assertIn('expected_canvas_revision', line, sample)
+        self.assertIn('同一份当前读取快照的实际 `canvas_revision`', guide)
+        self.assertIn('每次后续内容写入都先重读 revision', guide)
+        self.assertIn('不能拿较新的 revision 去提交基于旧节点内容生成的载荷', guide)
+        self.assertIn('冲突后安全重算出的不同载荷必须用新的 ID', guide)
 
     def test_cross_site_is_rejected_but_local_cli_connects(self):
         app=FastAPI(); app.include_router(create_agent_router(self.tmp.name,lambda _:{}))
@@ -121,12 +250,20 @@ class AgentAddressAndDefaultsTests(unittest.TestCase):
             for address in ['192.168.1.20','8.8.8.8','malicious.example']:
                 self.assertFalse(is_local_client(address))
 
-    def test_defaults_are_scoped_to_the_saved_canvas_and_preserve_false_zero(self):
-        defaults={'image':{'provider_id':'ai-money','model':'test','parameters':{'count':1,'watermark':False,'seed':0}}}
-        app=FastAPI(); app.include_router(create_agent_router('.',lambda canvas_id:{'settings':{'agentDefaults':defaults if canvas_id=='one' else {}}}))
+    def test_defaults_follow_canvas_module_connections_for_every_work(self):
+        graph = {'id': 'canvas-settings', 'nodes': [
+            {'id': 'port', 'type': 'smart-hypit-output', 'hypitSlot': 'image'},
+            {'id': 'source', 'type': 'smart-image-generator'}],
+            'connections': [{'from': 'source', 'to': 'port'}]}
+        app = FastAPI()
+        app.include_router(create_agent_router('.', lambda key: graph if key == 'canvas-settings'
+                                              else {'id': key, 'settings': {'agentDefaults': {'old': True}}}))
         with TestClient(app) as client:
-            self.assertEqual(client.get('/api/agent/canvases/one/defaults').json()['defaults'],defaults)
-            self.assertEqual(client.get('/api/agent/canvases/two/defaults').json()['defaults'],{})
+            for project in ('one', 'two'):
+                result = client.get(f'/api/agent/canvases/{project}/defaults').json()
+                self.assertEqual(result['defaults']['image']['source_node_id'], 'source')
+                self.assertEqual(result['source_canvas_id'], 'canvas-settings')
+            self.assertEqual(client.get('/api/agent/canvases/article-settings/defaults').json()['defaults'], {})
 
 class NewAdapterTransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_minimax_uncertain_acceptance_polls_original_task_without_resubmit(self):
@@ -180,18 +317,71 @@ class RetiredSkillTests(unittest.TestCase):
         self.assertEqual(library['active_library_id'],'system')
 
 class AgentDefaultMergeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_port_rewiring_drives_new_work_requests_and_leaves_prepared_nodes_pinned(self):
+        import copy
+        from threading import RLock
+        from canvas_core.headless_canvas import HeadlessCanvas
+        from studio_execution import request_for
+
+        graph = {'id':'canvas-settings','nodes':[],'connections':[]}
+        works = {key:{'id':key,'nodes':[],'connections':[]} for key in ('work-a','work-b','article-settings')}
+        calls = []
+        def submit(work, node, request_id):
+            calls.append((work['id'], request_for(work, node)))
+            return ['task-fixture']
+        def validate(kind, provider, model, parameters, **context):
+            return {'runnable':True, 'family_id':'family', 'parameters':{'seed':{}}, 'operation':context['operation']}
+        agent = HeadlessCanvas(lambda key:copy.deepcopy(works[key]),
+                               lambda work:works.update({work['id']:copy.deepcopy(work)}), RLock(),
+                               submit, lambda *_:None, validate, load_default_graph=lambda:graph)
+        graph['nodes'] = [
+            {'id':'port','type':'smart-hypit-output','hypitSlot':'image'},
+            {'id':'model-a','type':'smart-image-generator','modelSelection':{'option_id':'opt-a','operation':'generate','region_id':'global'},
+             'runSettings':{'provider_id':'fixture','model':'model-a','capabilityParameters':{'model-a':{'seed':0}}}},
+            {'id':'app-b','type':'smart-ai-app','promptDraftText':'configuration-only',
+             'runSettings':{'rhAppId':'b','rhRegion':'cn','rhPayment':'wallet','rhParams':{'1::value':False},
+                            'rhInputBindings':{'1::value':'foreign-node'}}},
+        ]
+        graph['connections'] = [{'from':'model-a', 'to':'port'}]
+        args = {'kind':'image','title':'画布图片','text':'山谷'}
+        prepared = await agent.execute('work-a','create_node',args,'create-a')
+        graph['connections'][0]['from'] = 'app-b'
+        second = (await agent.execute('work-b','create_node',args,'create-b'))['node']
+        self.assertEqual(second['type'],'smart-ai-app')
+        self.assertEqual(second['runSettings']['rhRegion'],'cn')
+        self.assertEqual(second['runSettings']['rhParams'],{'1::value':False})
+        self.assertNotIn('rhInputBindings',second['runSettings'])
+        self.assertEqual(second['promptDraftText'],'山谷')
+        self.assertFalse(calls)
+        with self.assertRaises(ValueError):
+            await agent.execute('article-settings','create_node',args,'module-isolation')
+        await agent.execute('work-a','run_node',{'node_id':prepared['node_id']},'run-a')
+        owner, payload = calls[0]
+        self.assertEqual((owner, payload['model'], payload['operation'], payload['option_id'], payload['region']),
+                         ('work-a', 'model-a', 'generate', 'opt-a', 'global'))
+        self.assertEqual(payload['parameters'],{'seed':0})
+        self.assertEqual(payload['prompt'],'山谷')
+        graph['connections'].clear()
+        with self.assertRaises(ValueError):
+            await agent.execute('work-b','create_node',args,'disconnected')
+
     async def test_new_nodes_inherit_defaults_and_only_explicit_fields_override(self):
         import copy
         from threading import RLock
         from canvas_core.headless_canvas import HeadlessCanvas
-        canvas = {'id':'test','nodes':[],'connections':[], 'settings':{'agentDefaults':{'image':{
-            'provider_id':'test','model':'one','parameters':{'resolution':'2k','aspect_ratio':'16:9','flag':True,'seed':8}}}}}
+        canvas = {'id':'test','nodes':[],'connections':[], 'settings':{'agentDefaults':{
+            'image': {'provider_id':'retired', 'model':'legacy'}}}}
+        source = {'id':'source', 'type':'smart-image-generator', 'runSettings':{
+            'provider_id':'test', 'model':'one', 'capabilityParameters':{'one':{
+            'resolution':'2k','aspect_ratio':'16:9','flag':True,'seed':8}}}}
+        port = {'id':'output', 'type':'smart-hypit-output', 'hypitSlot':'image'}
+        graph = {'id':'canvas-settings', 'nodes':[source,port], 'connections':[{'from':'source','to':'output'}]}
         def save(value):
             canvas.clear()
             canvas.update(copy.deepcopy(value))
         def validate(kind, provider, model, parameters):
             return {'runnable':provider=='test','family_id':model,'parameters':{key:{} for key in ['resolution','aspect_ratio','flag','seed']}}
-        executor = HeadlessCanvas(lambda _:copy.deepcopy(canvas),save,RLock(),lambda *_:None,lambda *_:None,validate,lambda *_:None)
+        executor = HeadlessCanvas(lambda _:copy.deepcopy(canvas),save,RLock(),lambda *_:None,lambda *_:None,validate,lambda *_:None, load_default_graph=lambda:graph)
         async def create(number, **changes):
             return (await executor.execute('test','create_node',{'kind':'image','title':'测试图片',**changes},str(number)))['node']
         first = await create(1,text='scene')
@@ -202,6 +392,6 @@ class AgentDefaultMergeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(changed['runSettings']['capabilityParameters']['two'],{'resolution':'1k'})
         reset = await create(4,parameters={'resolution':'__canvas_unset__'})
         self.assertEqual(reset['runSettings']['capabilityParameters']['one']['resolution'],'__canvas_unset__')
-        del canvas['settings']['agentDefaults']['image']
+        graph['connections'].clear()
         with self.assertRaises(ValueError):
             await create(5)

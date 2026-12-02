@@ -102,6 +102,40 @@ class StudioProjectsTests(unittest.TestCase):
                 self.assertEqual(all_projects.status_code, 200)
                 self.assertEqual({item["module"] for item in all_projects.json()["projects"]}, {"canvas", "hypit"})
 
+    def test_project_card_verifies_each_module_in_one_context_read(self):
+        from studio_connection import create_connection_router
+        from studio_projects import StudioProjectStore
+        with isolated_temp_directory() as folder:
+            adapter = FakeCanvasAdapter()
+            adapter.items["canvas-old"]["nodes"] = [{"id": "n1", "text": "private draft"}]
+            store = StudioProjectStore(folder, adapter)
+            app = FastAPI()
+            app.include_router(create_connection_router(store.get, store.connection_snapshot))
+            with TestClient(app) as client:
+                facts = {"canvas": {"nodes": 1}, "article": {"saved_layout_themes": 0},
+                         "script": {"episodes": 0}, "novel": {"volumes": 0}, "music": {"audio_versions": 0},
+                         "hypit": {"top_level_source_files": 1}, "motion": {"brief_exists": True}}
+                for module, fact in facts.items():
+                    with self.subTest(module=module):
+                        pid = "canvas-old" if module == "canvas" else store.create(module, "接入测试")["id"]
+                        if module in ("hypit", "motion"):
+                            (Path(folder) / "workflows" / module / pid / "brief.md").write_text("private draft")
+                        for lang in ("zh", "en"):
+                            card = client.get(f"/api/studio/projects/{pid}/connection?module={module}&lang={lang}").json()
+                            self.assertIn(card["context_url"], card["text"])
+                            summary = client.get(card["context_url"])
+                            summary.raise_for_status()
+                            data = summary.json()
+                            self.assertEqual(data["project"], card["project"])
+                            self.assertEqual(data["fact"], fact)
+                            self.assertEqual(data["routes"]["guide"], card["document_url"])
+                            self.assertNotIn("private draft", summary.text)
+                            self.assertNotIn("/openapi.json", card["text"])
+                        if module == "canvas":
+                            del adapter.items[pid]["nodes"]
+                            self.assertEqual(client.get(card["context_url"]).status_code, 500)
+                self.assertEqual(client.get("/api/studio/projects/missing/agent-context?module=canvas").status_code, 404)
+
     def test_connection_prompts_link_to_complete_markdown(self):
         from studio_connection import create_connection_router
         app = FastAPI()
@@ -125,6 +159,34 @@ class StudioProjectsTests(unittest.TestCase):
                     if module=='hypit':
                         self.assertIn('https://github.com/LaohuAD/laohu-creative-skills.git', detail.text)
                         self.assertIn('tools/install.py', detail.text)
+
+    def test_preference_read_failure_keeps_motion_context_and_retry_route_available(self):
+        from studio_connection import create_connection_router
+
+        def project(project_id, module):
+            return {"id": project_id, "module": module, "name": "作品"}
+
+        def unavailable():
+            raise OSError("unavailable preference file")
+
+        app = FastAPI()
+        app.include_router(create_connection_router(
+            project, lambda pid, module: {"project": project(pid, module)},
+            read_motion_preferences=unavailable,
+        ))
+        with TestClient(app) as client:
+            endpoint = "/api/studio/projects/sample/agent-context"
+            with self.assertLogs("studio_connection", level="WARNING"):
+                response = client.get(endpoint, params={"module": "motion"})
+            self.assertEqual(response.status_code, 200)
+            data = response.json()
+            self.assertEqual(data["motion_preferences"]["preference_prompt"], "")
+            self.assertEqual(data["motion_preferences"]["read_url"], data["routes"]["preferences"])
+            self.assertIn("GET routes.preferences", data["instruction"])
+
+            non_motion_data = client.get(endpoint, params={"module": "script"}).json()
+            self.assertNotIn("motion_preferences", non_motion_data)
+            self.assertNotIn("preferences", non_motion_data["routes"])
 
     def test_create_ui_stays_on_management_page(self):
         import subprocess, shutil

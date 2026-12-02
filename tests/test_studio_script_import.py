@@ -18,7 +18,7 @@ import main
 from canvas_agent import create_agent_router
 from canvas_core.headless_canvas import HeadlessCanvas, HeadlessCanvasError
 from studio_manuscripts import SCRIPT_ARGS, StudioManuscriptStore, create_studio_manuscripts_router
-from studio_projects import StudioProjectStore, create_studio_projects_router
+from studio_projects import StudioProjectError, StudioProjectStore, create_studio_projects_router
 from studio_script_import import StudioScriptImport
 
 
@@ -190,6 +190,35 @@ class StudioScriptImportTests(unittest.TestCase):
         self.assertEqual(self.storage.saved, 1)
         self.assertEqual(len(self.storage.load(self.storage.canvas["id"])["nodes"]), 3)
 
+    def test_agent_edits_existing_imported_node_and_keeps_source_and_links(self):
+        canvas_id = self.storage.canvas["id"]
+        receipt = asyncio.run(self.executor.execute(canvas_id, "import_script_segments",
+                                                    self.payload()["args"], "import-before-edit"))
+        node_id = receipt["episodes"][0]["segments"][0]["node_id"]
+        before = self.storage.load(canvas_id)
+        endpoint = f"/api/agent/canvases/{canvas_id}"
+        with TestClient(self.app_for(self.executor), client=("127.0.0.1", 42000)) as client:
+            saved = client.get(f"{endpoint}/nodes/{node_id}").json()
+            accepted = client.post(f"{endpoint}/commands", json={
+                "request_id": "edit-existing-import", "action": "update_node",
+                "args": {"node_id": node_id, "text": "画布内改写的台词",
+                         "expected_canvas_revision": saved["canvas_revision"],
+                         "expected_revision": saved["node"]["creationRevision"]},
+            })
+            self.assertEqual(accepted.status_code, 200, accepted.text)
+            command = self.wait_command(client, accepted.json()["id"])
+            self.assertEqual(command["status"], "succeeded", command)
+            self.assertEqual(command["result"]["node_id"], node_id)
+        after = self.storage.load(canvas_id)
+        node = next(item for item in after["nodes"] if item["id"] == node_id)
+        self.assertEqual([item["id"] for item in after["nodes"]], [item["id"] for item in before["nodes"]])
+        self.assertEqual(after["connections"], before["connections"])
+        self.assertEqual(after["scriptImports"], before["scriptImports"])
+        self.assertEqual(node["sourceRef"], saved["node"]["sourceRef"])
+        self.assertEqual(node["images"][0]["text"], "画布内改写的台词")
+        self.assertGreaterEqual(len(node["resultVersions"]), 2)
+        self.assertEqual(self.executor._production_rows(after)[0]["sourceStatus"], "changed")
+
     def test_append_deduplicates_saved_segments_and_revision_conflict_is_atomic(self):
         first = asyncio.run(self.executor.execute(self.storage.canvas["id"], "import_script_segments", self.payload()["args"], "first"))
         duplicate_args = self.payload(request_id="different-key", canvas_revision=first["canvas_revision"])["args"]
@@ -278,6 +307,91 @@ class StudioScriptImportTests(unittest.TestCase):
                 persisted = self.storage.load(canvas_id)["scriptImports"]
                 self.assertTrue(persisted["requests"]["real-import"]["server_trusted"])
                 self.assertTrue(any(value.get("server_trusted") is True for value in persisted["snapshots"].values()))
+
+    def test_production_track_merges_and_splits_scenes_and_checks_changes(self):
+        import hashlib
+        first, second = "△ 雪落。😀", "爷爷：回家。"
+        self.run_script_command(3, "track-source", "import_markdown", {"replace": True,
+            "body_markdown": "# 第一集\n## S01 雪地\n" + first + "\n\n## S02 屋内\n" + second})
+        episode = self.manuscripts.script_summary(self.script_id)["directory"]["episodes"][0]
+        a, b = episode["scenes"]
+        def span(scene, body, start, end):
+            return {"scene_id": scene["id"], "start": start, "end": end,
+                    "scene_sha256": hashlib.sha256(body.encode()).hexdigest()}
+        def part(code, spans):
+            return {"part_code": code, "part_title": "雪夜", "source_spans": spans,
+                    "estimate_min_sec": 12, "estimate_max_sec": 16, "upper_bound_sec": 18,
+                    "design_note": "镜一入屋，镜二接屋内。"}
+        parts = [part("P01", [span(a, first, 0, len(first)), span(b, second, 0, 3)]),
+                 {**part("P02", [span(b, second, 3, len(second))]), "target_cap_sec": 20}]
+        # Use the stored source verbatim, including newlines belonging to the first scene.
+        first = self.manuscripts.script_scene(self.script_id, a["id"])["scene"]["body_markdown"]
+        parts[0]["source_spans"][0] = span(a, first, 0, len(first))
+        self.run_script_command(4, "plan", "set_production_parts", {"episode_id": episode["id"], "parts": parts})
+        track = self.manuscripts.production_parts(self.script_id)["episodes"][0]["parts"]
+        self.assertEqual([p["target_cap_sec"] for p in track], [30, 20])
+        ids = [p["id"] for p in track]
+        self.assertEqual(track[0]["body_markdown"], "## S01 雪地\n" + first + "\n\n## S02 屋内\n" + second[:3])
+        self.assertEqual(track[1]["body_markdown"], second[3:])
+        payload = self.payload(source_revision=5, scope={"type": "parts", "ids": ids})["args"]
+        def execute(action, args, rid):
+            return asyncio.run(self.executor.execute(self.storage.canvas["id"], action, args, rid))
+        execute("import_script_segments", payload, "parts-import")
+        again = execute("import_script_segments", {**payload, "expected_canvas_revision": 2}, "parts-again")
+        self.assertEqual(again["skipped_count"], 2)
+        nodes = [n for n in self.storage.canvas["nodes"] if n.get("scriptPart")]
+        self.assertEqual([(n["x"], n["y"]) for n in nodes], [(80,420),(80,840)])
+        master = next(n for n in self.storage.canvas["nodes"] if n.get("production", {}).get("role") == "script")
+        self.assertLess(master["x"] + master["w"], nodes[0]["x"])
+        self.assertEqual(master["y"], (nodes[0]["y"] + nodes[1]["y"]) / 2)
+        prompt = execute("create_node", {"kind":"material", "title":"P01 视频提示词", "text":"远景",
+            "production":{"role":"video_prompt"}}, "prompt")["node_id"]
+        execute("connect", {"from":nodes[0]["id"], "to":prompt, "relation":"story"}, "prompt-link")
+        self.assertEqual(execute("production_status", {}, "status")["rows"][0]["promptNodeIds"], [prompt])
+        self.assertEqual(next(n for n in self.storage.canvas["nodes"] if n["id"]==prompt)["x"], 1220)
+        with self.assertRaises(StudioProjectError):
+            self.run_script_command(5, "gap", "set_production_parts", {"episode_id":episode["id"], "parts":parts[:1]})
+        self.run_script_command(5, "revise", "update_scene", {"scene_id":a["id"], "body_markdown":"改变台词"})
+        updated = self.manuscripts.production_parts(self.script_id)["episodes"][0]["parts"]
+        self.assertEqual([p["status"] for p in updated], ["needs_recheck","current"])
+        self.assertEqual(updated[0]["body_markdown"], track[0]["body_markdown"])
+        self.executor.script_source_status = StudioScriptImport(self.manuscripts,self.executor).check_sources
+        self.assertEqual(execute("production_status", {}, "review-status")["rows"][0]["sourceStatus"], "changed")
+        with self.assertRaises(StudioProjectError):
+            self.manuscripts.script_import_snapshot(self.script_id,6,{"type":"parts","ids":ids})
+
+    def test_empty_voice_port_allows_explicit_planning_node(self):
+        self.executor.load_default_graph = lambda: {"id": "canvas-settings", "nodes": [], "connections": []}
+        args = {"kind": "audio", "slot": "voice", "title": "爷爷声线"}
+        async def create(options, request_id):
+            return await self.executor.execute(self.storage.canvas["id"], "create_node", options, request_id)
+        with self.assertRaises(HeadlessCanvasError):
+            asyncio.run(create(args, "unconfigured"))
+        planned = asyncio.run(create({**args, "defer_configuration": True}, "plan-voice"))
+        self.assertTrue(planned["needs_configuration"])
+        self.assertEqual(planned["node"]["images"], [])
+
+    def test_legacy_video_metadata_groups_only_adjacent_marked_segments(self):
+        self.run_script_command(3,"legacy-source","import_markdown",{"replace":True,
+            "body_markdown":"# 一集\n## S01\n甲\n\n## S02\n乙"})
+        ep=self.manuscripts.script_summary(self.script_id)["directory"]["episodes"][0]
+        meta={"merge_group":"P01","part_code":"P01","part_title":"开场","target_cap_sec":20,
+              "estimate_min_sec":12,"estimate_max_sec":16,"upper_bound_sec":18}
+        for index,scene in enumerate(ep["scenes"]):
+            self.run_script_command(4+index,"meta"+str(index),"update_segment_meta",
+                                    {"segment_id":scene["segments"][0]["id"],"video_meta":meta})
+        rows=self.manuscripts.production_parts(self.script_id)["episodes"][0]["parts"]
+        self.assertEqual(len(rows),1)
+        self.assertEqual(len(rows[0]["source_spans"]),2)
+        snap=self.manuscripts.script_import_snapshot(self.script_id,6,{"type":"project"})
+        self.assertEqual(snap["segment_count"],1)
+        self.assertEqual(snap["episodes"][0]["segments"][0]["body_markdown"],rows[0]["body_markdown"])
+        ids = [scene["segments"][0]["id"] for scene in ep["scenes"]]
+        selected = self.manuscripts.script_import_snapshot(self.script_id, 6, {"type":"segments", "ids":ids})
+        self.assertEqual(selected["segment_count"], 1)
+        with self.assertRaises(StudioProjectError):
+            self.manuscripts.script_import_snapshot(self.script_id, 6, {"type":"segments", "ids":ids[:1]})
+
 
     def test_scope_and_source_revision_fail_before_any_canvas_write(self):
         source_conflict = self.payload(request_id="stale-source", source_revision=2)["args"]

@@ -5,17 +5,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="color-scheme" content="light dark">
     <link rel="icon" href="/static/images/logo.png" type="image/png">
-    <title>公众号文章</title>
+    <title>文章创作</title>
     <script>
         (function(){try{
-            var key='studio_theme_preference_v1', ids=['studio-violet','sunlit','vermilion','forest','classic'];
-            var raw=localStorage.getItem(key), pref=null; try{pref=raw?JSON.parse(raw):null;}catch(e){}
+            var key='studio_theme_selection_v1', ids=['lamplit-bindery','tidal-atlas','crimson-court','peapod-garden'];
+            var raw=localStorage.getItem(key)??localStorage.getItem('studio_theme_preference_v1'), pref=null; try{pref=raw?JSON.parse(raw):null;}catch(e){}
             if(!pref||pref.version!==1||!['light','dark','system'].includes(pref.appearance)){
                 var old=localStorage.getItem('studio_theme'), legacy=localStorage.getItem('canvas_theme');
-                pref={version:1,themeId:'studio-violet',appearance:old==='dark'||old==='light'?old:legacy==='dark'||legacy==='light'?legacy:'light'};
+                pref={version:1,themeId:'lamplit-bindery',appearance:old==='dark'||old==='light'?old:legacy==='dark'||legacy==='light'?legacy:'light'};
                 if(raw===null)localStorage.setItem(key,JSON.stringify(pref));
             }
-            var theme=ids.includes(pref.themeId)?pref.themeId:'studio-violet';
+            var theme=ids.includes(pref.themeId)?pref.themeId:'lamplit-bindery';
             var mode=['light','dark','system'].includes(pref.appearance)?pref.appearance:'light';
             var appearance=mode==='system'&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':mode==='system'?'light':mode;
             document.documentElement.dataset.studioTheme=theme;document.documentElement.dataset.studioAppearance=appearance;document.documentElement.dataset.studioAppearanceMode=mode;
@@ -32,7 +32,11 @@
 <body>
     <div class="article-app">
         <header class="article-toolbar">
-            <div class="article-title-block"><h1 id="articleTitle">公众号文章</h1></div>
+            <div class="article-title-block"><h1 id="articleTitle">文章创作</h1></div>
+            <nav class="article-body-view-tabs article-kinds" aria-label="创作内容">
+                <button id="wechatKind" type="button" class="article-view-tab" aria-pressed="true">公众号文章</button>
+                <button id="spokenKind" type="button" class="article-view-tab" aria-pressed="false">口播稿子</button>
+            </nav>
             <div class="article-toolbar-actions">
                 <button id="articleRefreshButton" class="article-icon-button" type="button" title="重新读取文章" aria-label="重新读取文章"><i data-lucide="refresh-cw" aria-hidden="true"></i></button>
                 <button id="articleLanguageButton" class="article-icon-button" type="button" title="切换语言" aria-label="切换语言">中</button>
@@ -42,6 +46,9 @@
 
         <main class="article-main">
             <section class="article-status" data-article-status role="status" aria-live="polite" hidden></section>
+            <div id="writingIssue" class="article-edit-issue" role="status" hidden>
+                <span></span><button type="button" data-writing-retry>重试保存</button><button type="button" data-writing-discard>采用已保存内容</button>
+            </div>
             <div class="article-workspace">
                 <details id="articleManagementDrawer" class="article-management-drawer" open>
                     <summary id="articleManagementSummary" class="article-management-summary">文章管理与历史</summary>
@@ -56,7 +63,12 @@
                         </section>
 
                         <section class="article-management-section article-version-group article-current-cover-section" aria-labelledby="articleCoverCurrentHeading">
-                            <div class="article-section-heading"><h2 id="articleCoverCurrentHeading">封面</h2></div>
+                            <div class="article-section-heading"><h2 id="articleCoverCurrentHeading">封面</h2><small id="wechatCoverRatio">21:9</small></div>
+                            <div id="spokenCoverRatios" class="article-body-view-tabs" role="group" aria-label="口播封面尺寸" hidden>
+                                <button type="button" class="article-view-tab" data-cover-ratio="3:4" aria-pressed="true">3:4</button>
+                                <button type="button" class="article-view-tab" data-cover-ratio="4:3" aria-pressed="false">4:3</button>
+                                <button type="button" class="article-view-tab" data-cover-ratio="16:9" aria-pressed="false">16:9</button>
+                            </div>
                             <button id="articleCurrentCoverPreview" class="article-current-cover-preview" type="button" data-cover-preview-id="" aria-label="放大预览当前封面" hidden>
                                 <img id="articleCoverSummaryImage" alt="" hidden>
                             </button>
@@ -100,9 +112,10 @@
 
                 <section class="article-body-section" aria-labelledby="articleSelectedTitle">
                     <div class="article-title-toolbar">
+                        <div class="article-editable-heading">
+                            <span id="articleSelectedTitle" class="article-selected-title" role="textbox" aria-label="公众号文章标题" contenteditable="plaintext-only" data-writing-field="title"></span>
                         <details id="articleTitleDetails" class="article-current-title-picker">
                             <summary class="article-current-title-summary" aria-label="选择标题版本">
-                                <span id="articleSelectedTitle" class="article-selected-title" role="heading" aria-level="2">—</span>
                                 <i data-lucide="chevron-down" aria-hidden="true"></i>
                             </summary>
                             <div class="article-title-choice-panel">
@@ -111,13 +124,14 @@
                                 <div id="articleTitleChoices" class="article-title-choices" aria-label="标题版本"></div>
                             </div>
                         </details>
+                        </div>
                         <div class="article-body-actions">
                             <button id="articleCopyTitleButton" class="article-secondary-button" type="button" disabled><i data-lucide="copy" aria-hidden="true"></i><span>复制标题</span></button><span id="articleTitleFeedback" class="article-action-feedback" role="status" aria-live="polite" aria-atomic="true" hidden></span>
                             <button id="articleCopyButton" class="article-primary-button" type="button" disabled><i data-lucide="copy" aria-hidden="true"></i><span>复制正文</span></button>
                             <button id="articleFullPreviewButton" class="article-secondary-button" type="button" aria-pressed="false"><i data-lucide="maximize-2" aria-hidden="true"></i><span>完整预览</span></button>
                             <button id="articleExportButton" class="article-secondary-button" type="button" disabled><i data-lucide="download" aria-hidden="true"></i><span>导出</span></button>
                             <span id="articleCopyFeedback" class="article-action-feedback" role="status" aria-live="polite" aria-atomic="true" hidden></span>
-                            <p id="articleCompareActionHint" class="article-visually-hidden">对比只读；切回单篇排版预览后可复制或导出正文。</p>
+                            <p id="articleCompareActionHint" class="article-visually-hidden">双击正文文字可编辑，离开文字后自动保存到原版本。</p>
                         </div>
                     </div>
                     <div class="article-body-subtoolbar">
@@ -143,16 +157,24 @@
                                         <button class="article-compare-lane-heading" type="button" data-compare-select="left" aria-pressed="true">
                                             <span data-compare-side-label>左栏</span><strong data-compare-version-label>当前排版</strong>
                                         </button>
+                                        <small class="article-compare-edit-status" data-compare-edit-status="left" aria-live="polite">双击正文文字可编辑</small>
                                         <div class="article-compare-lane-content" data-compare-content="left">
                                             <div class="article-compare-empty" data-compare-empty="left" hidden>当前没有可读取的正文排版。</div>
                                             <iframe id="articleCompareLeftFrame" title="左栏正文对比预览" sandbox="allow-same-origin" hidden></iframe>
                                             <p class="article-compare-lane-status" data-compare-status="left" role="status" aria-live="polite" hidden></p>
                                         </div>
                                     </section>
+                                    <div class="article-compare-link-slot" role="group" aria-label="滚动联动">
+                                        <button id="articleCompareScrollToggle" class="article-compare-scroll-toggle" type="button" aria-pressed="false" aria-label="开启左右滚动联动" title="开启左右滚动联动" aria-describedby="articleCompareScrollHint" disabled>
+                                            <i data-lucide="link-2" aria-hidden="true"></i><span id="articleCompareScrollToggleLabel">开启联动</span>
+                                        </button>
+                                        <span id="articleCompareScrollHint" class="article-visually-hidden">左右两栏都成功加载正文后，可开启按滚动进度联动。</span>
+                                    </div>
                                     <section class="article-compare-lane" data-compare-lane="right" aria-label="右栏正文对比">
                                         <button class="article-compare-lane-heading" type="button" data-compare-select="right" aria-pressed="false">
                                             <span data-compare-side-label>右栏</span><strong data-compare-version-label>选择一个历史正文</strong>
                                         </button>
+                                        <small class="article-compare-edit-status" data-compare-edit-status="right" aria-live="polite">双击正文文字可编辑</small>
                                         <div class="article-compare-lane-content" data-compare-content="right">
                                             <div class="article-compare-empty" data-compare-empty="right">先选择右栏，再点击左侧正文历史。</div>
                                             <iframe id="articleCompareRightFrame" title="右栏正文对比预览" sandbox="allow-same-origin" hidden></iframe>
@@ -164,6 +186,22 @@
                         </section>
                     </div>
                 </section>
+            <section id="spokenPanel" aria-labelledby="spokenKind" hidden>
+                <input id="spokenTitle" class="spoken-title" data-writing-field="spoken_title" maxlength="240" aria-label="口播标题" placeholder="口播标题">
+                <div class="spoken-toolbar">
+                    <div class="article-body-view-tabs">
+                        <button id="spokenRead" type="button" class="article-view-tab" aria-pressed="true">朗读模式</button>
+                        <button id="spokenVoice" type="button" class="article-view-tab" aria-pressed="false">配音模式</button>
+                    </div>
+                    <div id="spokenImports">
+                        <button id="spokenFromFile" type="button" class="article-secondary-button">导入文本</button>
+                        <input id="spokenFile" type="file" accept=".txt,text/plain" hidden>
+                    </div>
+                </div>
+                <button id="legacySpokenDownload" type="button" class="article-secondary-button" hidden>下载原独立口播稿</button>
+                <textarea id="spokenText" data-writing-field="spoken_text" aria-label="朗读原稿" placeholder="在这里写或粘贴口播稿，可保留朗读标注。"></textarea>
+                <textarea id="spokenVoiceText" data-writing-field="spoken_voice_text" aria-label="配音净稿" hidden></textarea>
+            </section>
             </div>
         </main>
     </div>

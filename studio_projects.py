@@ -160,6 +160,8 @@ class StudioProjectStore:
         self.canvas_adapter = canvas_adapter
         self.studio_dir = self.root / "data" / "studio_projects"
         self.hypit_dir = self.root / "workflows" / "hypit"
+        self.motion_dir = self.root / "workflows" / "motion"
+        self.before_motion_archive = None
         self.backup_dir = self.root / "backups" / "studio-projects"
         self.recycle_index = self.backup_dir / "recycle.json"
         self.lock = RLock()
@@ -254,7 +256,7 @@ class StudioProjectStore:
             if isinstance(custom_url, str) and custom_url.startswith("/")
             else f"/static/smart-canvas.html?id={quote(project_id, safe='')}"
         )
-        return _public_project(
+        project = _public_project(
             module="canvas",
             project_id=project_id,
             name=name,
@@ -263,6 +265,18 @@ class StudioProjectStore:
             revision=_revision(item),
         )
 
+        imports = _value(item, "scriptImports", {})
+        snapshots = imports.get("snapshots") if isinstance(imports, dict) else None
+        if not isinstance(snapshots, dict):
+            return project
+        source_ids = sorted({entry["source_project_id"] for entry in snapshots.values()
+                             if isinstance(entry, dict) and entry.get("server_trusted") is True
+                             and isinstance(entry.get("source_project_id"), str)
+                             and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", entry["source_project_id"])})
+        if source_ids:
+            project["script_project_ids"] = source_ids
+        return project
+
     def _hypit_record_path(self, project_id: str) -> Path:
         project_id = _clean_project_id(project_id)
         return self.studio_dir / f"{project_id}.json"
@@ -270,7 +284,7 @@ class StudioProjectStore:
     def article_record_path(self, project_id: str) -> Path:
         return self._hypit_record_path(project_id)
 
-    def _read_hypit_record(self, project_id: str, *, missing_ok: bool = False) -> Optional[dict[str, Any]]:
+    def _read_native_record(self, project_id: str, module: str, *, missing_ok: bool = False) -> Optional[dict[str, Any]]:
         if project_id in RESERVED_SETTINGS_CANVAS_IDS:
             if missing_ok:
                 return None
@@ -287,7 +301,9 @@ class StudioProjectStore:
             raise
         if not isinstance(raw, dict):
             raise DataFileError(f"项目记录 {path.name} 格式损坏，原文件已保留，请从备份恢复。")
-        if raw.get("id") != project_id or raw.get("module") != "hypit":
+        if module == "motion" and raw.get("module") in PROJECT_MODULE_IDS - {"motion"}:
+            raise StudioProjectNotFound("该项目不属于动画制作模块")
+        if raw.get("id") != project_id or raw.get("module") != module:
             raise DataFileError(f"项目记录 {path.name} 与文件名不匹配，原文件已保留，请从备份恢复。")
         version = raw.get("version", 1)
         if not isinstance(version, int) or version > PROJECT_RECORD_VERSION:
@@ -451,14 +467,14 @@ class StudioProjectStore:
         return value
 
     @staticmethod
-    def _hypit_public(record: Mapping[str, Any]) -> dict[str, Any]:
+    def _native_public(record: Mapping[str, Any]) -> dict[str, Any]:
         project_id = _clean_project_id(record.get("id"))
         return _public_project(
-            module="hypit",
+            module=record["module"],
             project_id=project_id,
             name=record.get("name", "未命名项目"),
             updated_at=_timestamp(record),
-            url=f"/static/hypit.html?id={quote(project_id, safe='')}",
+            url=f"/static/{record['module']}.html?id={quote(project_id, safe='')}",
             revision=_revision(record),
         )
 
@@ -637,8 +653,8 @@ class StudioProjectStore:
                 if self.studio_dir.exists():
                     for path in sorted(self.studio_dir.glob("*.json")):
                         record = self._record_module(path)
-                        if record == "hypit" and normalized in (None, "hypit"):
-                            output.append(self._hypit_public(self._read_hypit_record(path.stem) or {}))
+                        if record in {"hypit", "motion"} and normalized in (None, record):
+                            output.append(self._native_public(self._read_native_record(path.stem, record) or {}))
                         elif record == "article" and normalized in (None, "article"):
                             output.append(self._article_public(self._read_article_record(path.stem) or {}))
                         elif record == "music" and normalized in (None, "music"):
@@ -659,9 +675,9 @@ class StudioProjectStore:
                 if item is None:
                     raise StudioProjectNotFound("项目不存在")
                 return self._canvas_public(item)
-            if normalized == "hypit":
-                record = self._read_hypit_record(project_id)
-                return self._hypit_public(record or {})
+            if normalized in {"hypit", "motion"}:
+                record = self._read_native_record(project_id, normalized)
+                return self._native_public(record or {})
             if normalized == "article":
                 article = self._read_article_record(project_id)
                 return self._article_public(article or {})
@@ -670,6 +686,53 @@ class StudioProjectStore:
                 return self._music_public(music or {})
             manuscript = self._read_manuscript_record(project_id, normalized)
             return self._manuscript_public(manuscript or {})
+
+    def connection_snapshot(self, project_id: str, module: str) -> dict[str, Any]:
+        """Read identity, revision and a small work fact from the same saved project."""
+        project_id = _clean_project_id(project_id)
+        module = _clean_module(module)
+        with self.lock:
+            if module == "canvas":
+                canvas = self._canvas_item(project_id)
+                if canvas is None:
+                    raise StudioProjectNotFound("画布项目不存在")
+                project = self._canvas_public(canvas)
+                key, content = "nodes", _value(canvas, "nodes", None)
+            elif module in {"hypit", "motion"}:
+                project = self._native_public(self._read_native_record(project_id, module))
+                parent = self.hypit_dir if module == "hypit" else self.motion_dir
+                directory = parent / project_id
+                if not directory.is_dir() or directory.resolve() != self.root.resolve() / "workflows" / module / project_id:
+                    raise StudioProjectConflict("项目工作目录缺失或已移动")
+                if module == "motion":
+                    brief = directory / "brief.md"
+                    if brief.is_symlink():
+                        raise StudioProjectConflict("请核实制作简报文件的位置")
+                    fact = {"brief_exists": brief.is_file()}
+                else:
+                    # Inspect just the project's top level, including legacy layouts.
+                    fact = {"top_level_source_files": sum(
+                        1 for child in directory.iterdir() if child.suffix in {".svml", ".svrun", ".svs", ".md", ".json"}
+                        and not child.name.startswith(".") and not child.is_symlink() and child.is_file()
+                    )}
+                return {"project": project, "fact": fact}
+            elif module == "article":
+                record = self._read_article_record(project_id)
+                project = self._article_public(record)
+                key, content = "saved_layout_themes", record["article"].get("variants")
+            elif module == "music":
+                record = self._read_music_record(project_id)
+                project = self._music_public(record)
+                key, content = "audio_versions", record["music"].get("audio_variants")
+            else:
+                record = self._read_manuscript_record(project_id, module)
+                project = self._manuscript_public(record)
+                key = "episodes" if module == "script" else "volumes"
+                content = (record.get(module) or {}).get(key)
+            expected_type = dict if module == "article" else list
+            if not isinstance(content, expected_type):
+                raise StudioProjectStoreError(f"项目记录缺少可核实的 {key} 字段")
+            return {"project": project, "fact": {key: len(content)}}
 
     def create(self, module: str, name: str) -> dict[str, Any]:
         normalized = _clean_module(module)
@@ -685,9 +748,9 @@ class StudioProjectStore:
             project_id = uuid.uuid4().hex
             record_path = self._hypit_record_path(project_id)
             timestamp = now_ms()
-            if normalized == "hypit":
-                self.hypit_dir.mkdir(parents=True, exist_ok=True)
-                workflow_path = self.hypit_dir / project_id
+            if normalized in {"hypit", "motion"}:
+                workflow_path = self.root / "workflows" / normalized / project_id
+                workflow_path.parent.mkdir(parents=True, exist_ok=True)
             else:
                 workflow_path = None
             record = {
@@ -745,8 +808,8 @@ class StudioProjectStore:
                     except OSError:
                         pass
                 raise
-            if normalized == "hypit":
-                return self._hypit_public(record)
+            if normalized in {"hypit", "motion"}:
+                return self._native_public(record)
             if normalized == "article":
                 return self._article_public(record)
             if normalized == "music":
@@ -780,8 +843,8 @@ class StudioProjectStore:
                     raise StudioProjectStoreError("画布重命名后无法重新读取画布")
                 return self._canvas_public(updated)
 
-            if normalized == "hypit":
-                record = self._read_hypit_record(project_id)
+            if normalized in {"hypit", "motion"}:
+                record = self._read_native_record(project_id, normalized)
             elif normalized == "article":
                 record = self._read_article_record(project_id)
             elif normalized == "music":
@@ -794,8 +857,8 @@ class StudioProjectStore:
             record["updated_at"] = now_ms()
             record["revision"] = _revision(record) + 1
             write_json(self._hypit_record_path(project_id), record)
-            if normalized == "hypit":
-                return self._hypit_public(record)
+            if normalized in {"hypit", "motion"}:
+                return self._native_public(record)
             if normalized == "article":
                 return self._article_public(record)
             if normalized == "music":
@@ -823,8 +886,8 @@ class StudioProjectStore:
                 )
                 return self._canvas_public(current)
 
-            if normalized == "hypit":
-                record = self._read_hypit_record(project_id)
+            if normalized in {"hypit", "motion"}:
+                record = self._read_native_record(project_id, normalized)
             elif normalized == "article":
                 record = self._read_article_record(project_id)
             elif normalized == "music":
@@ -835,17 +898,30 @@ class StudioProjectStore:
             assert record is not None
             # 先读回收索引，索引损坏时在任何移动动作前拒绝操作。
             self._load_recycle_index()
+            if normalized == "motion" and self.before_motion_archive:
+                self.before_motion_archive(project_id)
             stamp = f"{now_ms()}-{uuid.uuid4().hex[:8]}"
             archive = self.backup_dir / normalized / f"{project_id}-{stamp}"
             archive.mkdir(parents=True, exist_ok=False)
-            workflow_path = self.hypit_dir / project_id if normalized == "hypit" else None
-            if workflow_path is not None and workflow_path.exists():
-                shutil.move(str(workflow_path), str(archive / "workflow"))
-            # 移动记录而非 unlink，方便从备份恢复，也避免删除用户资产。
-            shutil.move(str(self._hypit_record_path(project_id)), str(archive / "project.json"))
-            self._append_recycle_item(record, archive)
-            if normalized == "hypit":
-                return self._hypit_public(record)
+            workflow_path = self.root / "workflows" / normalized / project_id if normalized in {"hypit", "motion"} else None
+            record_path = self._hypit_record_path(project_id)
+            try:
+                if normalized == "motion" and not workflow_path.is_dir():
+                    raise StudioProjectConflict("工作目录缺失，动画项目记录已保留")
+                if workflow_path is not None and workflow_path.exists():
+                    shutil.move(str(workflow_path), str(archive / "workflow"))
+                shutil.move(str(record_path), str(archive / "project.json"))
+                self._append_recycle_item(record, archive)
+            except Exception:
+                if (archive / "project.json").exists() and not record_path.exists():
+                    shutil.move(str(archive / "project.json"), str(record_path))
+                if (archive / "workflow").exists() and workflow_path and not workflow_path.exists():
+                    shutil.move(str(archive / "workflow"), str(workflow_path))
+                if not any(archive.iterdir()):
+                    archive.rmdir()
+                raise
+            if normalized in {"hypit", "motion"}:
+                return self._native_public(record)
             if normalized == "article":
                 return self._article_public(record)
             if normalized == "music":
@@ -887,7 +963,7 @@ class StudioProjectStore:
                     elif isinstance(value, list):
                         for child in value:
                             collect(child, key)
-                    elif key in {"content_sha256", "draft_sha256", "body_sha256", "body_ref"}:
+                    elif key in {"content_sha256", "draft_sha256", "creative_notes_sha256", "body_sha256", "body_ref"}:
                         candidate = str(value or "")
                         if re.fullmatch(r"[a-f0-9]{64}", candidate):
                             expected_hashes.add(candidate)
@@ -898,7 +974,21 @@ class StudioProjectStore:
                     if not blob.is_file() or hashlib.sha256(blob.read_bytes()).hexdigest() != digest:
                         raise DataFileError("归档引用的正文块缺失或校验失败；归档保持不变。")
             self.studio_dir.mkdir(parents=True, exist_ok=True)
-            if normalized in {"script", "novel"}:
+            if normalized == "motion":
+                destination = self.motion_dir / project_id
+                if destination.exists() or not (archive / "workflow").is_dir():
+                    raise StudioProjectConflict("动画工作目录已存在或归档缺少工程，无法恢复")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    shutil.copytree(archive / "workflow", destination, symlinks=True)
+                    raw["revision"] = _revision(raw) + 1
+                    raw["updated_at"] = now_ms()
+                    write_json(self._hypit_record_path(project_id), raw)
+                except Exception:
+                    if destination.exists():
+                        shutil.rmtree(destination)
+                    raise
+            elif normalized in {"script", "novel"}:
                 # A restored manuscript keeps its durable operation receipts, but
                 # must advance the project revision so stale tabs cannot write
                 # over the restored state (the ABA case).
@@ -910,8 +1000,8 @@ class StudioProjectStore:
             match["restored_at"] = now_ms()
             index["updated_at"] = now_ms()
             write_json(self.recycle_index, index)
-            if normalized == "hypit":
-                return self._hypit_public(raw)
+            if normalized in {"hypit", "motion"}:
+                return self._native_public(raw)
             if normalized == "article":
                 return self._article_public(raw)
             if normalized == "music":
