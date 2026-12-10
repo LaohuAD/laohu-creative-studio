@@ -305,7 +305,7 @@
 
     function renderListStatus() {
         listStatus.replaceChildren();
-        listStatus.hidden = state.listPhase === 'ready' && state.items.length > 0;
+        listStatus.hidden = (state.listPhase === 'ready' && state.items.length > 0) || (state.listPhase === 'loading' && grid.childElementCount > 0);
         if (listStatus.hidden) return;
         if (state.listPhase === 'loading') {
             listStatus.textContent = tr('正在读取参考…', 'Loading references…');
@@ -349,7 +349,10 @@
         grid.setAttribute('aria-busy', 'true');
         // Keep pagination mounted while a page request is in flight so it retains focus.
         for (const id of ['motionLibraryPrev', 'motionLibraryNext']) byId(id).setAttribute('aria-disabled', 'true');
-        grid.replaceChildren();
+        const listKey = params.toString();
+        const keepCards = !resetScroll && grid.dataset.listKey === listKey && grid.childElementCount > 0;
+        if (!keepCards) grid.replaceChildren();
+        grid.inert = true;
         renderHeading();
         renderListStatus();
         try {
@@ -367,17 +370,20 @@
                 return loadItems();
             }
             state.listPhase = 'ready';
+            grid.dataset.listKey = listKey;
             renderCards();
             const selected = state.items.find(item => item.id === state.selectedId) ?? state.items[0];
             selectItem(selected);
         } catch (error) {
             if (request.signal.aborted || request !== itemsRequest) return;
             state.items = [];
+            grid.replaceChildren();
             state.listPhase = 'error';
             state.listError = error.message;
             selectItem(null);
         } finally {
             if (!request.signal.aborted && request === itemsRequest) {
+                grid.inert = false;
                 grid.setAttribute('aria-busy', 'false');
                 for (const id of ['motionLibraryPrev', 'motionLibraryNext']) byId(id).removeAttribute('aria-disabled');
                 renderHeading();

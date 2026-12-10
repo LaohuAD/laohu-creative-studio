@@ -3,7 +3,7 @@
   "provider_id": "ai-money",
   "provider_name": "laohu",
   "status": "maintained",
-  "updated_at": "2026-11-24",
+  "updated_at": "2026-12-07",
   "sources": [
     {
       "url": "https://api.lao-hu.com/v1/models",
@@ -36,6 +36,12 @@
       "kind": "official_documented",
       "checked_at": "2026-11-13",
       "sha256": "51d64be80277fcfb028b42cf72d3aa1229c68c74582cc643b0b1bb84ea4f5f2e"
+    },
+    {
+      "url": "https://api.lao-hu.com/docs/llms.txt",
+      "kind": "official_documented",
+      "checked_at": "2026-12-07",
+      "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
     }
   ],
   "models": [
@@ -259,20 +265,28 @@
       "operation": "speech_or_audio",
       "status": "confirmed",
       "enabled_in_api_settings": true,
-      "version": 1,
+      "version": 3,
       "evidence_level": "official_documented",
       "inputs": {
         "prompt": {
           "media_type": "text",
           "min": 1,
           "max": 1,
-          "role": "prompt"
+          "role": "prompt",
+          "min_chars": 5,
+          "max_chars": 2048
         },
         "reference_audio": {
           "media_type": "audio",
           "min": 0,
-          "max": 1,
+          "max": 3,
           "role": "reference_audio"
+        },
+        "reference": {
+          "media_type": "image",
+          "min": 0,
+          "max": 1,
+          "role": "reference"
         }
       },
       "parameters": {
@@ -284,20 +298,20 @@
           "level": "optional",
           "type": "enum",
           "options": [
-            "mp3",
             "wav",
+            "mp3",
             "pcm",
             "ogg_opus"
           ],
-          "default": "mp3"
+          "default": "wav"
         },
         "sample_rate": {
           "level": "optional",
           "type": "enum",
           "options": [
+            24000,
             8000,
             16000,
-            24000,
             32000,
             44100
           ],
@@ -326,14 +340,15 @@
         }
       },
       "request_mapping": {
-        "prompt": "input",
-        "speaker": "speaker",
-        "reference_audio": "audio_url",
-        "format": "format",
-        "sample_rate": "sample_rate",
-        "speech_rate": "speech_rate",
-        "loudness_rate": "loudness_rate",
-        "pitch_rate": "pitch_rate"
+        "prompt": "prompt",
+        "reference": "images",
+        "reference_audio": "metadata.audio_urls",
+        "speaker": "metadata.speaker",
+        "format": "metadata.format",
+        "sample_rate": "metadata.sample_rate",
+        "speech_rate": "metadata.speech_rate",
+        "loudness_rate": "metadata.loudness_rate",
+        "pitch_rate": "metadata.pitch_rate"
       },
       "output": {
         "media_type": "audio",
@@ -343,7 +358,17 @@
       },
       "platform": {
         "endpoint": "/v1/audio/generations"
-      }
+      },
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ]
     },
     {
       "model_id": "laohu-image-gk-v2-edit",
@@ -5484,11 +5509,11 @@
       "family_name": "Moss Image",
       "display_name": "moss-image",
       "variant_id": "moss-image",
-      "variant_name": "moss-image",
+      "variant_name": "标准 · 文生图",
       "node_type": "image_generation",
       "operation": "text_or_reference_to_image",
       "status": "confirmed",
-      "version": 3,
+      "version": 4,
       "evidence_level": "official_documented",
       "readiness": "ready",
       "runnable": true,
@@ -5496,7 +5521,8 @@
         {
           "url": "https://api.lao-hu.com/docs/llms.txt",
           "kind": "official_documented",
-          "checked_at": "2026-11-06"
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
         }
       ],
       "inputs": {
@@ -5506,12 +5532,6 @@
           "min": 1,
           "max": 1,
           "min_chars": 1
-        },
-        "reference": {
-          "media_type": "image",
-          "role": "reference",
-          "min": 0,
-          "max": 1
         }
       },
       "parameters": {
@@ -5533,7 +5553,6 @@
       },
       "request_mapping": {
         "prompt": "prompt",
-        "reference": "images",
         "aspect_ratio": "metadata.ratio"
       },
       "output": {
@@ -5544,7 +5563,9 @@
       },
       "platform": {
         "endpoint": "/v1/image/generations"
-      }
+      },
+      "variant_name_en": "Standard · Text to Image",
+      "notes": "纯文生图；每次输出一张，默认画面比例为 9:16。"
     },
     {
       "model_id": "z-image-t2i",
@@ -5748,6 +5769,11 @@
           "url": "https://api.lao-hu.com/docs/llms.txt",
           "kind": "official_documented",
           "checked_at": "2026-11-06"
+        },
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07"
         }
       ],
       "inputs": {
@@ -5768,6 +5794,20 @@
           "role": "source_video",
           "min": 0,
           "max": 3
+        },
+        "reference_audio": {
+          "media_type": "audio",
+          "role": "reference_audio",
+          "min": 0,
+          "max": 1,
+          "mime_types": [
+            "audio/wav",
+            "audio/x-wav",
+            "audio/wave",
+            "audio/mpeg",
+            "audio/mp3"
+          ],
+          "max_bytes": 26214400
         }
       },
       "parameters": {
@@ -5781,7 +5821,8 @@
         "prompt": "messages",
         "reference": "messages.content",
         "max_output_tokens": "max_tokens",
-        "source_video": "messages.content"
+        "source_video": "messages.content",
+        "reference_audio": "messages.content.input_audio"
       },
       "output": {
         "media_type": "text",
@@ -5792,7 +5833,7 @@
       "platform": {
         "endpoint": "/v1/chat/completions"
       },
-      "notes": "当前消息适配器支持文本/图片与视频抽帧；原生音频输入仍待协议核验。"
+      "notes": "画梦枋可随问题发送一段 WAV 或 MP3 录音，单段最多 25 MiB。"
     },
     {
       "model_id": "deepseek/deepseek-v4.1-flash",
@@ -12387,6 +12428,12 @@
           "kind": "official_documented",
           "checked_at": "2026-11-24",
           "sha256": "6ed9d69af69283406825eaed6c6d5468b8cc8f476a982419207f7acb11c50d1f"
+        },
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
         }
       ],
       "inputs": {
@@ -12395,11 +12442,18 @@
           "role": "prompt",
           "min": 1,
           "max": 1
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 8
         }
       },
       "parameters": {},
       "request_mapping": {
-        "prompt": "messages"
+        "prompt": "messages",
+        "reference": "messages.content"
       },
       "output": {
         "media_type": "text",
@@ -12432,6 +12486,12 @@
           "kind": "official_documented",
           "checked_at": "2026-11-24",
           "sha256": "6ed9d69af69283406825eaed6c6d5468b8cc8f476a982419207f7acb11c50d1f"
+        },
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
         }
       ],
       "inputs": {
@@ -12440,11 +12500,18 @@
           "role": "prompt",
           "min": 1,
           "max": 1
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 8
         }
       },
       "parameters": {},
       "request_mapping": {
-        "prompt": "messages"
+        "prompt": "messages",
+        "reference": "messages.content"
       },
       "output": {
         "media_type": "text",
@@ -12477,6 +12544,12 @@
           "kind": "official_documented",
           "checked_at": "2026-11-24",
           "sha256": "6ed9d69af69283406825eaed6c6d5468b8cc8f476a982419207f7acb11c50d1f"
+        },
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
         }
       ],
       "inputs": {
@@ -12485,11 +12558,18 @@
           "role": "prompt",
           "min": 1,
           "max": 1
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 8
         }
       },
       "parameters": {},
       "request_mapping": {
-        "prompt": "messages"
+        "prompt": "messages",
+        "reference": "messages.content"
       },
       "output": {
         "media_type": "text",
@@ -12522,6 +12602,12 @@
           "kind": "official_documented",
           "checked_at": "2026-11-24",
           "sha256": "6ed9d69af69283406825eaed6c6d5468b8cc8f476a982419207f7acb11c50d1f"
+        },
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
         }
       ],
       "inputs": {
@@ -12530,11 +12616,18 @@
           "role": "prompt",
           "min": 1,
           "max": 1
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 8
         }
       },
       "parameters": {},
       "request_mapping": {
-        "prompt": "messages"
+        "prompt": "messages",
+        "reference": "messages.content"
       },
       "output": {
         "media_type": "text",
@@ -12683,6 +12776,12 @@
           "kind": "official_documented",
           "checked_at": "2026-11-24",
           "sha256": "6ed9d69af69283406825eaed6c6d5468b8cc8f476a982419207f7acb11c50d1f"
+        },
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
         }
       ],
       "inputs": {
@@ -12691,11 +12790,33 @@
           "role": "prompt",
           "min": 1,
           "max": 1
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 8
+        },
+        "reference_audio": {
+          "media_type": "audio",
+          "role": "reference_audio",
+          "min": 0,
+          "max": 1,
+          "mime_types": [
+            "audio/wav",
+            "audio/x-wav",
+            "audio/wave",
+            "audio/mpeg",
+            "audio/mp3"
+          ],
+          "max_bytes": 26214400
         }
       },
       "parameters": {},
       "request_mapping": {
-        "prompt": "messages"
+        "prompt": "messages",
+        "reference": "messages.content",
+        "reference_audio": "messages.content.input_audio"
       },
       "output": {
         "media_type": "text",
@@ -12706,7 +12827,8 @@
       "platform": {
         "endpoint": "/v1/chat/completions"
       },
-      "variant_name_en": "gm-4-carbon"
+      "variant_name_en": "gm-4-carbon",
+      "notes": "画梦枋可随问题发送一段 WAV 或 MP3 录音，单段最多 25 MiB。"
     },
     {
       "model_id": "laohu/gm-4-hydrogen",
@@ -12728,6 +12850,12 @@
           "kind": "official_documented",
           "checked_at": "2026-11-24",
           "sha256": "6ed9d69af69283406825eaed6c6d5468b8cc8f476a982419207f7acb11c50d1f"
+        },
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
         }
       ],
       "inputs": {
@@ -12736,11 +12864,33 @@
           "role": "prompt",
           "min": 1,
           "max": 1
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 8
+        },
+        "reference_audio": {
+          "media_type": "audio",
+          "role": "reference_audio",
+          "min": 0,
+          "max": 1,
+          "mime_types": [
+            "audio/wav",
+            "audio/x-wav",
+            "audio/wave",
+            "audio/mpeg",
+            "audio/mp3"
+          ],
+          "max_bytes": 26214400
         }
       },
       "parameters": {},
       "request_mapping": {
-        "prompt": "messages"
+        "prompt": "messages",
+        "reference": "messages.content",
+        "reference_audio": "messages.content.input_audio"
       },
       "output": {
         "media_type": "text",
@@ -12751,7 +12901,8 @@
       "platform": {
         "endpoint": "/v1/chat/completions"
       },
-      "variant_name_en": "gm-4-hydrogen"
+      "variant_name_en": "gm-4-hydrogen",
+      "notes": "画梦枋可随问题发送一段 WAV 或 MP3 录音，单段最多 25 MiB。"
     },
     {
       "model_id": "laohu/gm-4-neon",
@@ -12773,6 +12924,12 @@
           "kind": "official_documented",
           "checked_at": "2026-11-24",
           "sha256": "6ed9d69af69283406825eaed6c6d5468b8cc8f476a982419207f7acb11c50d1f"
+        },
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
         }
       ],
       "inputs": {
@@ -12781,11 +12938,40 @@
           "role": "prompt",
           "min": 1,
           "max": 1
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 8
+        },
+        "source_video": {
+          "media_type": "video",
+          "role": "source_video",
+          "min": 0,
+          "max": 1
+        },
+        "reference_audio": {
+          "media_type": "audio",
+          "role": "reference_audio",
+          "min": 0,
+          "max": 1,
+          "mime_types": [
+            "audio/wav",
+            "audio/x-wav",
+            "audio/wave",
+            "audio/mpeg",
+            "audio/mp3"
+          ],
+          "max_bytes": 26214400
         }
       },
       "parameters": {},
       "request_mapping": {
-        "prompt": "messages"
+        "prompt": "messages",
+        "reference": "messages.content",
+        "source_video": "messages.content",
+        "reference_audio": "messages.content.input_audio"
       },
       "output": {
         "media_type": "text",
@@ -12796,7 +12982,8 @@
       "platform": {
         "endpoint": "/v1/chat/completions"
       },
-      "variant_name_en": "gm-4-neon"
+      "variant_name_en": "gm-4-neon",
+      "notes": "画梦枋可随问题发送一段 WAV 或 MP3 录音，单段最多 25 MiB。"
     },
     {
       "model_id": "mai-image-2-7",
@@ -13952,6 +14139,12 @@
           "kind": "official_documented",
           "checked_at": "2026-11-24",
           "sha256": "6ed9d69af69283406825eaed6c6d5468b8cc8f476a982419207f7acb11c50d1f"
+        },
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
         }
       ],
       "inputs": {
@@ -13960,11 +14153,25 @@
           "role": "prompt",
           "min": 1,
           "max": 1
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 8
+        },
+        "source_video": {
+          "media_type": "video",
+          "role": "source_video",
+          "min": 0,
+          "max": 1
         }
       },
       "parameters": {},
       "request_mapping": {
-        "prompt": "messages"
+        "prompt": "messages",
+        "reference": "messages.content",
+        "source_video": "messages.content"
       },
       "output": {
         "media_type": "text",
@@ -14246,6 +14453,12 @@
           "kind": "official_documented",
           "checked_at": "2026-11-24",
           "sha256": "6ed9d69af69283406825eaed6c6d5468b8cc8f476a982419207f7acb11c50d1f"
+        },
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
         }
       ],
       "inputs": {
@@ -14256,17 +14469,48 @@
           "max": 1,
           "min_chars": 1,
           "max_chars": 5000
+        },
+        "reference_audio": {
+          "media_type": "audio",
+          "role": "reference_audio",
+          "min": 0,
+          "max": 1,
+          "max_duration_seconds": 30,
+          "max_bytes": 15728640,
+          "remote_validation": "provider",
+          "mime_types": [
+            "audio/wav",
+            "audio/x-wav",
+            "audio/mpeg",
+            "audio/mp3"
+          ]
         }
       },
       "parameters": {
         "voice": {
           "type": "string",
           "level": "optional"
+        },
+        "reference_text": {
+          "type": "string",
+          "level": "optional",
+          "max_length": 1000,
+          "label": "参考录音原文"
+        },
+        "format": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "wav"
+          ]
         }
       },
       "request_mapping": {
         "prompt": "prompt",
-        "voice": "metadata.voice"
+        "voice": "metadata.voice",
+        "reference_text": "metadata.reference_text",
+        "format": "metadata.format",
+        "reference_audio": "metadata.audio_urls"
       },
       "output": {
         "media_type": "audio",
@@ -15139,6 +15383,12 @@
           "kind": "official_documented",
           "checked_at": "2026-11-24",
           "sha256": "6ed9d69af69283406825eaed6c6d5468b8cc8f476a982419207f7acb11c50d1f"
+        },
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
         }
       ],
       "inputs": {
@@ -15147,11 +15397,18 @@
           "role": "prompt",
           "min": 1,
           "max": 1
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 8
         }
       },
       "parameters": {},
       "request_mapping": {
-        "prompt": "messages"
+        "prompt": "messages",
+        "reference": "messages.content"
       },
       "output": {
         "media_type": "text",
@@ -15207,6 +15464,4740 @@
         "media_type": "3d",
         "async": true
       }
+    },
+    {
+      "model_id": "doubao-seed-audio-1.5",
+      "family_id": "series-audio-seed-audio",
+      "family_name": "Seed Audio",
+      "display_name": "1.5 · 国内 · 音频生成",
+      "variant_id": "doubao-seed-audio-1.5",
+      "variant_name": "1.5 · 国内 · 音频生成",
+      "variant_name_en": "1.5 · Domestic · Audio Generation",
+      "node_type": "audio_generation",
+      "operation": "speech_or_audio",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/guide-doubao-seed-audio-1.5.html",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "bb30c7e6d4f2b82360bf9940bbba5418eadc34b11600db3ce5a44aed1986b3e9"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1,
+          "min_chars": 1,
+          "max_chars": 5000,
+          "label": "音频提示词"
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 1,
+          "label": "参考图（与音色参考二选一）",
+          "min_width": 300,
+          "min_height": 300,
+          "max_width": 6000,
+          "max_height": 6000,
+          "max_aspect_ratio": 2.5,
+          "max_bytes": 10485759,
+          "remote_validation": "provider",
+          "mime_types": [
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+            "image/bmp",
+            "image/tiff",
+            "image/gif",
+            "image/heic",
+            "image/heif"
+          ]
+        },
+        "reference_audio": {
+          "media_type": "audio",
+          "role": "reference_audio",
+          "min": 0,
+          "max": 6,
+          "label": "音色参考（按连接顺序，WAV/MP3）",
+          "min_duration_seconds": 2,
+          "max_duration_seconds": 30,
+          "max_total_duration_seconds": 180,
+          "max_bytes": 15728640,
+          "remote_validation": "provider",
+          "mime_types": [
+            "audio/wav",
+            "audio/x-wav",
+            "audio/wave",
+            "audio/vnd.wave",
+            "audio/mpeg",
+            "audio/mp3"
+          ]
+        }
+      },
+      "parameters": {
+        "format": {
+          "label": "音频格式",
+          "label_en": "Audio format",
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "wav",
+            "mp3",
+            "pcm",
+            "ogg_opus"
+          ],
+          "default": "wav"
+        },
+        "sample_rate": {
+          "label": "采样率（Hz）",
+          "label_en": "Sample rate (Hz)",
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            8000,
+            16000,
+            24000,
+            32000,
+            44100,
+            48000
+          ],
+          "default": 44100
+        },
+        "speech_rate": {
+          "type": "integer",
+          "level": "optional",
+          "label": "语速",
+          "label_en": "Speech rate",
+          "min": -50,
+          "max": 100,
+          "default": 0
+        },
+        "loudness_rate": {
+          "type": "integer",
+          "level": "optional",
+          "label": "音量",
+          "label_en": "Loudness",
+          "min": -50,
+          "max": 100,
+          "default": 0
+        },
+        "pitch_rate": {
+          "type": "integer",
+          "level": "optional",
+          "label": "音高",
+          "label_en": "Pitch",
+          "min": -12,
+          "max": 12,
+          "default": 0
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "reference_audio": "metadata.audio_urls",
+        "format": "metadata.format",
+        "sample_rate": "metadata.sample_rate",
+        "speech_rate": "metadata.speech_rate",
+        "loudness_rate": "metadata.loudness_rate",
+        "pitch_rate": "metadata.pitch_rate"
+      },
+      "output": {
+        "media_type": "audio",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/audio/generations"
+      }
+    },
+    {
+      "model_id": "doubao-seed-audio-1.5-video-voice-over",
+      "family_id": "series-audio-seed-audio",
+      "family_name": "Seed Audio",
+      "display_name": "1.5 · 国内 · 视频配音",
+      "variant_id": "doubao-seed-audio-1.5-video-voice-over",
+      "variant_name": "1.5 · 国内 · 视频配音",
+      "variant_name_en": "1.5 · Domestic · Video Voice-over",
+      "node_type": "audio_generation",
+      "operation": "video_voice_over",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/guide-doubao-seed-audio-1.5.html",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "bb30c7e6d4f2b82360bf9940bbba5418eadc34b11600db3ce5a44aed1986b3e9"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1,
+          "min_chars": 1,
+          "label": "完整台词"
+        },
+        "source_video": {
+          "media_type": "video",
+          "role": "source_video",
+          "min": 1,
+          "max": 1,
+          "label": "源视频（MP4/MOV，12–60 fps）",
+          "min_duration_seconds": 4,
+          "max_duration_seconds": 360,
+          "min_pixels": 407696,
+          "max_pixels": 2086876,
+          "max_aspect_ratio": 2.5,
+          "max_bytes": 209715200,
+          "remote_validation": "provider",
+          "min_fps": 12,
+          "max_fps": 60,
+          "platform_scalar": true,
+          "mime_types": [
+            "video/mp4",
+            "video/quicktime"
+          ]
+        },
+        "reference_audio": {
+          "media_type": "audio",
+          "role": "reference_audio",
+          "min": 0,
+          "max": 6,
+          "label": "音色参考（按连接顺序，WAV/MP3）",
+          "min_duration_seconds": 2,
+          "max_duration_seconds": 30,
+          "max_total_duration_seconds": 180,
+          "max_bytes": 15728640,
+          "remote_validation": "provider",
+          "mime_types": [
+            "audio/wav",
+            "audio/x-wav",
+            "audio/wave",
+            "audio/vnd.wave",
+            "audio/mpeg",
+            "audio/mp3"
+          ]
+        }
+      },
+      "parameters": {
+        "format": {
+          "label": "音频格式",
+          "label_en": "Audio format",
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "wav",
+            "mp3",
+            "pcm",
+            "ogg_opus"
+          ],
+          "default": "wav"
+        },
+        "sample_rate": {
+          "label": "采样率（Hz）",
+          "label_en": "Sample rate (Hz)",
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            8000,
+            16000,
+            24000,
+            32000,
+            44100,
+            48000
+          ],
+          "default": 44100
+        },
+        "speech_rate": {
+          "type": "integer",
+          "level": "optional",
+          "label": "语速",
+          "label_en": "Speech rate",
+          "min": -50,
+          "max": 100,
+          "default": 0
+        },
+        "loudness_rate": {
+          "type": "integer",
+          "level": "optional",
+          "label": "音量",
+          "label_en": "Loudness",
+          "min": -50,
+          "max": 100,
+          "default": 0
+        },
+        "pitch_rate": {
+          "type": "integer",
+          "level": "optional",
+          "label": "音高",
+          "label_en": "Pitch",
+          "min": -12,
+          "max": 12,
+          "default": 0
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "source_video": "metadata.video_url",
+        "reference_audio": "metadata.audio_urls",
+        "format": "metadata.format",
+        "sample_rate": "metadata.sample_rate",
+        "speech_rate": "metadata.speech_rate",
+        "loudness_rate": "metadata.loudness_rate",
+        "pitch_rate": "metadata.pitch_rate"
+      },
+      "output": {
+        "media_type": "audio",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/audio/generations"
+      }
+    },
+    {
+      "model_id": "doubao-seed-audio-1.5-video-dubbing",
+      "family_id": "series-video-seed-audio",
+      "family_name": "Seed Audio",
+      "display_name": "1.5 · 国内 · 视频翻配",
+      "variant_id": "doubao-seed-audio-1.5-video-dubbing",
+      "variant_name": "1.5 · 国内 · 视频翻配",
+      "variant_name_en": "1.5 · Domestic · Video Dubbing",
+      "node_type": "video_generation",
+      "operation": "video_dubbing",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/guide-doubao-seed-audio-1.5.html",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "bb30c7e6d4f2b82360bf9940bbba5418eadc34b11600db3ce5a44aed1986b3e9"
+        }
+      ],
+      "inputs": {
+        "source_video": {
+          "media_type": "video",
+          "role": "source_video",
+          "min": 1,
+          "max": 1,
+          "label": "源视频（MP4/MOV，12–60 fps）",
+          "min_duration_seconds": 4,
+          "max_duration_seconds": 360,
+          "min_pixels": 407696,
+          "max_pixels": 2086876,
+          "max_aspect_ratio": 2.5,
+          "max_bytes": 209715200,
+          "remote_validation": "provider",
+          "min_fps": 12,
+          "max_fps": 60,
+          "platform_scalar": true,
+          "mime_types": [
+            "video/mp4",
+            "video/quicktime"
+          ]
+        }
+      },
+      "parameters": {
+        "target_language": {
+          "label": "目标语言",
+          "label_en": "Target language",
+          "level": "required",
+          "type": "enum",
+          "options": [
+            "zh",
+            "en",
+            "ja",
+            "ko",
+            "de",
+            "fr",
+            "pt-BR",
+            "th",
+            "id",
+            "vi",
+            "ms",
+            "fil",
+            "it",
+            "ru",
+            "nl",
+            "pl",
+            "tr",
+            "sv",
+            "es-ES",
+            "es-MX",
+            "ar",
+            "pt-PT",
+            "fi",
+            "da",
+            "no",
+            "cs",
+            "hu",
+            "el",
+            "ro",
+            "hi"
+          ]
+        },
+        "dialogue_enhancement": {
+          "label": "对话增强",
+          "label_en": "Dialogue enhancement",
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "off",
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "off"
+        },
+        "custom_subtitle_url": {
+          "type": "text",
+          "level": "optional",
+          "label": "目标语言 SRT 字幕网址",
+          "label_en": "Target language SRT URL"
+        }
+      },
+      "request_mapping": {
+        "source_video": "metadata.video_url",
+        "target_language": "metadata.target_language",
+        "dialogue_enhancement": "metadata.dialogue_enhancement",
+        "custom_subtitle_url": "metadata.custom_subtitle_url"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "doubao-seed-audio-1.5-separation",
+      "family_id": "series-audio-seed-audio",
+      "family_name": "Seed Audio",
+      "display_name": "1.5 · 国内 · 音频分轨",
+      "variant_id": "doubao-seed-audio-1.5-separation",
+      "variant_name": "1.5 · 国内 · 音频分轨",
+      "variant_name_en": "1.5 · Domestic · Stem Separation",
+      "node_type": "audio_generation",
+      "operation": "audio_separation",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/guide-doubao-seed-audio-1.5.html",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "bb30c7e6d4f2b82360bf9940bbba5418eadc34b11600db3ce5a44aed1986b3e9"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1,
+          "min_chars": 1,
+          "label": "要分离的音轨"
+        },
+        "reference_audio": {
+          "media_type": "audio",
+          "role": "reference_audio",
+          "min": 1,
+          "max": 1,
+          "label": "待分轨录音（WAV/MP3）",
+          "min_duration_seconds": 2,
+          "max_duration_seconds": 360,
+          "max_bytes": 94371840,
+          "remote_validation": "provider",
+          "mime_types": [
+            "audio/wav",
+            "audio/x-wav",
+            "audio/wave",
+            "audio/vnd.wave",
+            "audio/mpeg",
+            "audio/mp3"
+          ]
+        }
+      },
+      "parameters": {
+        "format": {
+          "label": "音频格式",
+          "label_en": "Audio format",
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "wav",
+            "mp3"
+          ],
+          "default": "wav"
+        },
+        "sample_rate": {
+          "label": "采样率（Hz）",
+          "label_en": "Sample rate (Hz)",
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            8000,
+            16000,
+            24000,
+            32000,
+            44100,
+            48000
+          ],
+          "default": 44100
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference_audio": "metadata.audio_urls",
+        "format": "metadata.format",
+        "sample_rate": "metadata.sample_rate"
+      },
+      "output": {
+        "media_type": "audio",
+        "min": 1,
+        "max": 6,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/audio/generations"
+      }
+    },
+    {
+      "model_id": "dola-seed-audio-1.5",
+      "family_id": "series-audio-seed-audio",
+      "family_name": "Seed Audio",
+      "display_name": "1.5 · 海外 · 音频生成",
+      "variant_id": "dola-seed-audio-1.5",
+      "variant_name": "1.5 · 海外 · 音频生成",
+      "variant_name_en": "1.5 · Global · Audio Generation",
+      "node_type": "audio_generation",
+      "operation": "speech_or_audio",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/guide-doubao-seed-audio-1.5.html",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "bb30c7e6d4f2b82360bf9940bbba5418eadc34b11600db3ce5a44aed1986b3e9"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1,
+          "min_chars": 1,
+          "max_chars": 5000,
+          "label": "音频提示词"
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 1,
+          "label": "参考图（与音色参考二选一）",
+          "min_width": 300,
+          "min_height": 300,
+          "max_width": 6000,
+          "max_height": 6000,
+          "max_aspect_ratio": 2.5,
+          "max_bytes": 10485759,
+          "remote_validation": "provider",
+          "mime_types": [
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+            "image/bmp",
+            "image/tiff",
+            "image/gif",
+            "image/heic",
+            "image/heif"
+          ]
+        },
+        "reference_audio": {
+          "media_type": "audio",
+          "role": "reference_audio",
+          "min": 0,
+          "max": 6,
+          "label": "音色参考（按连接顺序，WAV/MP3）",
+          "min_duration_seconds": 2,
+          "max_duration_seconds": 30,
+          "max_total_duration_seconds": 180,
+          "max_bytes": 15728640,
+          "remote_validation": "provider",
+          "mime_types": [
+            "audio/wav",
+            "audio/x-wav",
+            "audio/wave",
+            "audio/vnd.wave",
+            "audio/mpeg",
+            "audio/mp3"
+          ]
+        }
+      },
+      "parameters": {
+        "format": {
+          "label": "音频格式",
+          "label_en": "Audio format",
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "wav",
+            "mp3",
+            "pcm",
+            "ogg_opus"
+          ],
+          "default": "wav"
+        },
+        "sample_rate": {
+          "label": "采样率（Hz）",
+          "label_en": "Sample rate (Hz)",
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            8000,
+            16000,
+            24000,
+            32000,
+            44100,
+            48000
+          ],
+          "default": 44100
+        },
+        "speech_rate": {
+          "type": "integer",
+          "level": "optional",
+          "label": "语速",
+          "label_en": "Speech rate",
+          "min": -50,
+          "max": 100,
+          "default": 0
+        },
+        "loudness_rate": {
+          "type": "integer",
+          "level": "optional",
+          "label": "音量",
+          "label_en": "Loudness",
+          "min": -50,
+          "max": 100,
+          "default": 0
+        },
+        "pitch_rate": {
+          "type": "integer",
+          "level": "optional",
+          "label": "音高",
+          "label_en": "Pitch",
+          "min": -12,
+          "max": 12,
+          "default": 0
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "reference_audio": "metadata.audio_urls",
+        "format": "metadata.format",
+        "sample_rate": "metadata.sample_rate",
+        "speech_rate": "metadata.speech_rate",
+        "loudness_rate": "metadata.loudness_rate",
+        "pitch_rate": "metadata.pitch_rate"
+      },
+      "output": {
+        "media_type": "audio",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/audio/generations"
+      }
+    },
+    {
+      "model_id": "dola-seed-audio-1.5-video-voice-over",
+      "family_id": "series-audio-seed-audio",
+      "family_name": "Seed Audio",
+      "display_name": "1.5 · 海外 · 视频配音",
+      "variant_id": "dola-seed-audio-1.5-video-voice-over",
+      "variant_name": "1.5 · 海外 · 视频配音",
+      "variant_name_en": "1.5 · Global · Video Voice-over",
+      "node_type": "audio_generation",
+      "operation": "video_voice_over",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/guide-doubao-seed-audio-1.5.html",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "bb30c7e6d4f2b82360bf9940bbba5418eadc34b11600db3ce5a44aed1986b3e9"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1,
+          "min_chars": 1,
+          "label": "完整台词"
+        },
+        "source_video": {
+          "media_type": "video",
+          "role": "source_video",
+          "min": 1,
+          "max": 1,
+          "label": "源视频（MP4/MOV，12–60 fps）",
+          "min_duration_seconds": 4,
+          "max_duration_seconds": 360,
+          "min_pixels": 407696,
+          "max_pixels": 2086876,
+          "max_aspect_ratio": 2.5,
+          "max_bytes": 209715200,
+          "remote_validation": "provider",
+          "min_fps": 12,
+          "max_fps": 60,
+          "platform_scalar": true,
+          "mime_types": [
+            "video/mp4",
+            "video/quicktime"
+          ]
+        },
+        "reference_audio": {
+          "media_type": "audio",
+          "role": "reference_audio",
+          "min": 0,
+          "max": 6,
+          "label": "音色参考（按连接顺序，WAV/MP3）",
+          "min_duration_seconds": 2,
+          "max_duration_seconds": 30,
+          "max_total_duration_seconds": 180,
+          "max_bytes": 15728640,
+          "remote_validation": "provider",
+          "mime_types": [
+            "audio/wav",
+            "audio/x-wav",
+            "audio/wave",
+            "audio/vnd.wave",
+            "audio/mpeg",
+            "audio/mp3"
+          ]
+        }
+      },
+      "parameters": {
+        "format": {
+          "label": "音频格式",
+          "label_en": "Audio format",
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "wav",
+            "mp3",
+            "pcm",
+            "ogg_opus"
+          ],
+          "default": "wav"
+        },
+        "sample_rate": {
+          "label": "采样率（Hz）",
+          "label_en": "Sample rate (Hz)",
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            8000,
+            16000,
+            24000,
+            32000,
+            44100,
+            48000
+          ],
+          "default": 44100
+        },
+        "speech_rate": {
+          "type": "integer",
+          "level": "optional",
+          "label": "语速",
+          "label_en": "Speech rate",
+          "min": -50,
+          "max": 100,
+          "default": 0
+        },
+        "loudness_rate": {
+          "type": "integer",
+          "level": "optional",
+          "label": "音量",
+          "label_en": "Loudness",
+          "min": -50,
+          "max": 100,
+          "default": 0
+        },
+        "pitch_rate": {
+          "type": "integer",
+          "level": "optional",
+          "label": "音高",
+          "label_en": "Pitch",
+          "min": -12,
+          "max": 12,
+          "default": 0
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "source_video": "metadata.video_url",
+        "reference_audio": "metadata.audio_urls",
+        "format": "metadata.format",
+        "sample_rate": "metadata.sample_rate",
+        "speech_rate": "metadata.speech_rate",
+        "loudness_rate": "metadata.loudness_rate",
+        "pitch_rate": "metadata.pitch_rate"
+      },
+      "output": {
+        "media_type": "audio",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/audio/generations"
+      }
+    },
+    {
+      "model_id": "dola-seed-audio-1.5-video-dubbing",
+      "family_id": "series-video-seed-audio",
+      "family_name": "Seed Audio",
+      "display_name": "1.5 · 海外 · 视频翻配",
+      "variant_id": "dola-seed-audio-1.5-video-dubbing",
+      "variant_name": "1.5 · 海外 · 视频翻配",
+      "variant_name_en": "1.5 · Global · Video Dubbing",
+      "node_type": "video_generation",
+      "operation": "video_dubbing",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/guide-doubao-seed-audio-1.5.html",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "bb30c7e6d4f2b82360bf9940bbba5418eadc34b11600db3ce5a44aed1986b3e9"
+        }
+      ],
+      "inputs": {
+        "source_video": {
+          "media_type": "video",
+          "role": "source_video",
+          "min": 1,
+          "max": 1,
+          "label": "源视频（MP4/MOV，12–60 fps）",
+          "min_duration_seconds": 4,
+          "max_duration_seconds": 360,
+          "min_pixels": 407696,
+          "max_pixels": 2086876,
+          "max_aspect_ratio": 2.5,
+          "max_bytes": 209715200,
+          "remote_validation": "provider",
+          "min_fps": 12,
+          "max_fps": 60,
+          "platform_scalar": true,
+          "mime_types": [
+            "video/mp4",
+            "video/quicktime"
+          ]
+        }
+      },
+      "parameters": {
+        "target_language": {
+          "label": "目标语言",
+          "label_en": "Target language",
+          "level": "required",
+          "type": "enum",
+          "options": [
+            "zh",
+            "en",
+            "ja",
+            "ko",
+            "de",
+            "fr",
+            "pt-BR",
+            "th",
+            "id",
+            "vi",
+            "ms",
+            "fil",
+            "it",
+            "ru",
+            "nl",
+            "pl",
+            "tr",
+            "sv",
+            "es-ES",
+            "es-MX",
+            "ar",
+            "pt-PT",
+            "fi",
+            "da",
+            "no",
+            "cs",
+            "hu",
+            "el",
+            "ro",
+            "hi"
+          ]
+        },
+        "dialogue_enhancement": {
+          "label": "对话增强",
+          "label_en": "Dialogue enhancement",
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "off",
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "off"
+        },
+        "custom_subtitle_url": {
+          "type": "text",
+          "level": "optional",
+          "label": "目标语言 SRT 字幕网址",
+          "label_en": "Target language SRT URL"
+        }
+      },
+      "request_mapping": {
+        "source_video": "metadata.video_url",
+        "target_language": "metadata.target_language",
+        "dialogue_enhancement": "metadata.dialogue_enhancement",
+        "custom_subtitle_url": "metadata.custom_subtitle_url"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "dola-seed-audio-1.5-separation",
+      "family_id": "series-audio-seed-audio",
+      "family_name": "Seed Audio",
+      "display_name": "1.5 · 海外 · 音频分轨",
+      "variant_id": "dola-seed-audio-1.5-separation",
+      "variant_name": "1.5 · 海外 · 音频分轨",
+      "variant_name_en": "1.5 · Global · Stem Separation",
+      "node_type": "audio_generation",
+      "operation": "audio_separation",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/guide-doubao-seed-audio-1.5.html",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "bb30c7e6d4f2b82360bf9940bbba5418eadc34b11600db3ce5a44aed1986b3e9"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1,
+          "min_chars": 1,
+          "label": "要分离的音轨"
+        },
+        "reference_audio": {
+          "media_type": "audio",
+          "role": "reference_audio",
+          "min": 1,
+          "max": 1,
+          "label": "待分轨录音（WAV/MP3）",
+          "min_duration_seconds": 2,
+          "max_duration_seconds": 360,
+          "max_bytes": 94371840,
+          "remote_validation": "provider",
+          "mime_types": [
+            "audio/wav",
+            "audio/x-wav",
+            "audio/wave",
+            "audio/vnd.wave",
+            "audio/mpeg",
+            "audio/mp3"
+          ]
+        }
+      },
+      "parameters": {
+        "format": {
+          "label": "音频格式",
+          "label_en": "Audio format",
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "wav",
+            "mp3"
+          ],
+          "default": "wav"
+        },
+        "sample_rate": {
+          "label": "采样率（Hz）",
+          "label_en": "Sample rate (Hz)",
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            8000,
+            16000,
+            24000,
+            32000,
+            44100,
+            48000
+          ],
+          "default": 44100
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference_audio": "metadata.audio_urls",
+        "format": "metadata.format",
+        "sample_rate": "metadata.sample_rate"
+      },
+      "output": {
+        "media_type": "audio",
+        "min": 1,
+        "max": 6,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/audio/generations"
+      }
+    },
+    {
+      "model_id": "magi-2",
+      "family_id": "series-video-magi",
+      "family_name": "MAGI",
+      "display_name": "2 · 标准",
+      "variant_id": "magi-2",
+      "variant_name": "2 · 标准",
+      "variant_name_en": "2 · Standard",
+      "node_type": "video_generation",
+      "operation": "text_or_reference_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1,
+          "max_chars": 15000
+        },
+        "reference": {
+          "role": "reference",
+          "media_type": "image",
+          "min": 0,
+          "max": 10
+        },
+        "source_video": {
+          "role": "source_video",
+          "media_type": "video",
+          "min": 0,
+          "max": 5,
+          "min_duration_seconds": 2,
+          "max_duration_seconds": 30,
+          "max_total_duration_seconds": 30,
+          "remote_validation": "provider"
+        },
+        "reference_audio": {
+          "role": "reference_audio",
+          "media_type": "audio",
+          "min": 0,
+          "max": 5,
+          "min_duration_seconds": 2,
+          "max_duration_seconds": 30,
+          "max_total_duration_seconds": 30,
+          "remote_validation": "provider"
+        }
+      },
+      "parameters": {
+        "generation_type": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "auto",
+            "text",
+            "frame",
+            "reference"
+          ],
+          "default": "auto",
+          "omit_if_value": "auto",
+          "label": "生成方式",
+          "label_en": "Generation mode",
+          "option_labels_zh": {
+            "auto": "按素材自动选择",
+            "text": "文生视频",
+            "frame": "首尾帧",
+            "reference": "参考生成"
+          },
+          "source_field": "metadata.generation_type"
+        },
+        "duration": {
+          "type": "integer",
+          "level": "optional",
+          "min": 4,
+          "max": 30,
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "1080p"
+          ],
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "auto",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "1:1",
+            "21:9"
+          ],
+          "omit_if_value": "auto",
+          "option_labels_zh": {
+            "auto": "自动（首尾帧跟随首帧）"
+          },
+          "source_field": "metadata.ratio"
+        },
+        "seed": {
+          "type": "integer",
+          "level": "optional",
+          "min": 0,
+          "max": 2147483647,
+          "source_field": "metadata.seed"
+        },
+        "generate_audio": {
+          "type": "boolean",
+          "level": "optional",
+          "default": true,
+          "source_field": "metadata.generate_audio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "source_video": "metadata.video_url",
+        "reference_audio": "metadata.audio_urls",
+        "generation_type": "metadata.generation_type",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.ratio",
+        "seed": "metadata.seed",
+        "generate_audio": "metadata.generate_audio"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "magi-2-global",
+      "family_id": "series-video-magi",
+      "family_name": "MAGI",
+      "display_name": "2 · 兼容别名",
+      "variant_id": "magi-2-global",
+      "variant_name": "2 · 兼容别名",
+      "variant_name_en": "2 · Compatibility alias",
+      "node_type": "video_generation",
+      "operation": "text_or_reference_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1,
+          "max_chars": 15000
+        },
+        "reference": {
+          "role": "reference",
+          "media_type": "image",
+          "min": 0,
+          "max": 10
+        },
+        "source_video": {
+          "role": "source_video",
+          "media_type": "video",
+          "min": 0,
+          "max": 5,
+          "min_duration_seconds": 2,
+          "max_duration_seconds": 30,
+          "max_total_duration_seconds": 30,
+          "remote_validation": "provider"
+        },
+        "reference_audio": {
+          "role": "reference_audio",
+          "media_type": "audio",
+          "min": 0,
+          "max": 5,
+          "min_duration_seconds": 2,
+          "max_duration_seconds": 30,
+          "max_total_duration_seconds": 30,
+          "remote_validation": "provider"
+        }
+      },
+      "parameters": {
+        "generation_type": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "auto",
+            "text",
+            "frame",
+            "reference"
+          ],
+          "default": "auto",
+          "omit_if_value": "auto",
+          "label": "生成方式",
+          "label_en": "Generation mode",
+          "option_labels_zh": {
+            "auto": "按素材自动选择",
+            "text": "文生视频",
+            "frame": "首尾帧",
+            "reference": "参考生成"
+          },
+          "source_field": "metadata.generation_type"
+        },
+        "duration": {
+          "type": "integer",
+          "level": "optional",
+          "min": 4,
+          "max": 30,
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "1080p"
+          ],
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "auto",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "1:1",
+            "21:9"
+          ],
+          "omit_if_value": "auto",
+          "option_labels_zh": {
+            "auto": "自动（首尾帧跟随首帧）"
+          },
+          "source_field": "metadata.ratio"
+        },
+        "seed": {
+          "type": "integer",
+          "level": "optional",
+          "min": 0,
+          "max": 2147483647,
+          "source_field": "metadata.seed"
+        },
+        "generate_audio": {
+          "type": "boolean",
+          "level": "optional",
+          "default": true,
+          "source_field": "metadata.generate_audio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "source_video": "metadata.video_url",
+        "reference_audio": "metadata.audio_urls",
+        "generation_type": "metadata.generation_type",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.ratio",
+        "seed": "metadata.seed",
+        "generate_audio": "metadata.generate_audio"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "vivix-w1.2-global",
+      "family_id": "series-video-vivix",
+      "family_name": "Vivix",
+      "display_name": "W1.2 · 标准",
+      "variant_id": "vivix-w1.2-global",
+      "variant_name": "W1.2 · 标准",
+      "variant_name_en": "W1.2 · Standard",
+      "node_type": "video_generation",
+      "operation": "text_or_reference_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1
+        },
+        "reference": {
+          "role": "reference",
+          "media_type": "image",
+          "min": 0,
+          "max": 8
+        },
+        "source_video": {
+          "role": "source_video",
+          "media_type": "video",
+          "min": 0,
+          "max": 4
+        },
+        "reference_audio": {
+          "role": "reference_audio",
+          "media_type": "audio",
+          "min": 0,
+          "max": 4
+        }
+      },
+      "parameters": {
+        "generation_type": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "auto",
+            "text",
+            "frame",
+            "reference"
+          ],
+          "default": "auto",
+          "omit_if_value": "auto",
+          "label": "生成方式",
+          "label_en": "Generation mode",
+          "option_labels_zh": {
+            "auto": "按素材自动选择",
+            "text": "文生视频",
+            "frame": "首尾帧",
+            "reference": "参考生成"
+          },
+          "source_field": "metadata.generation_type"
+        },
+        "duration": {
+          "type": "integer",
+          "level": "optional",
+          "min": 5,
+          "max": 15,
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "720p",
+            "1080p",
+            "1440p"
+          ],
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4"
+          ],
+          "source_field": "metadata.ratio"
+        },
+        "seed": {
+          "type": "integer",
+          "level": "optional",
+          "min": 0,
+          "max": 2147483647,
+          "source_field": "metadata.seed"
+        },
+        "pe_mode": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "standard",
+            "enhanced"
+          ],
+          "label": "提示词增强",
+          "label_en": "Prompt enhancement",
+          "option_labels_zh": {
+            "standard": "标准",
+            "enhanced": "增强"
+          },
+          "source_field": "metadata.peMode"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "source_video": "metadata.video_url",
+        "reference_audio": "metadata.audio_urls",
+        "generation_type": "metadata.generation_type",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.ratio",
+        "seed": "metadata.seed",
+        "pe_mode": "metadata.peMode"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "vivix-w1.2-global-fast",
+      "family_id": "series-video-vivix",
+      "family_name": "Vivix",
+      "display_name": "W1.2 · 快速",
+      "variant_id": "vivix-w1.2-global-fast",
+      "variant_name": "W1.2 · 快速",
+      "variant_name_en": "W1.2 · Fast",
+      "node_type": "video_generation",
+      "operation": "text_or_reference_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1
+        },
+        "reference": {
+          "role": "reference",
+          "media_type": "image",
+          "min": 0,
+          "max": 8
+        },
+        "source_video": {
+          "role": "source_video",
+          "media_type": "video",
+          "min": 0,
+          "max": 4
+        },
+        "reference_audio": {
+          "role": "reference_audio",
+          "media_type": "audio",
+          "min": 0,
+          "max": 4
+        }
+      },
+      "parameters": {
+        "generation_type": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "auto",
+            "text",
+            "frame",
+            "reference"
+          ],
+          "default": "auto",
+          "omit_if_value": "auto",
+          "label": "生成方式",
+          "label_en": "Generation mode",
+          "option_labels_zh": {
+            "auto": "按素材自动选择",
+            "text": "文生视频",
+            "frame": "首尾帧",
+            "reference": "参考生成"
+          },
+          "source_field": "metadata.generation_type"
+        },
+        "duration": {
+          "type": "integer",
+          "level": "optional",
+          "min": 5,
+          "max": 15,
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "720p",
+            "1080p",
+            "1440p"
+          ],
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4"
+          ],
+          "source_field": "metadata.ratio"
+        },
+        "seed": {
+          "type": "integer",
+          "level": "optional",
+          "min": 0,
+          "max": 2147483647,
+          "source_field": "metadata.seed"
+        },
+        "pe_mode": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "standard",
+            "enhanced"
+          ],
+          "label": "提示词增强",
+          "label_en": "Prompt enhancement",
+          "option_labels_zh": {
+            "standard": "标准",
+            "enhanced": "增强"
+          },
+          "source_field": "metadata.peMode"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "source_video": "metadata.video_url",
+        "reference_audio": "metadata.audio_urls",
+        "generation_type": "metadata.generation_type",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.ratio",
+        "seed": "metadata.seed",
+        "pe_mode": "metadata.peMode"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "vivix-w1.2-global-ultrafast",
+      "family_id": "series-video-vivix",
+      "family_name": "Vivix",
+      "display_name": "W1.2 · 极速",
+      "variant_id": "vivix-w1.2-global-ultrafast",
+      "variant_name": "W1.2 · 极速",
+      "variant_name_en": "W1.2 · Ultrafast",
+      "node_type": "video_generation",
+      "operation": "text_or_reference_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1
+        },
+        "reference": {
+          "role": "reference",
+          "media_type": "image",
+          "min": 0,
+          "max": 8
+        },
+        "source_video": {
+          "role": "source_video",
+          "media_type": "video",
+          "min": 0,
+          "max": 4
+        },
+        "reference_audio": {
+          "role": "reference_audio",
+          "media_type": "audio",
+          "min": 0,
+          "max": 4
+        }
+      },
+      "parameters": {
+        "generation_type": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "auto",
+            "text",
+            "frame",
+            "reference"
+          ],
+          "default": "auto",
+          "omit_if_value": "auto",
+          "label": "生成方式",
+          "label_en": "Generation mode",
+          "option_labels_zh": {
+            "auto": "按素材自动选择",
+            "text": "文生视频",
+            "frame": "首尾帧",
+            "reference": "参考生成"
+          },
+          "source_field": "metadata.generation_type"
+        },
+        "duration": {
+          "type": "integer",
+          "level": "optional",
+          "min": 5,
+          "max": 15,
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "720p",
+            "1080p",
+            "1440p"
+          ],
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4"
+          ],
+          "source_field": "metadata.ratio"
+        },
+        "seed": {
+          "type": "integer",
+          "level": "optional",
+          "min": 0,
+          "max": 2147483647,
+          "source_field": "metadata.seed"
+        },
+        "pe_mode": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "standard",
+            "enhanced"
+          ],
+          "label": "提示词增强",
+          "label_en": "Prompt enhancement",
+          "option_labels_zh": {
+            "standard": "标准",
+            "enhanced": "增强"
+          },
+          "source_field": "metadata.peMode"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "source_video": "metadata.video_url",
+        "reference_audio": "metadata.audio_urls",
+        "generation_type": "metadata.generation_type",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.ratio",
+        "seed": "metadata.seed",
+        "pe_mode": "metadata.peMode"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "vivix-w1.2-global-auto",
+      "family_id": "series-video-vivix",
+      "family_name": "Vivix",
+      "display_name": "W1.2 · 自动加速",
+      "variant_id": "vivix-w1.2-global-auto",
+      "variant_name": "W1.2 · 自动加速",
+      "variant_name_en": "W1.2 · Auto",
+      "node_type": "video_generation",
+      "operation": "text_or_reference_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1
+        },
+        "reference": {
+          "role": "reference",
+          "media_type": "image",
+          "min": 0,
+          "max": 8
+        },
+        "source_video": {
+          "role": "source_video",
+          "media_type": "video",
+          "min": 0,
+          "max": 4
+        },
+        "reference_audio": {
+          "role": "reference_audio",
+          "media_type": "audio",
+          "min": 0,
+          "max": 4
+        }
+      },
+      "parameters": {
+        "generation_type": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "auto",
+            "text",
+            "frame",
+            "reference"
+          ],
+          "default": "auto",
+          "omit_if_value": "auto",
+          "label": "生成方式",
+          "label_en": "Generation mode",
+          "option_labels_zh": {
+            "auto": "按素材自动选择",
+            "text": "文生视频",
+            "frame": "首尾帧",
+            "reference": "参考生成"
+          },
+          "source_field": "metadata.generation_type"
+        },
+        "duration": {
+          "type": "integer",
+          "level": "optional",
+          "min": 5,
+          "max": 15,
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "720p",
+            "1080p",
+            "1440p"
+          ],
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4"
+          ],
+          "source_field": "metadata.ratio"
+        },
+        "seed": {
+          "type": "integer",
+          "level": "optional",
+          "min": 0,
+          "max": 2147483647,
+          "source_field": "metadata.seed"
+        },
+        "pe_mode": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "standard",
+            "enhanced"
+          ],
+          "label": "提示词增强",
+          "label_en": "Prompt enhancement",
+          "option_labels_zh": {
+            "standard": "标准",
+            "enhanced": "增强"
+          },
+          "source_field": "metadata.peMode"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "source_video": "metadata.video_url",
+        "reference_audio": "metadata.audio_urls",
+        "generation_type": "metadata.generation_type",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.ratio",
+        "seed": "metadata.seed",
+        "pe_mode": "metadata.peMode"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "pixverse-v6-max-t2v",
+      "family_id": "series-video-pixverse",
+      "family_name": "PixVerse",
+      "display_name": "V6 Max · 文生视频 · 国内",
+      "variant_id": "pixverse-v6-max-t2v",
+      "variant_name": "V6 Max · 文生视频 · 国内",
+      "variant_name_en": "V6 Max · Text to video · China",
+      "node_type": "video_generation",
+      "operation": "text_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1
+        }
+      },
+      "parameters": {
+        "duration": {
+          "type": "integer",
+          "level": "optional",
+          "min": 1,
+          "max": 15,
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "720p",
+            "360p",
+            "540p",
+            "1080p"
+          ],
+          "default": "720p",
+          "source_field": "metadata.resolution"
+        },
+        "generate_audio": {
+          "type": "boolean",
+          "level": "optional",
+          "default": true,
+          "source_field": "metadata.generate_audio"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16",
+            "2:3",
+            "3:2",
+            "21:9"
+          ],
+          "default": "16:9",
+          "source_field": "metadata.ratio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "generate_audio": "metadata.generate_audio",
+        "aspect_ratio": "metadata.ratio"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "pixverse-v6-max-i2v",
+      "family_id": "series-video-pixverse",
+      "family_name": "PixVerse",
+      "display_name": "V6 Max · 图生视频 · 国内",
+      "variant_id": "pixverse-v6-max-i2v",
+      "variant_name": "V6 Max · 图生视频 · 国内",
+      "variant_name_en": "V6 Max · Image to video · China",
+      "node_type": "video_generation",
+      "operation": "image_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1
+        },
+        "first_frame": {
+          "role": "first_frame",
+          "media_type": "image",
+          "min": 1,
+          "max": 1
+        }
+      },
+      "parameters": {
+        "duration": {
+          "type": "integer",
+          "level": "optional",
+          "min": 1,
+          "max": 15,
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "720p",
+            "360p",
+            "540p",
+            "1080p"
+          ],
+          "default": "720p",
+          "source_field": "metadata.resolution"
+        },
+        "generate_audio": {
+          "type": "boolean",
+          "level": "optional",
+          "default": true,
+          "source_field": "metadata.generate_audio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "first_frame": "images",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "generate_audio": "metadata.generate_audio"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "pixverse-v6-max-global-t2v",
+      "family_id": "series-video-pixverse",
+      "family_name": "PixVerse",
+      "display_name": "V6 Max · 文生视频 · 海外",
+      "variant_id": "pixverse-v6-max-global-t2v",
+      "variant_name": "V6 Max · 文生视频 · 海外",
+      "variant_name_en": "V6 Max · Text to video · Global",
+      "node_type": "video_generation",
+      "operation": "text_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1
+        }
+      },
+      "parameters": {
+        "duration": {
+          "type": "integer",
+          "level": "optional",
+          "min": 1,
+          "max": 15,
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "720p",
+            "360p",
+            "540p",
+            "1080p"
+          ],
+          "default": "720p",
+          "source_field": "metadata.resolution"
+        },
+        "generate_audio": {
+          "type": "boolean",
+          "level": "optional",
+          "default": true,
+          "source_field": "metadata.generate_audio"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16",
+            "2:3",
+            "3:2",
+            "21:9"
+          ],
+          "default": "16:9",
+          "source_field": "metadata.ratio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "generate_audio": "metadata.generate_audio",
+        "aspect_ratio": "metadata.ratio"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "pixverse-v6-max-global-i2v",
+      "family_id": "series-video-pixverse",
+      "family_name": "PixVerse",
+      "display_name": "V6 Max · 图生视频 · 海外",
+      "variant_id": "pixverse-v6-max-global-i2v",
+      "variant_name": "V6 Max · 图生视频 · 海外",
+      "variant_name_en": "V6 Max · Image to video · Global",
+      "node_type": "video_generation",
+      "operation": "image_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1
+        },
+        "first_frame": {
+          "role": "first_frame",
+          "media_type": "image",
+          "min": 1,
+          "max": 1
+        }
+      },
+      "parameters": {
+        "duration": {
+          "type": "integer",
+          "level": "optional",
+          "min": 1,
+          "max": 15,
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "720p",
+            "360p",
+            "540p",
+            "1080p"
+          ],
+          "default": "720p",
+          "source_field": "metadata.resolution"
+        },
+        "generate_audio": {
+          "type": "boolean",
+          "level": "optional",
+          "default": true,
+          "source_field": "metadata.generate_audio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "first_frame": "images",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "generate_audio": "metadata.generate_audio"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "minimax-h3-comfyui-wuxia-1440p",
+      "family_id": "series-video-minimax",
+      "family_name": "MiniMax",
+      "display_name": "H3 · JY 武戏",
+      "variant_id": "minimax-h3-comfyui-wuxia-1440p",
+      "variant_name": "H3 · JY 武戏",
+      "variant_name_en": "H3 · JY action",
+      "node_type": "video_generation",
+      "operation": "reference_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1
+        },
+        "reference": {
+          "role": "reference",
+          "media_type": "image",
+          "min": 1,
+          "max": 9,
+          "max_bytes": 10485760,
+          "mime_types": [
+            "image/png",
+            "image/jpeg",
+            "image/webp"
+          ],
+          "remote_validation": "provider"
+        },
+        "reference_audio": {
+          "role": "reference_audio",
+          "media_type": "audio",
+          "min": 0,
+          "max": 3,
+          "max_bytes": 10485760,
+          "mime_types": [
+            "audio/mpeg",
+            "audio/wav"
+          ],
+          "remote_validation": "provider"
+        }
+      },
+      "parameters": {
+        "duration": {
+          "type": "integer",
+          "level": "optional",
+          "min": 3,
+          "max": 15,
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "3:2",
+            "2:3"
+          ],
+          "default": "16:9",
+          "source_field": "metadata.ratio"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "768p",
+            "480p",
+            "1088p",
+            "1440p"
+          ],
+          "default": "768p",
+          "source_field": "metadata.resolution"
+        },
+        "wuxia": {
+          "type": "boolean",
+          "level": "optional",
+          "default": false,
+          "label": "武戏动作模式",
+          "label_en": "Action choreography",
+          "source_field": "metadata.wuxia"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "reference_audio": "metadata.audio_urls",
+        "duration": "seconds",
+        "aspect_ratio": "metadata.ratio",
+        "resolution": "metadata.resolution",
+        "wuxia": "metadata.wuxia"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "minimax-h3-comfyui-ref-768p",
+      "family_id": "series-video-minimax",
+      "family_name": "MiniMax",
+      "display_name": "H3 · TD 多参考",
+      "variant_id": "minimax-h3-comfyui-ref-768p",
+      "variant_name": "H3 · TD 多参考",
+      "variant_name_en": "H3 · TD multi-reference",
+      "node_type": "video_generation",
+      "operation": "text_or_reference_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1
+        },
+        "reference": {
+          "role": "reference",
+          "media_type": "image",
+          "min": 0,
+          "max": 9,
+          "max_bytes": 10485760,
+          "mime_types": [
+            "image/png",
+            "image/jpeg",
+            "image/webp"
+          ],
+          "remote_validation": "provider"
+        },
+        "reference_audio": {
+          "role": "reference_audio",
+          "media_type": "audio",
+          "min": 0,
+          "max": 3,
+          "max_bytes": 10485760,
+          "mime_types": [
+            "audio/mpeg",
+            "audio/wav"
+          ],
+          "remote_validation": "provider"
+        }
+      },
+      "parameters": {
+        "duration": {
+          "type": "integer",
+          "level": "optional",
+          "min": 3,
+          "max": 15,
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "3:2",
+            "2:3"
+          ],
+          "default": "16:9",
+          "source_field": "metadata.ratio"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "768p",
+            "480p",
+            "672p",
+            "736p"
+          ],
+          "default": "768p",
+          "source_field": "metadata.resolution"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "reference_audio": "metadata.audio_urls",
+        "duration": "seconds",
+        "aspect_ratio": "metadata.ratio",
+        "resolution": "metadata.resolution"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "minimax-h3-comfyui-turbo-1mp",
+      "family_id": "series-video-minimax",
+      "family_name": "MiniMax",
+      "display_name": "H3 · Fisher 极速 1MP",
+      "variant_id": "minimax-h3-comfyui-turbo-1mp",
+      "variant_name": "H3 · Fisher 极速 1MP",
+      "variant_name_en": "H3 · Fisher Turbo 1MP",
+      "node_type": "video_generation",
+      "operation": "text_or_reference_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1
+        },
+        "reference": {
+          "role": "reference",
+          "media_type": "image",
+          "min": 0,
+          "max": 6,
+          "max_bytes": 10485760,
+          "mime_types": [
+            "image/png",
+            "image/jpeg",
+            "image/webp"
+          ],
+          "remote_validation": "provider"
+        },
+        "reference_audio": {
+          "role": "reference_audio",
+          "media_type": "audio",
+          "min": 0,
+          "max": 3,
+          "max_bytes": 10485760,
+          "mime_types": [
+            "audio/mpeg",
+            "audio/wav"
+          ],
+          "remote_validation": "provider"
+        }
+      },
+      "parameters": {
+        "duration": {
+          "type": "integer",
+          "level": "optional",
+          "min": 3,
+          "max": 15,
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "3:2",
+            "2:3"
+          ],
+          "default": "16:9",
+          "source_field": "metadata.ratio"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "768p",
+            "672p",
+            "736p"
+          ],
+          "default": "768p",
+          "source_field": "metadata.resolution"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "reference_audio": "metadata.audio_urls",
+        "duration": "seconds",
+        "aspect_ratio": "metadata.ratio",
+        "resolution": "metadata.resolution"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "comfyui-flashvsr-plus-2k",
+      "family_id": "series-video-flashvsr",
+      "family_name": "FlashVSR",
+      "display_name": "Plus · 2K 放大",
+      "variant_id": "comfyui-flashvsr-plus-2k",
+      "variant_name": "Plus · 2K 放大",
+      "variant_name_en": "Plus · 2K upscale",
+      "node_type": "video_generation",
+      "operation": "video_upscale",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "source_video": {
+          "role": "source_video",
+          "media_type": "video",
+          "min": 1,
+          "max": 1,
+          "max_duration_seconds": 60,
+          "mime_types": [
+            "video/mp4",
+            "video/quicktime"
+          ],
+          "max_width": 2559,
+          "max_height": 2559,
+          "remote_validation": "provider"
+        }
+      },
+      "parameters": {},
+      "request_mapping": {
+        "source_video": "metadata.video_url"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "comfyui-relayvsr-x2",
+      "family_id": "series-video-relayvsr",
+      "family_name": "RelayVSR",
+      "display_name": "2 倍极速超分",
+      "variant_id": "comfyui-relayvsr-x2",
+      "variant_name": "2 倍极速超分",
+      "variant_name_en": "Fast 2× upscale",
+      "node_type": "video_generation",
+      "operation": "video_upscale",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "source_video": {
+          "role": "source_video",
+          "media_type": "video",
+          "min": 1,
+          "max": 1,
+          "max_duration_seconds": 60,
+          "mime_types": [
+            "video/mp4",
+            "video/quicktime"
+          ],
+          "max_width": 1920,
+          "max_height": 1920,
+          "max_fps": 30,
+          "duration_limits_by_size_fps": [
+            [
+              1920,
+              1080,
+              24,
+              26
+            ],
+            [
+              1920,
+              1080,
+              30,
+              21
+            ],
+            [
+              1280,
+              720,
+              24,
+              60
+            ],
+            [
+              1280,
+              720,
+              30,
+              48
+            ]
+          ],
+          "remote_validation": "provider"
+        }
+      },
+      "parameters": {
+        "detail": {
+          "type": "number",
+          "level": "optional",
+          "min": 0.5,
+          "max": 1,
+          "label": "细节强度",
+          "label_en": "Detail strength",
+          "default": 0.75,
+          "source_field": "metadata.detail"
+        }
+      },
+      "request_mapping": {
+        "source_video": "metadata.video_url",
+        "detail": "metadata.detail"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "Anima-v1-t2i",
+      "family_id": "ai-money-anima",
+      "family_name": "Anima",
+      "family_name_en": "Anima",
+      "display_name": "Anima-v1-t2i",
+      "variant_id": "v1",
+      "variant_name": "V1 · 自动提示词",
+      "variant_name_en": "V1 · Auto-Prompt",
+      "node_type": "image_generation",
+      "operation": "text_to_image",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1,
+          "min_chars": 1
+        }
+      },
+      "parameters": {
+        "aspect_ratio": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "1:1",
+            "2:3",
+            "3:2",
+            "3:4",
+            "4:3",
+            "9:16",
+            "16:9",
+            "21:9"
+          ],
+          "default": "1:1",
+          "source_field": "metadata.ratio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "aspect_ratio": "metadata.ratio"
+      },
+      "output": {
+        "media_type": "image",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/image/generations"
+      }
+    },
+    {
+      "model_id": "Anima-base-t2i",
+      "family_id": "ai-money-anima",
+      "family_name": "Anima",
+      "family_name_en": "Anima",
+      "display_name": "Anima-base-t2i",
+      "variant_id": "base",
+      "variant_name": "Base · 动漫艺术",
+      "variant_name_en": "Base · Anime Art",
+      "node_type": "image_generation",
+      "operation": "text_to_image",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1,
+          "min_chars": 1
+        }
+      },
+      "parameters": {
+        "aspect_ratio": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "1:1",
+            "2:3",
+            "3:2",
+            "3:4",
+            "4:3",
+            "9:16",
+            "16:9",
+            "21:9"
+          ],
+          "default": "1:1",
+          "source_field": "metadata.ratio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "aspect_ratio": "metadata.ratio"
+      },
+      "output": {
+        "media_type": "image",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/image/generations"
+      }
+    },
+    {
+      "model_id": "moss-image-jc",
+      "family_id": "ai-money-moss-image",
+      "family_name": "Moss Image",
+      "family_name_en": "Moss Image",
+      "display_name": "moss-image-jc",
+      "variant_id": "jc",
+      "variant_name": "JC · 多分辨率",
+      "variant_name_en": "JC · Multi-resolution",
+      "node_type": "image_generation",
+      "operation": "text_to_image",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1,
+          "min_chars": 1
+        }
+      },
+      "parameters": {
+        "aspect_ratio": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "1:1",
+            "2:3",
+            "3:2",
+            "3:4",
+            "4:3",
+            "9:16",
+            "16:9",
+            "21:9"
+          ],
+          "default": "3:4",
+          "source_field": "metadata.ratio"
+        },
+        "resolution": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "1k",
+            "2k",
+            "4k"
+          ],
+          "default": "1k",
+          "source_field": "metadata.resolution"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "aspect_ratio": "metadata.ratio",
+        "resolution": "metadata.resolution"
+      },
+      "output": {
+        "media_type": "image",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/image/generations"
+      }
+    },
+    {
+      "model_id": "comfyui-ben3-background-removal",
+      "family_id": "ai-money-ben3",
+      "family_name": "Ben3",
+      "family_name_en": "Ben3",
+      "display_name": "comfyui-ben3-background-removal",
+      "variant_id": "ben3",
+      "variant_name": "极速抠图",
+      "variant_name_en": "Fast Background Removal",
+      "node_type": "image_generation",
+      "operation": "image_to_image",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 1,
+          "max": 1,
+          "min_width": 256,
+          "min_height": 256,
+          "max_pixels": 64000000,
+          "mime_types": [
+            "image/png",
+            "image/jpeg",
+            "image/webp"
+          ],
+          "remote_validation": "provider"
+        }
+      },
+      "parameters": {},
+      "request_mapping": {
+        "reference": "images"
+      },
+      "output": {
+        "media_type": "image",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/image/generations"
+      },
+      "notes": "输出透明 PNG，尺寸沿用原图。"
+    },
+    {
+      "model_id": "comfyui-rmbg3-background-removal",
+      "family_id": "ai-money-rmbg3",
+      "family_name": "RMBG",
+      "family_name_en": "RMBG",
+      "display_name": "comfyui-rmbg3-background-removal",
+      "variant_id": "rmbg3",
+      "variant_name": "3.0 · 半透明主体抠图",
+      "variant_name_en": "3.0 · Translucent Background Removal",
+      "node_type": "image_generation",
+      "operation": "image_to_image",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 0,
+          "max": 1,
+          "max_chars": 300
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 1,
+          "max": 1,
+          "min_width": 256,
+          "min_height": 256,
+          "max_pixels": 50000000,
+          "mime_types": [
+            "image/png",
+            "image/jpeg",
+            "image/webp"
+          ],
+          "remote_validation": "provider"
+        }
+      },
+      "parameters": {},
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images"
+      },
+      "output": {
+        "media_type": "image",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/image/generations"
+      },
+      "notes": "输出透明 PNG，尺寸沿用原图。"
+    },
+    {
+      "model_id": "comfyui-kandinsky-imagesr-2",
+      "family_id": "ai-money-kandinsky",
+      "family_name": "Kandinsky",
+      "family_name_en": "Kandinsky",
+      "display_name": "comfyui-kandinsky-imagesr-2",
+      "variant_id": "imagesr-2",
+      "variant_name": "ImageSR 2.0 · 放大",
+      "variant_name_en": "ImageSR 2.0 · Upscale",
+      "node_type": "image_generation",
+      "operation": "image_upscale",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 1,
+          "max": 1,
+          "mime_types": [
+            "image/png",
+            "image/jpeg",
+            "image/webp"
+          ],
+          "remote_validation": "provider",
+          "max_long_edge_by_resolution": {
+            "2k": 2047,
+            "4k": 4095
+          }
+        }
+      },
+      "parameters": {
+        "resolution": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "2k",
+            "4k"
+          ],
+          "default": "2k",
+          "source_field": "metadata.resolution"
+        }
+      },
+      "request_mapping": {
+        "reference": "images",
+        "resolution": "metadata.resolution"
+      },
+      "output": {
+        "media_type": "image",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/image/generations"
+      },
+      "notes": "输入长边必须小于所选输出长边（2048 或 4096 像素），输出 PNG 保持原图比例。"
+    },
+    {
+      "model_id": "flux-3.1-image",
+      "family_id": "ai-money-flux",
+      "family_name": "FLUX",
+      "family_name_en": "FLUX",
+      "display_name": "flux-3.1-image",
+      "variant_id": "3.1",
+      "variant_name": "3.1 · 文生图／图片编辑",
+      "variant_name_en": "3.1 · Generate or Edit",
+      "node_type": "image_generation",
+      "operation": "text_or_reference_to_image",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1,
+          "min_chars": 1,
+          "max_chars": 10000
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 10
+        }
+      },
+      "parameters": {
+        "aspect_ratio": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "21:9",
+            "2:1",
+            "16:9",
+            "3:2",
+            "7:5",
+            "4:3",
+            "5:4",
+            "1:1",
+            "4:5",
+            "3:4",
+            "5:7",
+            "2:3",
+            "9:16",
+            "1:2",
+            "9:21"
+          ],
+          "default": "1:1",
+          "source_field": "aspect_ratio"
+        },
+        "resolution": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "1K",
+            "1.5K",
+            "2K",
+            "2.5K",
+            "3.5K",
+            "4K"
+          ],
+          "default": "1K",
+          "source_field": "resolution"
+        },
+        "quality": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "low",
+            "high"
+          ],
+          "default": "high",
+          "source_field": "quality"
+        },
+        "output_format": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "jpeg",
+            "png"
+          ],
+          "default": "jpeg",
+          "source_field": "output_format"
+        },
+        "seed": {
+          "level": "advanced",
+          "type": "integer",
+          "source_field": "seed"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "aspect_ratio": "aspect_ratio",
+        "resolution": "resolution",
+        "quality": "quality",
+        "output_format": "output_format",
+        "seed": "seed"
+      },
+      "output": {
+        "media_type": "image",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/image/generations"
+      },
+      "notes": "参考图按输入顺序提交，服务端接收公开 HTTPS 图片地址。"
+    },
+    {
+      "model_id": "ideogram-v4.6",
+      "family_id": "ai-money-ideogram",
+      "family_name": "Ideogram",
+      "family_name_en": "Ideogram",
+      "display_name": "ideogram-v4.6",
+      "variant_id": "4.6",
+      "variant_name": "4.6 · 文生图",
+      "variant_name_en": "4.6 · Text to Image",
+      "node_type": "image_generation",
+      "operation": "text_to_image",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1,
+          "min_chars": 1,
+          "max_chars": 10000
+        }
+      },
+      "parameters": {
+        "aspect_ratio": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "1:1",
+            "4:3",
+            "3:4",
+            "3:2",
+            "2:3",
+            "16:9",
+            "9:16"
+          ],
+          "default": "1:1",
+          "source_field": "aspect_ratio"
+        },
+        "resolution": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "1k",
+            "2k",
+            "4k"
+          ],
+          "default": "1k",
+          "source_field": "resolution"
+        },
+        "quality": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "very_low",
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "medium",
+          "source_field": "quality"
+        },
+        "background": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "opaque",
+            "transparent"
+          ],
+          "default": "opaque",
+          "source_field": "background"
+        },
+        "enable_prompt_expansion": {
+          "level": "optional",
+          "type": "boolean",
+          "default": false,
+          "source_field": "enable_prompt_expansion"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "aspect_ratio": "aspect_ratio",
+        "resolution": "resolution",
+        "quality": "quality",
+        "background": "background",
+        "enable_prompt_expansion": "enable_prompt_expansion"
+      },
+      "output": {
+        "media_type": "image",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/image/generations"
+      },
+      "notes": "very_low 质量支持 1K、2K。"
+    },
+    {
+      "model_id": "ideogram-v4.6-edit",
+      "family_id": "ai-money-ideogram",
+      "family_name": "Ideogram",
+      "family_name_en": "Ideogram",
+      "display_name": "ideogram-v4.6-edit",
+      "variant_id": "4.6-edit",
+      "variant_name": "4.6 · 编辑",
+      "variant_name_en": "4.6 · Edit",
+      "node_type": "image_generation",
+      "operation": "image_to_image",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1,
+          "min_chars": 1,
+          "max_chars": 10000
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 1,
+          "max": 5
+        }
+      },
+      "parameters": {
+        "aspect_ratio": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "1:1",
+            "4:3",
+            "3:4",
+            "3:2",
+            "2:3",
+            "16:9",
+            "9:16"
+          ],
+          "source_field": "aspect_ratio"
+        },
+        "resolution": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "1k",
+            "2k",
+            "4k"
+          ],
+          "default": "1k",
+          "source_field": "resolution"
+        },
+        "quality": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "very_low",
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "medium",
+          "source_field": "quality"
+        },
+        "edit_precision": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "regular",
+            "high"
+          ],
+          "default": "regular",
+          "source_field": "edit_precision"
+        },
+        "mask_url": {
+          "type": "text",
+          "level": "advanced",
+          "label": "蒙版 URL",
+          "source_field": "mask_url"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "aspect_ratio": "aspect_ratio",
+        "resolution": "resolution",
+        "quality": "quality",
+        "edit_precision": "edit_precision",
+        "mask_url": "mask_url"
+      },
+      "output": {
+        "media_type": "image",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/image/generations"
+      },
+      "notes": "very_low 质量支持 1K、2K。第一张为待编辑原图，可追加至多四张参考图；提供与原图等尺寸的蒙版 URL 时，可追加至多三张。省略比例保留原图比例；蒙版或高精度编辑时比例由原图决定。"
+    },
+    {
+      "model_id": "recraft-v2",
+      "family_id": "ai-money-recraft",
+      "family_name": "Recraft",
+      "family_name_en": "Recraft",
+      "display_name": "recraft-v2",
+      "variant_id": "v2",
+      "variant_name": "V2 · 文生图",
+      "variant_name_en": "V2 · Text to Image",
+      "node_type": "image_generation",
+      "operation": "text_to_image",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1,
+          "min_chars": 1,
+          "max_chars": 10000
+        }
+      },
+      "parameters": {
+        "aspect_ratio": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "1:1",
+            "2:1",
+            "1:2",
+            "3:2",
+            "2:3",
+            "4:3",
+            "3:4",
+            "5:4",
+            "4:5",
+            "16:9",
+            "9:16"
+          ],
+          "default": "1:1",
+          "source_field": "aspect_ratio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "aspect_ratio": "aspect_ratio"
+      },
+      "output": {
+        "media_type": "image",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/image/generations"
+      }
+    },
+    {
+      "model_id": "laohu/gk-4.7",
+      "family_id": "series-text-grok",
+      "family_name": "Grok",
+      "display_name": "laohu/gk-4.7",
+      "variant_id": "laohu/gk-4.7",
+      "variant_name": "laohu/gk-4.7",
+      "node_type": "text_generation",
+      "operation": "chat",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 8
+        }
+      },
+      "parameters": {
+        "max_output_tokens": {
+          "type": "integer",
+          "level": "optional",
+          "min": 1
+        }
+      },
+      "request_mapping": {
+        "prompt": "messages",
+        "reference": "messages.content",
+        "max_output_tokens": "max_tokens"
+      },
+      "output": {
+        "media_type": "text",
+        "min": 1,
+        "max": 1,
+        "async": false
+      },
+      "platform": {
+        "endpoint": "/v1/chat/completions"
+      }
+    },
+    {
+      "model_id": "laohu/muse-spark-open",
+      "family_id": "series-text-muse",
+      "family_name": "Muse Spark",
+      "display_name": "laohu/muse-spark-open",
+      "variant_id": "laohu/muse-spark-open",
+      "variant_name": "laohu/muse-spark-open",
+      "node_type": "text_generation",
+      "operation": "chat",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 8
+        },
+        "source_video": {
+          "media_type": "video",
+          "role": "source_video",
+          "min": 0,
+          "max": 1
+        }
+      },
+      "parameters": {
+        "max_output_tokens": {
+          "type": "integer",
+          "level": "optional",
+          "min": 1
+        }
+      },
+      "request_mapping": {
+        "prompt": "messages",
+        "reference": "messages.content",
+        "source_video": "messages.content",
+        "max_output_tokens": "max_tokens"
+      },
+      "output": {
+        "media_type": "text",
+        "min": 1,
+        "max": 1,
+        "async": false
+      },
+      "platform": {
+        "endpoint": "/v1/chat/completions"
+      }
+    },
+    {
+      "model_id": "minimax/minimax-m3",
+      "family_id": "series-text-minimax",
+      "family_name": "MiniMax",
+      "display_name": "minimax/minimax-m3",
+      "variant_id": "minimax/minimax-m3",
+      "variant_name": "minimax/minimax-m3",
+      "node_type": "text_generation",
+      "operation": "chat",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/v1/models",
+          "kind": "official_schema",
+          "checked_at": "2026-12-07"
+        },
+        {
+          "url": "https://openrouter.ai/minimax/minimax-m3",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 8
+        },
+        "source_video": {
+          "media_type": "video",
+          "role": "source_video",
+          "min": 0,
+          "max": 1
+        }
+      },
+      "parameters": {
+        "max_output_tokens": {
+          "type": "integer",
+          "level": "optional",
+          "min": 1
+        }
+      },
+      "request_mapping": {
+        "prompt": "messages",
+        "reference": "messages.content",
+        "source_video": "messages.content",
+        "max_output_tokens": "max_tokens"
+      },
+      "output": {
+        "media_type": "text",
+        "min": 1,
+        "max": 1,
+        "async": false
+      },
+      "platform": {
+        "endpoint": "/v1/chat/completions"
+      }
+    },
+    {
+      "model_id": "minimax/minimax-m3.1-flash",
+      "family_id": "series-text-minimax",
+      "family_name": "MiniMax",
+      "display_name": "minimax/minimax-m3.1-flash",
+      "variant_id": "minimax/minimax-m3.1-flash",
+      "variant_name": "minimax/minimax-m3.1-flash",
+      "node_type": "text_generation",
+      "operation": "chat",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/v1/models",
+          "kind": "official_schema",
+          "checked_at": "2026-12-07"
+        },
+        {
+          "url": "https://openrouter.ai/minimax/minimax-m3.1-flash",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 8
+        },
+        "source_video": {
+          "media_type": "video",
+          "role": "source_video",
+          "min": 0,
+          "max": 1
+        }
+      },
+      "parameters": {
+        "max_output_tokens": {
+          "type": "integer",
+          "level": "optional",
+          "min": 1
+        }
+      },
+      "request_mapping": {
+        "prompt": "messages",
+        "reference": "messages.content",
+        "source_video": "messages.content",
+        "max_output_tokens": "max_tokens"
+      },
+      "output": {
+        "media_type": "text",
+        "min": 1,
+        "max": 1,
+        "async": false
+      },
+      "platform": {
+        "endpoint": "/v1/chat/completions"
+      }
+    },
+    {
+      "model_id": "minimax/minimax-m4",
+      "family_id": "series-text-minimax",
+      "family_name": "MiniMax",
+      "display_name": "minimax/minimax-m4",
+      "variant_id": "minimax/minimax-m4",
+      "variant_name": "minimax/minimax-m4",
+      "node_type": "text_generation",
+      "operation": "chat",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 8
+        },
+        "source_video": {
+          "media_type": "video",
+          "role": "source_video",
+          "min": 0,
+          "max": 1
+        }
+      },
+      "parameters": {
+        "max_output_tokens": {
+          "type": "integer",
+          "level": "optional",
+          "min": 1
+        }
+      },
+      "request_mapping": {
+        "prompt": "messages",
+        "reference": "messages.content",
+        "source_video": "messages.content",
+        "max_output_tokens": "max_tokens"
+      },
+      "output": {
+        "media_type": "text",
+        "min": 1,
+        "max": 1,
+        "async": false
+      },
+      "platform": {
+        "endpoint": "/v1/chat/completions"
+      }
+    },
+    {
+      "model_id": "qwen/qwen4-35b-a3b",
+      "family_id": "series-text-qwen",
+      "family_name": "Qwen",
+      "display_name": "qwen/qwen4-35b-a3b",
+      "variant_id": "qwen/qwen4-35b-a3b",
+      "variant_name": "qwen/qwen4-35b-a3b",
+      "node_type": "text_generation",
+      "operation": "chat",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 8
+        },
+        "source_video": {
+          "media_type": "video",
+          "role": "source_video",
+          "min": 0,
+          "max": 1
+        }
+      },
+      "parameters": {
+        "max_output_tokens": {
+          "type": "integer",
+          "level": "optional",
+          "min": 1
+        }
+      },
+      "request_mapping": {
+        "prompt": "messages",
+        "reference": "messages.content",
+        "source_video": "messages.content",
+        "max_output_tokens": "max_tokens"
+      },
+      "output": {
+        "media_type": "text",
+        "min": 1,
+        "max": 1,
+        "async": false
+      },
+      "platform": {
+        "endpoint": "/v1/chat/completions"
+      }
+    },
+    {
+      "model_id": "bytedance-seed/seed-tts-3-0",
+      "family_id": "series-audio-seed-tts",
+      "family_name": "Seed TTS",
+      "display_name": "bytedance-seed/seed-tts-3-0",
+      "variant_id": "bytedance-seed/seed-tts-3-0",
+      "variant_name": "bytedance-seed/seed-tts-3-0",
+      "node_type": "audio_generation",
+      "operation": "text_to_speech",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1,
+          "min_chars": 1,
+          "max_chars": 5000
+        }
+      },
+      "parameters": {
+        "voice": {
+          "type": "string",
+          "level": "optional",
+          "default": "sarah"
+        },
+        "instructions": {
+          "type": "string",
+          "level": "optional",
+          "max_length": 1000,
+          "label": "表达指令"
+        },
+        "speed": {
+          "type": "number",
+          "level": "optional",
+          "min": 0.5,
+          "max": 2,
+          "default": 1
+        },
+        "format": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "wav"
+          ],
+          "default": "wav"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "voice": "metadata.voice",
+        "instructions": "metadata.instructions",
+        "speed": "metadata.speed",
+        "format": "metadata.format"
+      },
+      "output": {
+        "media_type": "audio",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/audio/generations"
+      }
+    },
+    {
+      "model_id": "mai-transcribe-2.5",
+      "family_id": "series-text-mai-transcribe",
+      "family_name": "MAI Transcribe",
+      "display_name": "mai-transcribe-2.5",
+      "variant_id": "mai-transcribe-2.5",
+      "variant_name": "mai-transcribe-2.5",
+      "node_type": "text_generation",
+      "operation": "transcription",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "reference_audio": {
+          "media_type": "audio",
+          "role": "reference_audio",
+          "min": 1,
+          "max": 1
+        }
+      },
+      "parameters": {
+        "language": {
+          "type": "string",
+          "level": "optional",
+          "label": "语言代码"
+        },
+        "response_format": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "json",
+            "verbose_json"
+          ],
+          "default": "json"
+        },
+        "timestamp_granularity": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "segment",
+            "word"
+          ],
+          "label": "时间戳粒度"
+        },
+        "diarize": {
+          "type": "boolean",
+          "level": "optional",
+          "label": "区分说话人"
+        }
+      },
+      "request_mapping": {
+        "reference_audio": "file",
+        "language": "language",
+        "response_format": "response_format",
+        "timestamp_granularity": "timestamp_granularities[]",
+        "diarize": "diarize"
+      },
+      "output": {
+        "media_type": "text",
+        "min": 1,
+        "max": 1,
+        "async": false
+      },
+      "platform": {
+        "endpoint": "/v1/audio/transcriptions"
+      }
+    },
+    {
+      "model_id": "mureka-v9.5-song",
+      "family_id": "series-music-mureka",
+      "family_name": "Mureka",
+      "display_name": "mureka-v9.5-song",
+      "variant_id": "mureka-v9.5-song",
+      "variant_name": "9.5 · 歌曲",
+      "node_type": "music_generation",
+      "operation": "music_song",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 0,
+          "max": 1,
+          "max_chars": 2000
+        },
+        "reference_audio": {
+          "media_type": "audio",
+          "role": "reference_audio",
+          "min": 0,
+          "max": 1
+        }
+      },
+      "parameters": {
+        "lyrics": {
+          "type": "string",
+          "level": "optional",
+          "label": "歌词",
+          "max_length": 5000
+        },
+        "gender": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "female",
+            "male"
+          ]
+        },
+        "styles": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "pop",
+            "rock",
+            "jazz",
+            "r&b",
+            "edm",
+            "ambient",
+            "folk",
+            "latin",
+            "k-pop",
+            "j-pop",
+            "house",
+            "gospel",
+            "lo-fi"
+          ],
+          "label": "曲风预设"
+        },
+        "duration": {
+          "type": "integer",
+          "level": "optional",
+          "min": 120,
+          "max": 300
+        },
+        "reference_mode": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "style",
+            "melody"
+          ]
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference_audio": "metadata.audio_urls",
+        "lyrics": "metadata.lyrics",
+        "gender": "metadata.gender",
+        "styles": "metadata.styles",
+        "duration": "metadata.duration",
+        "reference_mode": "metadata.reference_mode"
+      },
+      "output": {
+        "media_type": "audio",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/audio/generations"
+      }
+    },
+    {
+      "model_id": "mureka-v9.5-instrumental",
+      "family_id": "series-music-mureka",
+      "family_name": "Mureka",
+      "display_name": "mureka-v9.5-instrumental",
+      "variant_id": "mureka-v9.5-instrumental",
+      "variant_name": "9.5 · 纯音乐",
+      "node_type": "music_generation",
+      "operation": "music",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 0,
+          "max": 1,
+          "max_chars": 1024
+        },
+        "reference_audio": {
+          "media_type": "audio",
+          "role": "reference_audio",
+          "min": 0,
+          "max": 1
+        }
+      },
+      "parameters": {},
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference_audio": "metadata.audio_urls"
+      },
+      "output": {
+        "media_type": "audio",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/audio/generations"
+      }
+    },
+    {
+      "model_id": "mureka-v9.5-soundtrack",
+      "family_id": "series-music-mureka",
+      "family_name": "Mureka",
+      "display_name": "mureka-v9.5-soundtrack",
+      "variant_id": "mureka-v9.5-soundtrack",
+      "variant_name": "9.5 · 画面配乐",
+      "node_type": "music_generation",
+      "operation": "music",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 0,
+          "max": 1,
+          "max_chars": 1024
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 1
+        },
+        "source_video": {
+          "media_type": "video",
+          "role": "source_video",
+          "min": 0,
+          "max": 1
+        }
+      },
+      "parameters": {
+        "audio_start": {
+          "type": "integer",
+          "level": "optional",
+          "min": 0,
+          "label": "配乐起点（毫秒）"
+        },
+        "audio_end": {
+          "type": "integer",
+          "level": "optional",
+          "min": 0,
+          "label": "配乐终点（毫秒）"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "source_video": "metadata.video_url",
+        "audio_start": "metadata.audio_start",
+        "audio_end": "metadata.audio_end"
+      },
+      "output": {
+        "media_type": "audio",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/audio/generations"
+      }
+    },
+    {
+      "model_id": "hunyuan3d-v3.6-image-to-3d",
+      "family_id": "ai-money-hunyuan3d",
+      "family_name": "混元 3D",
+      "display_name": "hunyuan3d-v3.6-image-to-3d",
+      "variant_id": "hunyuan3d-v3.6-image-to-3d",
+      "variant_name": "hunyuan3d-v3.6-image-to-3d",
+      "node_type": "3d_generation",
+      "operation": "image_to_3d",
+      "status": "pending",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "adapter_missing",
+      "runnable": false,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 1,
+          "max": 8,
+          "max_bytes": 10485760
+        }
+      },
+      "parameters": {
+        "generate_type": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "Normal",
+            "Geometry"
+          ],
+          "default": "Normal"
+        },
+        "face_count": {
+          "type": "integer",
+          "level": "optional",
+          "min": 1000,
+          "max": 2000000,
+          "default": 2000000
+        },
+        "face_strict_mode": {
+          "type": "boolean",
+          "level": "optional"
+        },
+        "enable_pbr": {
+          "type": "boolean",
+          "level": "optional"
+        },
+        "texture_resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "2k",
+            "4k",
+            "8k"
+          ]
+        },
+        "texture_format": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "jpeg",
+            "png",
+            "webp"
+          ]
+        },
+        "seamless_texture": {
+          "type": "boolean",
+          "level": "optional"
+        },
+        "views": {
+          "type": "string",
+          "level": "optional"
+        },
+        "bake_lighting": {
+          "type": "boolean",
+          "level": "optional"
+        },
+        "ao_strength": {
+          "type": "number",
+          "level": "optional",
+          "min": 0,
+          "max": 1
+        }
+      },
+      "request_mapping": {
+        "reference": "images",
+        "generate_type": "generate_type",
+        "face_count": "face_count",
+        "face_strict_mode": "face_strict_mode",
+        "enable_pbr": "enable_pbr",
+        "texture_resolution": "texture_resolution",
+        "texture_format": "texture_format",
+        "seamless_texture": "seamless_texture",
+        "views": "views",
+        "bake_lighting": "bake_lighting",
+        "ao_strength": "ao_strength"
+      },
+      "output": {
+        "media_type": "file",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/3d/generations"
+      },
+      "notes": "输出 GLB/ZIP，当前画布没有 3D 文件结果节点。"
+    },
+    {
+      "model_id": "hunyuan3d-v3.6-text-to-3d",
+      "family_id": "ai-money-hunyuan3d",
+      "family_name": "混元 3D",
+      "display_name": "hunyuan3d-v3.6-text-to-3d",
+      "variant_id": "hunyuan3d-v3.6-text-to-3d",
+      "variant_name": "hunyuan3d-v3.6-text-to-3d",
+      "node_type": "3d_generation",
+      "operation": "text_to_3d",
+      "status": "pending",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "adapter_missing",
+      "runnable": false,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1,
+          "max_chars": 1024
+        }
+      },
+      "parameters": {
+        "generate_type": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "Normal",
+            "Geometry"
+          ],
+          "default": "Normal"
+        },
+        "face_count": {
+          "type": "integer",
+          "level": "optional",
+          "min": 1000,
+          "max": 2000000,
+          "default": 2000000
+        },
+        "face_strict_mode": {
+          "type": "boolean",
+          "level": "optional"
+        },
+        "enable_pbr": {
+          "type": "boolean",
+          "level": "optional"
+        },
+        "texture_resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "2k",
+            "4k",
+            "8k"
+          ]
+        },
+        "texture_format": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "jpeg",
+            "png",
+            "webp"
+          ]
+        },
+        "seamless_texture": {
+          "type": "boolean",
+          "level": "optional"
+        },
+        "style": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "qinghuaci",
+            "china_style",
+            "sculpture",
+            "cartoon",
+            "cyberpunk"
+          ]
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "generate_type": "generate_type",
+        "face_count": "face_count",
+        "face_strict_mode": "face_strict_mode",
+        "enable_pbr": "enable_pbr",
+        "texture_resolution": "texture_resolution",
+        "texture_format": "texture_format",
+        "seamless_texture": "seamless_texture",
+        "style": "style"
+      },
+      "output": {
+        "media_type": "file",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/3d/generations"
+      },
+      "notes": "输出 GLB/ZIP，当前画布没有 3D 文件结果节点。"
+    },
+    {
+      "model_id": "qwen-image-global-2.1",
+      "family_id": "ai-money-qwen-image",
+      "family_name": "Qwen Image",
+      "family_name_en": "Qwen Image",
+      "display_name": "qwen-image-global-2.1",
+      "variant_id": "global-2.1",
+      "variant_name": "2.1 · 海外版",
+      "variant_name_en": "2.1 · Global",
+      "node_type": "image_generation",
+      "operation": "text_or_reference_to_image",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        },
+        {
+          "url": "https://api.lao-hu.com/docs/qwen-image-global-2.1.md",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "f0643545a63bbba023afd9de7f4ebabec8e47aff8cdbe084e14cbc120dd3bb13"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1,
+          "min_chars": 1
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 10
+        }
+      },
+      "parameters": {
+        "aspect_ratio": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "1:1",
+            "2:3",
+            "3:2",
+            "3:4",
+            "4:3",
+            "9:16",
+            "16:9",
+            "21:9"
+          ],
+          "default": "3:4",
+          "source_field": "metadata.ratio"
+        },
+        "resolution": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "1k",
+            "2k",
+            "4k"
+          ],
+          "default": "2k",
+          "source_field": "metadata.resolution"
+        },
+        "seed": {
+          "level": "advanced",
+          "type": "integer",
+          "min": 0,
+          "max": 9007199254740991,
+          "source_field": "metadata.seed"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "aspect_ratio": "metadata.ratio",
+        "resolution": "metadata.resolution",
+        "reference": "images",
+        "seed": "metadata.seed"
+      },
+      "output": {
+        "media_type": "image",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/image/generations"
+      },
+      "notes": "参考图按输入顺序使用；种子 0 有效，省略种子时随机。"
+    },
+    {
+      "model_id": "typesafe/jev-1.13",
+      "family_id": "series-text-typesafe",
+      "family_name": "TypeSafe",
+      "display_name": "Jev 1.13",
+      "variant_id": "decision",
+      "variant_name": "1.13 · 结构化决策",
+      "node_type": "text_generation",
+      "operation": "structured_decision",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-07",
+          "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "min": 1,
+          "max": 1,
+          "role": "prompt"
+        }
+      },
+      "parameters": {
+        "questions": {
+          "type": "string",
+          "level": "required",
+          "label": "结构化问题（JSON 对象）"
+        }
+      },
+      "request_mapping": {
+        "prompt": "state",
+        "questions": "questions"
+      },
+      "output": {
+        "media_type": "text",
+        "min": 1,
+        "max": 1,
+        "async": false
+      },
+      "platform": {
+        "endpoint": "/v1/decisions"
+      },
+      "variant_name_en": "1.13 · Structured Decision"
     }
   ]
 }

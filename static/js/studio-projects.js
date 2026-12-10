@@ -345,14 +345,25 @@
         </section>`;
     }
 
-    function selectArticleTemplate(id, {focus=false}={}){
-        if(!state.templates.some(template => template.id === id)) return;
-        state.selectedTemplateId = id;
-        renderArticleTemplates();
-        if(focus){
-            const button = [...(document.getElementById('articleTemplateGrid')?.querySelectorAll('.article-template-option') || [])].find(item => item.dataset.templateId === id);
-            button?.focus({preventScroll:true});
+    function selectArticleTemplate(id, {keyboard=false}={}){
+        const template = state.templates.find(item => item.id === id);
+        const directory = document.getElementById('articleTemplateDirectory');
+        const panel = document.getElementById('articleTemplatePanel');
+        if(!template || !directory || !panel) return;
+        if(state.selectedTemplateId !== id){
+            state.selectedTemplateId = id;
+            directory.dataset.selectedTemplateId = id;
+            for(const button of directory.querySelectorAll('.article-template-option')){
+                const active = button.dataset.templateId === id;
+                button.classList.toggle('selected', active);
+                button.setAttribute('aria-selected', String(active));
+                button.tabIndex = active ? 0 : -1;
+            }
+            panel.outerHTML = selectedTemplateMarkup(template);
         }
+        const selected = directory.querySelector('[aria-selected="true"]');
+        selected?.focus({preventScroll:true});
+        if(keyboard) selected?.scrollIntoView({block:'nearest',inline:'nearest'});
     }
 
     function renderArticleTemplates(){
@@ -667,7 +678,7 @@
     page.addEventListener('click', event => {
         const templateOption = event.target.closest('.article-template-option');
         if(templateOption && page.contains(templateOption)){
-            selectArticleTemplate(templateOption.dataset.templateId, {focus:true});
+            selectArticleTemplate(templateOption.dataset.templateId);
             return;
         }
         const action = event.target.closest('[data-card-action]');
@@ -704,7 +715,7 @@
         else if(event.key === 'End') next = options.length - 1;
         if(next < 0 || !options.length) return;
         event.preventDefault();
-        selectArticleTemplate(options[next].dataset.templateId, {focus:true});
+        selectArticleTemplate(options[next].dataset.templateId, {keyboard:true});
     });
 
     articleCategoryFilters?.addEventListener('click', event => {

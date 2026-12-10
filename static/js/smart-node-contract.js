@@ -237,6 +237,16 @@
         if(type === NODE_TYPES.audioGenerator){
             next.engine = 'api';
             next.apiKind = 'audio';
+            const saved = node?.runSettings || {};
+            const model = 'doubao-seed-audio-1.0';
+            if(saved.audioModel === model && next.audioModel === model && !next.capabilityParameters?.[model]){
+                const values = {};
+                for(const [key, alias] of Object.entries({format:'audioFormat', sample_rate:'audioSampleRate',
+                    speaker:'audioSpeaker', speech_rate:'audioSpeechRate', loudness_rate:'audioLoudnessRate', pitch_rate:'audioPitchRate'})){
+                    if(saved[alias] !== undefined && saved[alias] !== null && saved[alias] !== '') values[key] = saved[alias];
+                }
+                if(Object.keys(values).length) next.capabilityParameters = {...next.capabilityParameters, [model]:values};
+            }
         }
         if(type === NODE_TYPES.musicGenerator){
             next.engine = 'api';

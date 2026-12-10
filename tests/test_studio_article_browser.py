@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import io
 import base64
 import os
 import re
@@ -596,7 +597,9 @@ class StudioArticleBrowserTests(unittest.TestCase):
                         self._json(409, {"detail": "文章已更新，请重新读取后再切换版式。"})
                         return
                     cls.fixture["article"]["revision"] += 1
-                    for field in ("spoken_text", "spoken_title", "title"):
+                    if "spoken_platform_titles" in body:
+                        cls.fixture["article"].setdefault("spoken_platform_titles", {}).update(body["spoken_platform_titles"])
+                    for field in ("spoken_text", "spoken_title", "spoken_summary", "title"):
                         if field in body:
                             cls.fixture["article"][field] = body[field]
                     if "title" in body:
@@ -1001,6 +1004,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.assertTrue(mobile_shot.is_file() and mobile_shot.stat().st_size > 1000, str(mobile_shot))
 
         self.cdp("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 1000, "deviceScaleFactor": 1, "mobile": False})
+        self.wait_for("innerWidth===1440 && document.querySelector('#articleManagementDrawer')?.open && document.querySelector('#articleBodyHistory button[data-version-id=body-v1]')?.getBoundingClientRect().height>0", "切回桌面后，应等历史目录展开再点击版本")
         self.assertTrue(self.evaluate("document.querySelector('#articleBodyHistory button[data-version-id=body-v1]')?.disabled===false"), "非当前 HTML 历史必须可选")
         writes_before_conflict = len(type(self).fixture["article_version_restores"])
         type(self).fixture["article_restore_conflict_once"] = True
@@ -1100,6 +1104,58 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
                 break
             time.sleep(0.1)
         self.assertTrue(opened, f"显式打开未导航到文章 URL；targets={self.targets()}")
+
+    def test_body_history_list_keeps_position_while_adoption_refreshes_manifest(self):
+        self.navigate("/static/article.html?id=article-fixture")
+        self.wait_for("document.querySelectorAll('#articleBodyHistory button[data-version-id]').length===2",
+                      "正文历史未就绪")
+        before = self.evaluate("""(()=>{
+            const list=document.querySelector('#articleBodyHistory');
+            list.closest('details').open=true;
+            list.style.maxHeight='80px';
+            list.scrollTop=list.scrollHeight;
+            const fetchOriginal=window.fetch;
+            window.fetch=async(url,...args)=>{
+                if(String(url).endsWith('/versions')){
+                    await new Promise(resolve=>window.resumeHistory=resolve);
+                }
+                return fetchOriginal(url,...args);
+            };
+            const top=list.scrollTop;
+            list.querySelector('[data-version-id="body-v1"][data-restore-kind]').click();
+            return top;
+        })()""")
+        self.assertGreater(before,0)
+        self.wait_for("typeof window.resumeHistory==='function'","版本采用后未重新读取历史")
+        self.assertEqual(self.evaluate("document.querySelector('#articleBodyHistory').scrollTop"),before)
+        self.evaluate("window.resumeHistory();true")
+        self.wait_for("document.querySelector('#articleBodyHistory [data-restore-kind][data-version-id=body-v1]')?.getAttribute('aria-current')==='true'",
+                      "正文没有采用所选版本")
+        self.assertEqual(self.evaluate("document.querySelector('#articleBodyHistory').scrollTop"),before)
+
+    def test_selecting_adjacent_templates_keeps_the_directory_viewport(self):
+        self.navigate("/static/article-list.html")
+        self.wait_for("document.querySelectorAll('.article-template-option').length>=5", "模板目录没有加载")
+        result = self.evaluate("""(async()=>{
+            const list=document.querySelector('.article-template-options');
+            list.style.maxHeight='120px';
+            list.style.overflowY='auto';
+            const options=[...list.querySelectorAll('.article-template-option')];
+            const fourth=options[3], fifth=options[4];
+            fourth.scrollIntoView({block:'center'});
+            const top=list.scrollTop;
+            for(const button of [fourth,fifth]){
+                button.click();
+                await new Promise(requestAnimationFrame);
+                if(list!==document.querySelector('.article-template-options') || list.scrollTop!==top ||
+                   button.getAttribute('aria-selected')!=='true' ||
+                   document.querySelector('#articleTemplatePanel').dataset.templateId!==button.dataset.templateId)
+                    return {ok:false,top,after:document.querySelector('.article-template-options').scrollTop};
+            }
+            return {ok:true,top};
+        })()""")
+        self.assertGreater(result['top'],0,result)
+        self.assertTrue(result['ok'],result)
 
     def test_article_template_directory_switches_one_large_real_preview(self):
         self.cdp("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 1000, "deviceScaleFactor": 1, "mobile": False})
@@ -1344,6 +1400,38 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.assertNotIn("/api/results/", exported)
         self.assertNotIn("已保存", self.evaluate("document.querySelector('#articleCopyFeedback').textContent"), "UI只报告浏览器下载已开始，不能声称文件已写入磁盘")
 
+    def test_large_embedded_png_uses_a_small_transparent_clipboard_copy_only(self):
+        from PIL import Image
+        original = io.BytesIO()
+        Image.new("RGBA", (720, 520), (23, 113, 209, 127)).save(original, "PNG", compress_level=0)
+        self.assertGreater(len(original.getvalue()), 1024 * 1024)
+        src = "data:image/png;base64," + base64.b64encode(original.getvalue()).decode()
+        html = f'<section><p>透明配图</p><img alt="半透明" src="{src}"></section>'
+        variant = self.fixture["article"]["variants"]["moyu-green"]
+        variant.update(body_html=html, html_sha256=hashlib.sha256(html.encode()).hexdigest())
+        self.navigate("/static/article.html?id=article-fixture")
+        self.wait_for("!document.querySelector('#articleCopyButton').disabled", "正文未就绪")
+        self.click_element("#articleCopyButton")
+        self.wait_for("document.querySelector('#articleCopyFeedback').textContent.includes('压缩 1 张')", "大图复制未完成")
+        copied = self.evaluate("""(async()=>{
+            const [item]=await navigator.clipboard.read();
+            const html=await (await item.getType('text/html')).text();
+            return new DOMParser().parseFromString(html,'text/html').querySelector('img').getAttribute('src');
+        })()""")
+        raw = base64.b64decode(copied.split(",", 1)[1])
+        self.assertLessEqual(len(raw), 1024 * 1024)
+        with Image.open(io.BytesIO(raw)) as image:
+            self.assertEqual(image.size, (720, 520))
+            self.assertEqual(image.convert("RGBA").getpixel((0, 0))[3], 127)
+        self.click_element("#articleExportButton")
+        self.wait_for("document.querySelector('#articleCopyFeedback').textContent.includes('已开始下载')", "导出未开始")
+        path = self.download_dir / "摸鱼绿.html"
+        deadline = time.monotonic() + 5
+        while not path.is_file() and time.monotonic() < deadline:
+            time.sleep(0.025)
+        self.assertIn(src, path.read_text(encoding="utf-8"))
+        self.assertEqual(variant["body_html"], html)
+
     def test_missing_managed_image_fails_copy_and_export_without_success_feedback(self):
         type(self).fixture["fail_body_image"] = True
         self.navigate("/static/article.html?id=article-fixture")
@@ -1437,7 +1525,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.wait_for("!document.querySelector('#spokenPanel').hidden && document.querySelector('#spokenText').value.includes('第二段')","口播没有显示已采用的正文")
         self.assertTrue(self.evaluate("document.querySelector('.article-layout-rail').getBoundingClientRect().width > 100"))
         self.assertEqual(self.evaluate("document.querySelector('#articleBodyVersionCurrent').textContent"),current_version)
-        self.assertEqual(self.evaluate("document.querySelector('#articleTitleVersionCurrent').textContent"),"口播初稿")
+        self.assertEqual(self.evaluate("document.querySelector('#articleTitleVersionsHeading').textContent"),"抖音标题")
         self.assertEqual(self.evaluate("document.querySelector('#articleCurrentCoverPreview').dataset.coverPreviewId"),"portrait")
         self.click_element('[data-cover-ratio="16:9"]')
         self.assertTrue(self.evaluate("document.querySelector('#articleCurrentCoverPreview').hidden"))
@@ -1449,13 +1537,79 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.assertEqual(article["spoken_text"], "看【五层蛋糕】 / 怎么拆。↘\n\n第二段。")
         self.assertEqual(self.evaluate("document.querySelector('#articleCopyButton').getClientRects().length"),0)
         self.click_element("#spokenRead")
-        self.evaluate("""const input=document.querySelector('#spokenTitle');input.focus();input.value='口播标题';
+        self.evaluate("""const input=document.querySelector('#spokenSummary');input.focus();input.value='口播简介';
                       input.dispatchEvent(new Event('input'));input.blur();""")
         self.click_element("#wechatKind")
         self.wait_for("document.querySelector('#spokenPanel').hidden", "切回失败")
         self.assertEqual(article["title"],"编辑标题")
-        self.assertEqual(article["spoken_title"],"口播标题")
+        self.assertEqual(article["spoken_summary"],"口播简介")
+        self.assertEqual(article["spoken_title"],"口播初稿")
         self.assertEqual(article["variants"]["moyu-green"]["body_html"],html)
+
+    def test_platform_title_boxes_keep_separate_edits_on_reload_and_history_selection(self):
+        article = self.fixture["article"]
+        long_title = "放进窄屏也能完整阅读的长标题" * 13
+        article.update(spoken_title="通用标题",spoken_platform_titles={"youtube":"长视频标题"},
+                       spoken_platform_title_history={"youtube":["早期标题", {"title":"长视频标题"}, {"title":long_title}],
+                                                      "bilibili":[{"title":"B站候选"}]})
+        self.navigate("/static/article.html?id=article-fixture")
+        self.click_element("#spokenKind")
+        self.wait_for("!document.querySelector('#spokenPanel').hidden && !document.querySelector('#spokenSummary').disabled", "口播字段未就绪")
+        self.assertEqual(self.evaluate("document.querySelector('#spokenSummary').value"), "")
+        self.assertFalse(self.evaluate("document.querySelector('#spokenPanel').innerText.includes('通用标题') || !!document.querySelector('[data-writing-field=spoken_title]')"))
+        labels=self.evaluate("[...document.querySelectorAll('.spoken-title-grid label')].map(el=>el.textContent)")
+        self.assertEqual(labels,["抖音","B站","视频号","小红书","YouTube","简介"])
+        for width in (1440,390):
+            self.cdp("Emulation.setDeviceMetricsOverride", {"width":width,"height":960,"deviceScaleFactor":1,"mobile":False})
+            points=self.evaluate("""[...document.querySelectorAll('.spoken-publication-field')].map(el=>{
+                const r=el.getBoundingClientRect();return [r.x,r.y,r.right];
+            })""")
+            self.assertEqual([p[0] for p in points[:3]],[p[0] for p in points[3:]])
+            self.assertEqual(len({p[0] for p in points}),3)
+            self.assertEqual(len({p[1] for p in points}),2)
+            self.assertLessEqual(max(p[2] for p in points),width)
+        self.cdp("Emulation.setDeviceMetricsOverride", {"width":1440,"height":960,"deviceScaleFactor":1,"mobile":False})
+        self.wait_for("document.querySelector('#articleManagementDrawer').open","桌面标题历史未展开")
+        buttons=self.evaluate("[...document.querySelectorAll('[data-copy-title]')].map(b=>[b.dataset.copyTitle,b.disabled])")
+        self.assertEqual(buttons,[[f"title-{key}",key!="youtube"] for key in ("douyin","bilibili","wechat_channels","xiaohongshu","youtube")])
+        douyin='[data-writing-field="spokenTitle/douyin"]'
+        youtube='[data-writing-field="spokenTitle/youtube"]'
+        self.evaluate(f"""{{const el=document.querySelector('{douyin}');el.focus();el.value='短视频标题';
+                           el.dispatchEvent(new Event('input'));}}""")
+        copy='[data-copy-title="title-douyin"]'
+        self.click_element(copy)
+        self.wait_for(f"""document.querySelector('{copy}').textContent==='已复制'""","标题没有复制成功")
+        self.assertEqual(self.evaluate("navigator.clipboard.readText()"),"短视频标题")
+        self.click_element('[data-copy-title="title-youtube"]')
+        self.wait_for("document.querySelector('[data-copy-title=title-youtube]').textContent==='已复制'", "YouTube 复制失败")
+        self.assertEqual(self.evaluate("navigator.clipboard.readText()"),"长视频标题")
+        self.wait_for("document.querySelector('#articleTitleVersionCurrent')?.textContent==='短视频标题'", "抖音标题未保存")
+        youtube_picker = '.spoken-title-picker[data-title-platform="youtube"]'
+        revision = article["revision"]
+        self.cdp("Emulation.setDeviceMetricsOverride", {"width":390,"height":960,"deviceScaleFactor":1,"mobile":False})
+        self.click_element(youtube_picker+" summary")
+        options = self.evaluate(f"""[...document.querySelectorAll('{youtube_picker} .article-title-choice')]
+            .map(el=>[el.textContent,el.getAttribute('aria-pressed'),el.scrollWidth<=el.clientWidth])""")
+        self.assertEqual(options, [[long_title,"false",True],["长视频标题","true",True],["早期标题","false",True]])
+        self.assertEqual(article["revision"], revision)
+        self.click_element(youtube_picker+" .article-title-choice")
+        self.wait_for(f"""!document.querySelector('{youtube_picker}').open &&
+            document.querySelector('#articleTitleVersionCurrent').textContent==={json.dumps(long_title)}""",
+            "下拉候选未保存为 YouTube 标题")
+        self.assertTrue(self.evaluate(f"""(() => {{const el=document.querySelector('{youtube}');
+            return el.scrollWidth<=el.clientWidth && el.scrollHeight<=el.clientHeight && el.clientHeight>50;}})()"""))
+        self.assertEqual(article["spoken_platform_titles"], {"youtube":long_title,"douyin":"短视频标题"})
+        self.cdp("Emulation.setDeviceMetricsOverride", {"width":1440,"height":960,"deviceScaleFactor":1,"mobile":False})
+        self.click_element(youtube)
+        self.evaluate("document.querySelector('#articleTitleHistoryDetails').open=true")
+        earlier = '#articleTitleHistory [data-restore-kind="title"][data-version-id="1"]'
+        self.wait_for(f"!document.querySelector({json.dumps(earlier)})?.disabled", "标题历史仍在等待保存")
+        self.click_element(earlier)
+        self.wait_for(f"""document.querySelector('{youtube}').value==='早期标题'""","未采用 YouTube 的历史标题")
+        self.navigate("/static/article.html?id=article-fixture")
+        self.click_element("#spokenKind")
+        self.wait_for(f"""document.querySelector('{douyin}').value==='短视频标题' && document.querySelector('{youtube}').value==='早期标题'""","重开后平台标题不一致")
+        self.assertEqual(article["spoken_title"],"通用标题")
 
     def test_voice_editor_saves_selected_occurrence_and_paragraph_to_reading_manuscript(self):
         article = self.fixture["article"]

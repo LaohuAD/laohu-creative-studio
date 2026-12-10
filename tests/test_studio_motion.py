@@ -61,6 +61,7 @@ class MotionProjectTests(unittest.TestCase):
         for lang in ("zh","en"):
             prompt = self.client.get(f"/api/studio/projects/{self.pid}/connection?module=motion&lang={lang}").json()
             self.assertIn("改名", prompt["text"])
+            self.assertIn("制作进度" if lang == "zh" else "Production Progress", prompt["text"])
             detail = self.client.get(prompt["document_url"]).text
             for required in (self.api+"/workspace", self.api+"/inputs", "expected_sha256", "laohu-motion", "motion-settings"):
                 self.assertIn(required, detail)

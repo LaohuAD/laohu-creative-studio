@@ -470,12 +470,12 @@
             }
         }
 
-        function focusStageOption(attribute, value, list) {
+        function focusStageOption(attribute, value, list, reveal) {
             var rows = list.querySelectorAll('[data-' + attribute + ']');
             for (var i = 0; i < rows.length; i += 1) {
                 if (rows[i].getAttribute('data-' + attribute) === value) {
                     rows[i].focus({ preventScroll: true });
-                    revealFocusedOption(rows[i]);
+                    if (reveal) revealFocusedOption(rows[i]);
                     return;
                 }
             }
@@ -498,9 +498,9 @@
                 row.classList.toggle('is-current', family.id === stagesData.draftFamilyId);
                 row.appendChild(el('span', 'model-config-option-label', family.label[language()] || family.id));
                 row.appendChild(el('span', 'model-config-option-count', String(family.options.length)));
-                on(row, 'click', function () {
+                on(row, 'click', function (event) {
                     transition('selectFamily', { familyId: family.id });
-                    focusStageOption('family-id', family.id, columns.family.list);
+                    focusStageOption('family-id', family.id, columns.family.list, event.detail === 0);
                 });
                 columns.family.list.appendChild(row);
             });
@@ -516,9 +516,9 @@
                 row.classList.toggle('is-current', platform.key === stagesData.draftPlatformKey);
                 row.appendChild(el('span', 'model-config-option-label', platform.label));
                 row.appendChild(el('span', 'model-config-option-count', String(platform.count)));
-                on(row, 'click', function () {
+                on(row, 'click', function (event) {
                     transition('selectPlatform', { platformKey: platform.key });
-                    focusStageOption('platform-key', platform.key, columns.platform.list);
+                    focusStageOption('platform-key', platform.key, columns.platform.list, event.detail === 0);
                 });
                 columns.platform.list.appendChild(row);
             });

@@ -53,6 +53,17 @@ class StudioMusicMappingTests(ConfiguredProvidersMixin, unittest.TestCase):
         self.assertEqual(value["parameters"], {"style_prompt": "温暖的民谣", "stream": False})
         self.assertNotIn("notes", value["parameters"])
 
+    def test_mureka_95_keeps_lyrics_separate_from_description_and_reference_music(self):
+        song = self._prepare("mureka-v9.5-song", {"lyrics": "[Verse] 归人过桥", "style_prompt": "民谣"})
+        self.assertEqual(song["prompt"], "民谣")
+        self.assertEqual(song["parameters"], {"lyrics": "[Verse] 归人过桥"})
+        self.assertEqual(self._prepare("mureka-v9.5-song", {"style_prompt": "写一首民谣"})["parameters"], {})
+        with self.assertRaises(HTTPException):
+            self._prepare("mureka-v9.5-song", {"lyrics": "已保存"}, {"parameters": {"lyrics": "替换"}})
+        ref = {"url": "/api/materials/piano", "available": True}
+        instrumental = self._prepare("mureka-v9.5-instrumental", {"reference_audio_refs": [ref]})
+        self.assertEqual(instrumental["inputs"]["reference_audio"], [ref["url"]])
+
     def test_suno_saved_lyrics_use_custom_mode_and_the_style_parameter(self):
         value = self._prepare("suno-generation", {
             "title": "归人", "lyrics": "[Verse]\n归人过桥。", "style_prompt": "古琴、女声",

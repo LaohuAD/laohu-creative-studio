@@ -1540,7 +1540,7 @@ console.log(JSON.stringify(request));
         canvas_loader = source[source.index("async function loadCanvas"):source.index("function migrateLegacyMusicGeneratorNodes")]
 
         self.assertIn("const source = item && typeof item === 'object' ? item : {};", finalizer)
-        self.assertIn("{...source, url, name:pendingNode.creationTask", finalizer)
+        self.assertIn("{...source, url, name, kind:itemKind", finalizer)
         self.assertIn("entry.item.text = content", loader)
         self.assertIn("entry.item.content = content", loader)
         self.assertIn("fetch(entry.url, {cache:'no-store'})", loader)

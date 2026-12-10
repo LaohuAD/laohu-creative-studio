@@ -238,6 +238,9 @@ _OPERATION_LABELS = {
     "voice_clone": ("声音克隆", "Voice Clone"),
     "voice_design": ("音色设计", "Voice Design"),
     "audio_to_audio": ("音频处理", "Audio Processing"),
+    "video_voice_over": ("视频配音", "Video Voice-over"),
+    "video_dubbing": ("视频翻配", "Video Dubbing"),
+    "audio_separation": ("音频分轨", "Stem Separation"),
     "music": ("音乐生成", "Music Generation"),
     "music_to_music": ("音乐处理", "Music Processing"),
     "music_song": ("歌曲生成", "Song Generation"),
@@ -1726,18 +1729,6 @@ def ai_money_profile_from_model_id(model_id: str, node_type: str = "") -> Dict[s
             "parameters": parameters, "request_mapping": mapping, "output": {"media_type": "image", "min": 1, "max": 10, "async": True},
             "platform": {"endpoint": "/v1/image/generations"},
         }
-    if normalized == "doubao-seed-audio-1.0":
-        return {
-            "model_id": normalized, "family_id": "ai-money-doubao-seed-audio", "family_name": "豆包 Seed Audio",
-            "display_name": normalized, "variant_id": "speech", "node_type": "audio_generation", "operation": "text_to_audio",
-            "status": "confirmed", "readiness": "ready", "runnable": True, "version": 1,
-            "evidence_level": "official_documented",
-            "inputs": {"prompt": {"media_type": "text", "min": 1, "max": 1, "role": "prompt"}, "reference_audio": {"media_type": "audio", "min": 0, "max": 1, "role": "reference_audio"}},
-            "parameters": {"speaker": {"level": "optional", "type": "text"}, "format": {"level": "optional", "type": "enum", "options": ["mp3", "wav", "pcm", "ogg_opus"], "default": "mp3"}, "sample_rate": {"level": "optional", "type": "enum", "options": [8000, 16000, 24000, 32000, 44100], "default": 24000}, "speech_rate": {"level": "advanced", "type": "integer", "min": -50, "max": 100}, "loudness_rate": {"level": "advanced", "type": "integer", "min": -50, "max": 100}, "pitch_rate": {"level": "advanced", "type": "integer", "min": -12, "max": 12}},
-            "request_mapping": {"prompt": "prompt", "reference_audio": "metadata.audio_url", "speaker": "metadata.speaker", "format": "metadata.format", "sample_rate": "metadata.sample_rate", "speech_rate": "metadata.speech_rate", "loudness_rate": "metadata.loudness_rate", "pitch_rate": "metadata.pitch_rate"},
-            "output": {"media_type": "audio", "min": 1, "async": True},
-            "platform": {"endpoint": "/v1/audio/generations"},
-        }
     if lower in {"qwen3-tts-flash", "qwen3-tts-instruct-flash"}:
         parameters = {
             "voice": {"level": "optional", "type": "text", "default": "Cherry"},
@@ -3176,7 +3167,7 @@ class ModelCapabilityRegistry:
             raise ModelCapabilityError(relation_issue)
 
         if input_metadata is not None:
-            self.validate_input_metadata(profile, input_metadata)
+            self.validate_input_metadata(profile, input_metadata, parameters)
 
         allowed_parameters = set((profile.get("parameters") or {}).keys())
         required_parameters = sorted(
@@ -3228,17 +3219,18 @@ class ModelCapabilityRegistry:
         return f"{size} B"
 
     @classmethod
-    def validate_input_metadata(cls, profile: Dict[str, Any], input_metadata: Dict[str, Any]) -> None:
+    def validate_input_metadata(cls, profile: Dict[str, Any], input_metadata: Dict[str, Any], parameters=None) -> None:
         constraint_keys = {
             "min_chars", "max_chars", "min_bytes", "max_bytes", "max_total_bytes",
             "min_width", "max_width", "min_height", "max_height",
             "min_pixels", "max_pixels", "max_aspect_ratio",
             "min_duration_seconds", "max_duration_seconds", "max_total_duration_seconds",
+            "min_fps", "max_fps", "duration_limits_by_size_fps", "mime_types", "max_long_edge_by_resolution",
         }
         model_id = str(profile.get("model_id") or "当前模型")
         for key, spec in (profile.get("inputs") or {}).items():
-            constraints = {name: spec.get(name) for name in constraint_keys if spec.get(name) is not None}
-            if not constraints:
+            declared = {name: spec.get(name) for name in constraint_keys if spec.get(name) is not None}
+            if not declared:
                 continue
             raw_items = (input_metadata or {}).get(key)
             if raw_items is None:
@@ -3255,6 +3247,22 @@ class ModelCapabilityRegistry:
             total_bytes = 0.0
             for index, item in enumerate(items):
                 name = str(item.get("name") or spec.get("label") or f"{key} {index + 1}")
+                if spec.get("mime_types") and item.get("mime") and item["mime"] not in spec["mime_types"]:
+                    raise ModelCapabilityError(f"模型 {model_id} 的「{name}」支持的格式为 {', '.join(spec['mime_types'])}")
+                constraints = declared
+                if spec.get("remote_validation") == "provider" and str(item.get("url") or "").startswith(("https://", "http://")):
+                    # Offline preflight can check supplied measurements; the provider inspects the remote file.
+                    constraints = dict(declared)
+                    for fields, checks in (
+                        (("bytes",), ("max_bytes", "min_bytes", "max_total_bytes")),
+                        (("width", "height"), ("min_width", "max_width", "min_height", "max_height", "min_pixels", "max_pixels", "max_aspect_ratio", "max_long_edge_by_resolution")),
+                        (("duration_seconds",), ("min_duration_seconds", "max_duration_seconds", "max_total_duration_seconds")),
+                        (("fps",), ("min_fps", "max_fps")),
+                        (("width", "height", "fps", "duration_seconds"), ("duration_limits_by_size_fps",)),
+                    ):
+                        if any(item.get(field) in (None, "") for field in fields):
+                            for check in checks:
+                                constraints.pop(check, None)
                 def numeric(field: str, readable_name: str) -> float:
                     value = item.get(field)
                     if value is None or value == "":
@@ -3277,10 +3285,16 @@ class ModelCapabilityRegistry:
                         raise ModelCapabilityError(f"模型 {model_id} 的「{name}」不能超过 {cls._format_bytes(constraints['max_bytes'])}")
                 if "max_total_bytes" in constraints:
                     total_bytes += numeric("bytes", "文件大小")
-                needs_dimensions = any(field in constraints for field in ("min_width", "max_width", "min_height", "max_height", "min_pixels", "max_pixels", "max_aspect_ratio"))
+                needs_dimensions = any(field in constraints for field in ("min_width", "max_width", "min_height", "max_height", "min_pixels", "max_pixels", "max_aspect_ratio", "max_long_edge_by_resolution"))
                 if needs_dimensions:
                     width = numeric("width", "宽度")
                     height = numeric("height", "高度")
+                    size_limits = constraints.get("max_long_edge_by_resolution", {})
+                    if size_limits:
+                        resolution = (parameters or {}).get("resolution") or profile["parameters"]["resolution"].get("default")
+                        limit = size_limits.get(resolution)
+                        if limit is not None and max(width, height) > limit:
+                            raise ModelCapabilityError(f"模型 {model_id} 的 {resolution} 档要求原图长边最多 {limit} 像素")
                     for field, value, label, direction in (
                         ("min_width", width, "宽度", "小于"), ("max_width", width, "宽度", "大于"),
                         ("min_height", height, "高度", "小于"), ("max_height", height, "高度", "大于"),
@@ -3307,11 +3321,23 @@ class ModelCapabilityRegistry:
                         raise ModelCapabilityError(f"模型 {model_id} 的「{name}」时长不能短于 {constraints['min_duration_seconds']} 秒")
                     if "max_duration_seconds" in constraints and duration > float(constraints["max_duration_seconds"]):
                         raise ModelCapabilityError(f"模型 {model_id} 的「{name}」时长不能超过 {constraints['max_duration_seconds']} 秒")
-            if "max_total_bytes" in constraints and total_bytes > float(constraints["max_total_bytes"]):
+                if "max_fps" in constraints:
+                    fps = numeric("fps", "视频帧率")
+                    if not 0 < fps <= constraints["max_fps"]:
+                        raise ModelCapabilityError(f"模型 {model_id} 的「{name}」帧率须在 0 到 {constraints['max_fps']} fps 之间")
+                if "min_fps" in constraints and numeric("fps", "视频帧率") < constraints["min_fps"]:
+                    raise ModelCapabilityError(f"模型 {model_id} 的「{name}」帧率不能低于 {constraints['min_fps']} fps")
+                if "duration_limits_by_size_fps" in constraints:
+                    width, height = numeric("width", "宽度"), numeric("height", "高度")
+                    fps, duration = numeric("fps", "视频帧率"), numeric("duration_seconds", "媒体时长")
+                    for long_edge, short_edge, rate, limit in constraints.get("duration_limits_by_size_fps", []):
+                        if (max(width, height), min(width, height), fps) == (long_edge, short_edge, rate) and duration > limit:
+                            raise ModelCapabilityError(f"模型 {model_id} 的「{name}」在 {long_edge}×{short_edge}、{rate} fps 时最多 {limit} 秒")
+            if "max_total_bytes" in declared and total_bytes > float(declared["max_total_bytes"]):
                 raise ModelCapabilityError(f"模型 {model_id} 的参考素材总大小超出限制")
-            if "max_total_duration_seconds" in constraints and total_duration > float(constraints["max_total_duration_seconds"]):
+            if "max_total_duration_seconds" in declared and total_duration > float(declared["max_total_duration_seconds"]):
                 label = str(spec.get("label") or key)
-                raise ModelCapabilityError(f"模型 {model_id} 的「{label}」总时长不能超过 {constraints['max_total_duration_seconds']} 秒")
+                raise ModelCapabilityError(f"模型 {model_id} 的「{label}」总时长不能超过 {declared['max_total_duration_seconds']} 秒")
 
     @staticmethod
     def _set_path(target: Dict[str, Any], path: str, value: Any) -> None:
@@ -3344,8 +3370,14 @@ class ModelCapabilityRegistry:
         for key, value in {**inputs, **effective_parameters}.items():
             if value is None or value == "":
                 continue
+            spec = (profile.get("parameters") or {}).get(key, {})
+            if "omit_if_value" in spec and value == spec["omit_if_value"]:
+                continue
             target = self._request_mapping_target(profile, key)
             if target:
+                input_spec = (profile.get("inputs") or {}).get(key) or {}
+                if input_spec.get("platform_scalar") and isinstance(value, list) and len(value) == 1:
+                    value = value[0]
                 self._set_path(platform_request, target, value)
         output_media_type = str((profile.get("output") or {}).get("media_type") or "").strip()
         if output_media_type == "chat":

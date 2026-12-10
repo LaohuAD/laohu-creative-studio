@@ -355,6 +355,9 @@ def prompt_request_for(node, references=None, *, source_nodes=None, connected_so
     body = []
     original = []
     has_image_mention = False
+    settings = node.get('runSettings') or {}
+    seed_voice_references = (node.get('type') == 'smart-audio-generator'
+                             and re.fullmatch(r'(?:doubao|dola)-seed-audio-1\.5(?:-video-voice-over)?', settings.get('audioModel') or ''))
     for part in parts:
         if part['type'] == 'text':
             text = part.get('text') or ''
@@ -388,7 +391,14 @@ def prompt_request_for(node, references=None, *, source_nodes=None, connected_so
             item = copy.deepcopy(ref)
             item.update(url=url, name=name, kind=part.get('kind') or 'image')
             image_refs.append(item)
-        body.append(f"图{image_numbers[url]}")
+        reference_kind = image_refs[image_numbers[url] - 1].get('kind')
+        if seed_voice_references and reference_kind == 'audio':
+            audio_urls = [item['url'] for item in image_refs if item.get('kind') == 'audio']
+            body.append(f"reference audio {audio_urls.index(url) + 1}")
+        elif seed_voice_references and reference_kind == 'video':
+            body.append('source video')
+        else:
+            body.append(f"图{image_numbers[url]}")
 
     body_text = ''.join(body)
     body_text = re.sub(r'[ \t]+\n', '\n', body_text)
@@ -404,7 +414,7 @@ def prompt_request_for(node, references=None, *, source_nodes=None, connected_so
     display_prompt = ''.join(original)
     display_prompt = re.sub(r'[ \t]+\n', '\n', display_prompt)
     display_prompt = re.sub(r'\n{3,}', '\n\n', display_prompt).strip()
-    if has_image_mention and image_refs:
+    if has_image_mention and image_refs and not seed_voice_references:
         if str(language or 'zh').lower().startswith('en'):
             map_header, need_header, map_prefix = 'Reference image map:', 'User request:', 'Image '
         else:
@@ -1242,6 +1252,10 @@ def request_for(canvas, node, *, app_fields=None, comfy_fields=None, model_profi
     if not provider or not model:
         raise ValueError('请先为节点选择已启用的平台与模型')
     parameters = copy.deepcopy((settings.get('capabilityParameters') or {}).get(model, {}))
+    if model == 'doubao-seed-audio-1.0' and model not in (settings.get('capabilityParameters') or {}):
+        aliases = {'format': 'audioFormat', 'sample_rate': 'audioSampleRate', 'speaker': 'audioSpeaker',
+                   'speech_rate': 'audioSpeechRate', 'loudness_rate': 'audioLoudnessRate', 'pitch_rate': 'audioPitchRate'}
+        parameters = {key: settings[alias] for key, alias in aliases.items() if settings.get(alias) not in (None, '')}
     parameters = {key: value for key, value in parameters.items() if value != '__canvas_unset__'}
     refs = input_media(canvas, node)
     incoming = [edge for edge in canvas.get('connections') or []
@@ -1340,6 +1354,11 @@ def request_for(canvas, node, *, app_fields=None, comfy_fields=None, model_profi
         (model == 'flowmusic-generation' and str(parameters.get('lyrics') or '').strip())
         or (model == 'suno-generation' and parameters.get('custom') is True and parameters.get('instrumental') is True)
     )
+    if model_profile and model_profile.get('readiness') == 'ready' and model_profile.get('runnable') is True:
+        inputs = model_profile.get('inputs')
+        if isinstance(inputs, dict) and all(isinstance(spec, dict) and spec.get('media_type') for spec in inputs.values()):
+            can_omit_prompt |= all(spec.get('min') == 0 and not spec.get('required') and spec.get('level') != 'required'
+                                   for spec in inputs.values() if spec['media_type'] == 'text')
     if not prompt and not can_omit_prompt:
         raise ValueError('请输入创作内容')
     media = {kind: [ref for ref in refs if ref.get('kind') == kind and ref.get('url')]

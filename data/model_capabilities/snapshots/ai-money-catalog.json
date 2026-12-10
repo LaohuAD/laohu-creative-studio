@@ -3,7 +3,6 @@
   "provider_id": "ai-money",
   "source": "https://api.lao-hu.com/v1/models",
   "chat_models": [
-    "bytedance/doubao-seed-2.0-code",
     "bytedance/doubao-seed-2.0-lite",
     "bytedance/doubao-seed-2.0-mini",
     "bytedance/doubao-seed-2.0-pro",
@@ -20,7 +19,6 @@
     "glm-5.3",
     "glm-5v-turbo",
     "glm/glm-5.3-flash",
-    "hunyuan3d-v3.1-text-to-3d",
     "kimi-k3",
     "kling-elements-advanced",
     "kling-lip-sync-identify-face",
@@ -28,41 +26,45 @@
     "kling-v4-custom-voice",
     "laohu-fb-5.2",
     "laohu-op-5.5",
-    "laohu/g5.5",
-    "laohu/g5.6-luna",
-    "laohu/g5.6-sol",
-    "laohu/g5.6-terra",
     "laohu/g6-astra",
     "laohu/g6-luna",
-    "laohu/g6-sol",
     "laohu/g6.1-sol",
     "laohu/g6.2-astra",
     "laohu/g6.2-sol",
-    "laohu/gk-4.6",
+    "laohu/gk-4.7",
     "laohu/gm-3.8-flash",
     "laohu/gm-4-argon",
     "laohu/gm-4-carbon",
     "laohu/gm-4-hydrogen",
     "laohu/gm-4-neon",
+    "laohu/muse-spark-open",
+    "mai-transcribe-2.5",
     "midjourney-describe",
-    "minimax/minimax-m2.7",
+    "minimax/minimax-m3",
+    "minimax/minimax-m3.1-flash",
+    "minimax/minimax-m4",
     "minmax-h3-context-ir-image",
     "minmax-h3-context-ir-multimodal",
     "minmax-h3-context-ir-text",
     "moonshotai/kimi-k3.1-pro",
     "qwen/qwen3.6-flash",
-    "qwen/qwen3.6-max-preview",
     "qwen/qwen3.6-plus",
     "qwen/qwen3.7-max",
     "qwen/qwen3.7-plus",
     "qwen/qwen3.8-flash-next",
     "qwen/qwen3.8-max",
     "qwen/qwen3.8-omni-flash",
+    "qwen/qwen4-35b-a3b",
     "tencent/hy4-flash",
     "typesafe/jev-1.13",
     "whisper-1"
   ],
   "image_models": [
+    "Anima-base-t2i",
+    "Anima-v1-t2i",
+    "comfyui-ben3-background-removal",
+    "comfyui-kandinsky-imagesr-2",
+    "comfyui-rmbg3-background-removal",
     "dola-seedream-5.0-flash-i2i",
     "dola-seedream-5.0-flash-layer-decomposition",
     "dola-seedream-5.0-flash-t2i",
@@ -77,7 +79,9 @@
     "flux-3-image-klein-i2i",
     "flux-3-image-klein-t2i",
     "flux-3-image-t2i",
-    "hunyuan3d-v3.1-image-to-3d",
+    "flux-3.1-image",
+    "ideogram-v4.6",
+    "ideogram-v4.6-edit",
     "kling-v4-image",
     "kling-v4-long-image",
     "krea-v3-i2i",
@@ -126,6 +130,7 @@
     "midjourney-zoom",
     "minimax-h3-image",
     "moss-image",
+    "moss-image-jc",
     "qwen-image-2.1-turbo",
     "qwen-image-3.0-global-i2i",
     "qwen-image-3.0-global-pro-i2i",
@@ -136,6 +141,7 @@
     "qwen-image-3.0-pro-t2i",
     "qwen-image-3.0-t2i",
     "qwen-image-global-2.1",
+    "recraft-v2",
     "seedream-v5-flash-i2i",
     "seedream-v5-flash-layer-decomposition",
     "seedream-v5-flash-t2i",
@@ -156,6 +162,10 @@
     "MiniMax-H3",
     "Topaz-Upscale-LowPirce",
     "animate-motion-transfer",
+    "comfyui-flashvsr-plus-2k",
+    "comfyui-relayvsr-x2",
+    "dola-seed-audio-1.5-video-dubbing",
+    "doubao-seed-audio-1.5-video-dubbing",
     "flux-3-video-draft-enhance",
     "flux-3-video-global-draft-enhance",
     "flux-3-video-global-i2v",
@@ -225,6 +235,8 @@
     "laohu-video-v31-lite",
     "laohu-video-v31-quality",
     "laohu/motion-video",
+    "magi-2",
+    "magi-2-global",
     "midjourney-video",
     "minimax-h3-comfyui-charswap",
     "minimax-h3-comfyui-charswap-token",
@@ -235,14 +247,21 @@
     "minimax-h3-comfyui-max-10020-token",
     "minimax-h3-comfyui-max-10021",
     "minimax-h3-comfyui-max-10021-token",
+    "minimax-h3-comfyui-ref-768p",
+    "minimax-h3-comfyui-turbo-1mp",
     "minimax-h3-comfyui-wenxi",
     "minimax-h3-comfyui-wuxi",
+    "minimax-h3-comfyui-wuxia-1440p",
     "minimax-h3-ow-i2v",
     "minimax-h3-ow-i2v-fast",
     "minimax-h3-ow-r2v",
     "minimax-h3-ow-r2v-fast",
     "minimax-h3-ow-t2v",
     "minimax-h3-ow-t2v-fast",
+    "pixverse-v6-max-global-i2v",
+    "pixverse-v6-max-global-t2v",
+    "pixverse-v6-max-i2v",
+    "pixverse-v6-max-t2v",
     "seedance-2.0-fast-i2v",
     "seedance-2.0-fast-multi",
     "seedance-2.0-fast-t2v",
@@ -294,6 +313,10 @@
     "vidu-q4-preview-global-r2v",
     "vidu-q4-preview-i2v",
     "vidu-q4-preview-r2v",
+    "vivix-w1.2-global",
+    "vivix-w1.2-global-auto",
+    "vivix-w1.2-global-fast",
+    "vivix-w1.2-global-ultrafast",
     "vosr2-video-upscale",
     "wan-2.7-spicy-i2v",
     "wan-3.0-global-i2v",
@@ -310,7 +333,14 @@
     "wan-3.0-t2v"
   ],
   "audio_models": [
+    "bytedance-seed/seed-tts-3-0",
+    "dola-seed-audio-1.5",
+    "dola-seed-audio-1.5-separation",
+    "dola-seed-audio-1.5-video-voice-over",
     "doubao-seed-audio-1.0",
+    "doubao-seed-audio-1.5",
+    "doubao-seed-audio-1.5-separation",
+    "doubao-seed-audio-1.5-video-voice-over",
     "doubao-seed-tts-2.0",
     "flowmusic-cover",
     "flowmusic-download-audio",
@@ -332,12 +362,14 @@
     "mureka-v8-bgm",
     "mureka-v9-bgm",
     "mureka-v9-song",
+    "mureka-v9.5-instrumental",
+    "mureka-v9.5-song",
+    "mureka-v9.5-soundtrack",
     "qwen-audio-3.1-tts-flash",
     "qwen-audio-3.1-tts-next",
     "qwen-audio-3.1-tts-plus",
     "qwen/qwen3-tts-1.7b",
     "qwen3-tts-flash",
-    "qwen3-tts-instruct-flash",
     "suno-add-instrumental",
     "suno-add-stem",
     "suno-add-vocals",
@@ -452,6 +484,15 @@
       "supported_endpoint_types": []
     },
     {
+      "id": "bytedance-seed/seed-tts-3-0",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
       "id": "tencent/hy4-flash",
       "object": "model",
       "created": 1626777600,
@@ -506,6 +547,15 @@
       ]
     },
     {
+      "id": "recraft-v2",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
       "id": "laohu/gm-2.5-flash-tts",
       "object": "model",
       "created": 1626777600,
@@ -525,6 +575,15 @@
     },
     {
       "id": "hailuo-2.3-t2v-pro",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "moss-image-jc",
       "object": "model",
       "created": 1626777600,
       "owned_by": "doubaovideo",
@@ -731,15 +790,6 @@
       ]
     },
     {
-      "id": "qwen/qwen3.6-max-preview",
-      "object": "model",
-      "created": 1626777600,
-      "owned_by": "openai",
-      "supported_endpoint_types": [
-        "openai"
-      ]
-    },
-    {
       "id": "seedance-2.0-standard-multi",
       "object": "model",
       "created": 1626777600,
@@ -753,15 +803,6 @@
       "object": "model",
       "created": 1626777600,
       "owned_by": "doubaovideo",
-      "supported_endpoint_types": [
-        "openai"
-      ]
-    },
-    {
-      "id": "bytedance/doubao-seed-2.0-code",
-      "object": "model",
-      "created": 1626777600,
-      "owned_by": "openai",
       "supported_endpoint_types": [
         "openai"
       ]
@@ -955,7 +996,34 @@
       ]
     },
     {
+      "id": "mai-transcribe-2.5",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "audio-transcription"
+      ]
+    },
+    {
+      "id": "doubao-seed-audio-1.5-video-dubbing",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
       "id": "vidu-q3-pro-t2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "hunyuan3d-v3.6-text-to-3d",
       "object": "model",
       "created": 1626777600,
       "owned_by": "doubaovideo",
@@ -970,15 +1038,6 @@
       "owned_by": "doubaovideo",
       "supported_endpoint_types": [
         "image-generation"
-      ]
-    },
-    {
-      "id": "laohu/g5.5",
-      "object": "model",
-      "created": 1626777600,
-      "owned_by": "openai",
-      "supported_endpoint_types": [
-        "openai"
       ]
     },
     {
@@ -1192,21 +1251,21 @@
       ]
     },
     {
-      "id": "typesafe/jev-1.13",
-      "object": "model",
-      "created": 1626777600,
-      "owned_by": "openai",
-      "supported_endpoint_types": [
-        "decisions"
-      ]
-    },
-    {
       "id": "flux-3-video-i2v",
       "object": "model",
       "created": 1626777600,
       "owned_by": "doubaovideo",
       "supported_endpoint_types": [
         "image-generation"
+      ]
+    },
+    {
+      "id": "typesafe/jev-1.13",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openai",
+      "supported_endpoint_types": [
+        "decisions"
       ]
     },
     {
@@ -1222,7 +1281,7 @@
       "id": "laohu/gm-4-hydrogen",
       "object": "model",
       "created": 1626777600,
-      "owned_by": "openai",
+      "owned_by": "openrouter",
       "supported_endpoint_types": [
         "openai"
       ]
@@ -1239,6 +1298,15 @@
       "object": "model",
       "created": 1626777600,
       "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "comfyui-flashvsr-plus-2k",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
       "supported_endpoint_types": [
         "openai"
       ]
@@ -1371,6 +1439,15 @@
     },
     {
       "id": "heygen-avatar-6-turbo",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "comfyui-ben3-background-removal",
       "object": "model",
       "created": 1626777600,
       "owned_by": "doubaovideo",
@@ -1514,7 +1591,34 @@
       ]
     },
     {
+      "id": "comfyui-rmbg3-background-removal",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
       "id": "tripo-p-p2-multiview-to-3d",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "Anima-v1-t2i",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "vivix-w1.2-global-ultrafast",
       "object": "model",
       "created": 1626777600,
       "owned_by": "doubaovideo",
@@ -1604,11 +1708,29 @@
       ]
     },
     {
+      "id": "vivix-w1.2-global-auto",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
       "id": "suno-cover-song",
       "object": "model",
       "created": 1626777600,
       "owned_by": "apimart music",
       "supported_endpoint_types": []
+    },
+    {
+      "id": "flux-3.1-image",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "image-generation"
+      ]
     },
     {
       "id": "suno-generation",
@@ -1633,15 +1755,6 @@
       "owned_by": "doubaovideo",
       "supported_endpoint_types": [
         "openai-video"
-      ]
-    },
-    {
-      "id": "minimax/minimax-m2.7",
-      "object": "model",
-      "created": 1626777600,
-      "owned_by": "openai",
-      "supported_endpoint_types": [
-        "openai"
       ]
     },
     {
@@ -1807,7 +1920,16 @@
       "id": "laohu/gm-3.8-flash",
       "object": "model",
       "created": 1626777600,
-      "owned_by": "openai",
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "doubao-seed-audio-1.5-video-voice-over",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
       "supported_endpoint_types": [
         "openai"
       ]
@@ -1928,6 +2050,15 @@
       ]
     },
     {
+      "id": "comfyui-relayvsr-x2",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
       "id": "laohu-video-v31-quality",
       "object": "model",
       "created": 1626777600,
@@ -1942,6 +2073,24 @@
       "created": 1626777600,
       "owned_by": "apimart music",
       "supported_endpoint_types": []
+    },
+    {
+      "id": "minimax-h3-comfyui-turbo-1mp",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "mureka-v9.5-soundtrack",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
     },
     {
       "id": "MiniMax-H3",
@@ -1984,6 +2133,15 @@
       "object": "model",
       "created": 1626777600,
       "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu/gk-4.7",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
       "supported_endpoint_types": [
         "openai"
       ]
@@ -2156,10 +2314,28 @@
       "supported_endpoint_types": []
     },
     {
+      "id": "comfyui-kandinsky-imagesr-2",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "vivix-w1.2-global-fast",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
       "id": "laohu/g6.1-sol",
       "object": "model",
       "created": 1626777600,
-      "owned_by": "openai",
+      "owned_by": "openrouter",
       "supported_endpoint_types": [
         "openai"
       ]
@@ -2201,6 +2377,15 @@
       ]
     },
     {
+      "id": "laohu/muse-spark-open",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
       "id": "flowmusic-cover",
       "object": "model",
       "created": 1626777600,
@@ -2226,6 +2411,15 @@
       ]
     },
     {
+      "id": "dola-seed-audio-1.5",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
       "id": "laohu/g6.2-sol",
       "object": "model",
       "created": 1626777600,
@@ -2238,7 +2432,7 @@
       "id": "laohu/g6-astra",
       "object": "model",
       "created": 1626777600,
-      "owned_by": "openai",
+      "owned_by": "openrouter",
       "supported_endpoint_types": [
         "openai"
       ]
@@ -2263,6 +2457,15 @@
     },
     {
       "id": "kling-o3-4k-t2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "mureka-v9.5-song",
       "object": "model",
       "created": 1626777600,
       "owned_by": "doubaovideo",
@@ -2298,10 +2501,28 @@
       ]
     },
     {
+      "id": "minimax/minimax-m3",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
       "id": "laohu-image-gk-v2-region-edit",
       "object": "model",
       "created": 1626777600,
       "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "qwen/qwen4-35b-a3b",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
       "supported_endpoint_types": [
         "openai"
       ]
@@ -2368,15 +2589,6 @@
       "supported_endpoint_types": []
     },
     {
-      "id": "laohu/g5.6-sol",
-      "object": "model",
-      "created": 1626777600,
-      "owned_by": "openai",
-      "supported_endpoint_types": [
-        "openai"
-      ]
-    },
-    {
       "id": "laohu-image-nb-flash",
       "object": "model",
       "created": 1626777600,
@@ -2413,6 +2625,33 @@
       ]
     },
     {
+      "id": "pixverse-v6-max-global-t2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "minimax-h3-comfyui-wuxia-1440p",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "Anima-base-t2i",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
       "id": "kling-v4-i2v",
       "object": "model",
       "created": 1626777600,
@@ -2441,6 +2680,15 @@
     },
     {
       "id": "laohu-image-g2-i2i",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "magi-2",
       "object": "model",
       "created": 1626777600,
       "owned_by": "doubaovideo",
@@ -2677,15 +2925,6 @@
       ]
     },
     {
-      "id": "laohu/g6-sol",
-      "object": "model",
-      "created": 1626777600,
-      "owned_by": "openai",
-      "supported_endpoint_types": [
-        "openai"
-      ]
-    },
-    {
       "id": "laohu-image-gk-v15",
       "object": "model",
       "created": 1626777600,
@@ -2749,6 +2988,24 @@
       ]
     },
     {
+      "id": "minimax/minimax-m3.1-flash",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "dola-seed-audio-1.5-separation",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
       "id": "minimax-h3-comfyui-charswap-token",
       "object": "model",
       "created": 1626777600,
@@ -2759,6 +3016,15 @@
     },
     {
       "id": "kling-v4-custom-element",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "vivix-w1.2-global",
       "object": "model",
       "created": 1626777600,
       "owned_by": "doubaovideo",
@@ -2855,6 +3121,15 @@
       ]
     },
     {
+      "id": "minimax/minimax-m4",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
       "id": "tripo-h-v2.5-multiview-to-3d",
       "object": "model",
       "created": 1626777600,
@@ -2898,6 +3173,15 @@
       "supported_endpoint_types": []
     },
     {
+      "id": "pixverse-v6-max-global-i2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
       "id": "minimax-h3-ow-t2v",
       "object": "model",
       "created": 1626777600,
@@ -2907,7 +3191,25 @@
       ]
     },
     {
+      "id": "minimax-h3-comfyui-ref-768p",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
       "id": "kling-v4-custom-voice",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "doubao-seed-audio-1.5",
       "object": "model",
       "created": 1626777600,
       "owned_by": "doubaovideo",
@@ -2931,15 +3233,6 @@
       "owned_by": "doubaovideo",
       "supported_endpoint_types": [
         "image-generation"
-      ]
-    },
-    {
-      "id": "laohu/gk-4.6",
-      "object": "model",
-      "created": 1626777600,
-      "owned_by": "openai",
-      "supported_endpoint_types": [
-        "openai"
       ]
     },
     {
@@ -2993,15 +3286,6 @@
       ]
     },
     {
-      "id": "laohu/g5.6-terra",
-      "object": "model",
-      "created": 1626777600,
-      "owned_by": "openai",
-      "supported_endpoint_types": [
-        "openai"
-      ]
-    },
-    {
       "id": "hailuo-h3-max-t2v",
       "object": "model",
       "created": 1626777600,
@@ -3029,7 +3313,25 @@
       ]
     },
     {
+      "id": "pixverse-v6-max-t2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
       "id": "minimax-h3-comfyui-max-10020",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "dola-seed-audio-1.5-video-dubbing",
       "object": "model",
       "created": 1626777600,
       "owned_by": "doubaovideo",
@@ -3149,6 +3451,15 @@
       ]
     },
     {
+      "id": "mureka-v9.5-instrumental",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
       "id": "vidu-q4-preview-i2v",
       "object": "model",
       "created": 1626777600,
@@ -3216,6 +3527,15 @@
       "owned_by": "doubaovideo",
       "supported_endpoint_types": [
         "openai-video"
+      ]
+    },
+    {
+      "id": "ideogram-v4.6-edit",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
       ]
     },
     {
@@ -3296,19 +3616,10 @@
       ]
     },
     {
-      "id": "laohu/g5.6-luna",
-      "object": "model",
-      "created": 1626777600,
-      "owned_by": "openai",
-      "supported_endpoint_types": [
-        "openai"
-      ]
-    },
-    {
       "id": "laohu/gm-4-argon",
       "object": "model",
       "created": 1626777600,
-      "owned_by": "openai",
+      "owned_by": "openrouter",
       "supported_endpoint_types": [
         "openai"
       ]
@@ -3385,6 +3696,15 @@
     },
     {
       "id": "hailuo-2.3-i2v-standard",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "pixverse-v6-max-i2v",
       "object": "model",
       "created": 1626777600,
       "owned_by": "doubaovideo",
@@ -3484,7 +3804,7 @@
       "id": "laohu/g6-luna",
       "object": "model",
       "created": 1626777600,
-      "owned_by": "openai",
+      "owned_by": "openrouter",
       "supported_endpoint_types": [
         "openai"
       ]
@@ -3509,6 +3829,15 @@
     },
     {
       "id": "hailuo-2.3-t2v-standard",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "hunyuan3d-v3.6-image-to-3d",
       "object": "model",
       "created": 1626777600,
       "owned_by": "doubaovideo",
@@ -3550,6 +3879,33 @@
       "owned_by": "doubaovideo",
       "supported_endpoint_types": [
         "image-generation"
+      ]
+    },
+    {
+      "id": "dola-seed-audio-1.5-video-voice-over",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "magi-2-global",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "doubao-seed-audio-1.5-separation",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
       ]
     },
     {
@@ -3729,6 +4085,15 @@
       ]
     },
     {
+      "id": "ideogram-v4.6",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
       "id": "hailuo-h3-max-i2v",
       "object": "model",
       "created": 1626777600,
@@ -3853,13 +4218,17 @@
       ]
     }
   ],
-  "source_model_count": 396,
-  "source_retrieved_at": "2026-11-24T10:08:16.276872+00:00",
+  "source_model_count": 433,
+  "source_retrieved_at": "2026-12-07T09:54:06.177267+00:00",
   "unclassified_models": [
     "hitem3d-portrait-v2.1-image-to-3d",
     "hitem3d-portrait-v2.1-multi-image-to-3d",
     "hitem3d-v2-image-to-3d",
     "hitem3d-v2-multi-image-to-3d",
+    "hunyuan3d-v3.1-image-to-3d",
+    "hunyuan3d-v3.1-text-to-3d",
+    "hunyuan3d-v3.6-image-to-3d",
+    "hunyuan3d-v3.6-text-to-3d",
     "laohu-hk-5.5",
     "laohu-sn-5.5",
     "meshy-6-global-image-to-3d",
@@ -3894,7 +4263,7 @@
   "source_document": {
     "url": "https://api.lao-hu.com/docs/llms.txt",
     "kind": "official_documented",
-    "checked_at": "2026-11-24",
-    "sha256": "6ed9d69af69283406825eaed6c6d5468b8cc8f476a982419207f7acb11c50d1f"
+    "checked_at": "2026-12-07",
+    "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
   }
 }

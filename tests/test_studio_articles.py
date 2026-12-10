@@ -271,6 +271,44 @@ class StudioArticleTests(unittest.TestCase):
             self.assertEqual([entry["title"] for entry in edited["spoken_title_history"]],["口播一","口播二"])
             self.assertEqual(edited["title"],"公众号")
 
+    def test_platform_titles_patch_one_channel_without_changing_other_publications(self):
+        TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as temporary, client_for(Path(temporary)) as client:
+            project = client.post("/api/studio/projects", json={"module":"article","name":"口播标题"}).json()["project"]
+            path = f"/api/studio/articles/{project['id']}"
+            revision = client.get(path).json()["article"]["revision"]
+            original = client.put(path, json={"expected_revision":revision,"title":"公众号","spoken_title":"通用",
+                                              "spoken_text":"原口播稿"}).json()["article"]
+            self.assertEqual(original["spoken_platform_titles"], {})
+            self.assertEqual(original["spoken_summary"], "")
+            titles = {p:p+"标题" for p in ("douyin","bilibili","wechat_channels","xiaohongshu","youtube")}
+            saved = client.put(path, json={"expected_revision":original["revision"],"spoken_platform_titles":titles}).json()["article"]
+            edited = client.put(path, json={"expected_revision":saved["revision"],"spoken_summary":"第一行\n第二行","spoken_platform_titles":{"youtube":"新标题","bilibili":""}}).json()["article"]
+            self.assertEqual(edited["spoken_summary"], "第一行\n第二行")
+            self.assertEqual(edited["spoken_platform_titles"], {**titles,"youtube":"新标题","bilibili":""})
+            self.assertEqual([e["title"] for e in edited["spoken_platform_title_history"]["youtube"]], [titles["youtube"],"新标题"])
+            self.assertEqual([e["title"] for e in edited["spoken_platform_title_history"]["bilibili"]], [titles["bilibili"]])
+            for key in ("title","spoken_title","spoken_title_history","spoken_text","source_sha256","body_version_id"):
+                self.assertEqual(edited[key],original[key],key)
+            self.assertEqual(client.put(path,json={"expected_revision":saved["revision"],"spoken_platform_titles":{"douyin":"过期"}}).status_code,409)
+            for change in ({"unknown":"x"},{"youtube":"x"*241}):
+                self.assertEqual(client.put(path,json={"expected_revision":edited["revision"],"spoken_platform_titles":change}).status_code,422)
+            self.assertEqual(client.get(path).json()["article"],edited)
+            candidates = {"youtube":["新标题"," 第二个选择 ","第二个选择","第三个选择"],
+                          "bilibili":["候选甲","候选乙","候选丙"]}
+            response = client.put(path, json={"expected_revision":edited["revision"],
+                                              "spoken_platform_title_candidates":candidates})
+            self.assertEqual(response.status_code, 200, response.text)
+            with_candidates = response.json()["article"]
+            for key in ("spoken_platform_titles", "spoken_summary", "title_variants", "body_version_id"):
+                self.assertEqual(with_candidates[key], edited[key], key)
+            history = with_candidates["spoken_platform_title_history"]
+            self.assertEqual([entry["title"] for entry in history["youtube"]],
+                             [titles["youtube"], "新标题", " 第二个选择 ", "第三个选择"])
+            self.assertEqual([entry["title"] for entry in history["bilibili"]],
+                             [titles["bilibili"], "候选甲", "候选乙", "候选丙"])
+            self.assertEqual(client.get(path).json()["article"], with_candidates)
+
     def test_manual_html_edit_refreshes_narration_for_that_version_only(self):
         TEST_TMP_ROOT.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=TEST_TMP_ROOT) as temporary, client_for(Path(temporary)) as client:

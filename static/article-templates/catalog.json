@@ -58,50 +58,50 @@
       "id": "wedraft-plain-paper",
       "name": "素笺",
       "name_en": "Plain Paper",
-      "color": "#756655",
-      "description": "暖灰留白 · 适合长文与生活随笔；WeDraft 本地适配。",
-      "description_en": "Warm-gray reading with centered chapters and fine-rule quotes.",
+      "color": "#7C634E",
+      "description": "温润纸感 · 书信手账风；居中书卷章节、双细线金句卡与暖米卡片，适合随笔、复盘与深度叙事",
+      "description_en": "Warm paper-craft editorial with centered serif chapters, double-rule callouts, and tactile linen lists.",
       "preview_url": "/static/article-templates/wedraft-plain-paper.html"
     },
     {
       "id": "wedraft-ink-journal",
       "name": "墨刊",
       "name_en": "Ink Journal",
-      "color": "#272727",
-      "description": "黑白刊物 · 适合深度报道与人物文章；WeDraft 本地适配。",
-      "description_en": "Monochrome editorial serif headings with inline chapter numbers.",
+      "color": "#1A1A1A",
+      "description": "当代思想报刊 · 深度特稿风；双轨衬线栏头、暗金细线与三线斑马表，适合深度报道、商业评论与人物文章",
+      "description_en": "Editorial magazine style with serif headlines, inline tabular numbering, antique-gold accents, and publication rules.",
       "preview_url": "/static/article-templates/wedraft-ink-journal.html"
     },
     {
       "id": "wedraft-jade-notes",
       "name": "青岚",
       "name_en": "Jade Notes",
-      "color": "#27675C",
-      "description": "松青书页 · 适合随笔、人文与知识长文；WeDraft 本地适配。",
-      "description_en": "Pine-green pages with separate chapter numbers and tinted quotes.",
+      "color": "#1F6B5C",
+      "description": "东方雅集 · 书院札记风；青竹胶囊章头、玉青圆角札记卡与清雅层次，适合人文科普、认知思考与读书长文",
+      "description_en": "Serene pine-jade notebook with pill chapter badges, soft jade callout cards, and airy reading cadence.",
       "preview_url": "/static/article-templates/wedraft-jade-notes.html"
     },
     {
       "id": "wedraft-blueprint",
       "name": "蓝图",
       "name_en": "Blueprint",
-      "color": "#2857B7",
-      "description": "理性蓝调 · 适合科技、方法与数据解读；WeDraft 本地适配。",
-      "description_en": "Technical reading with inline numbers, blue rules, and data tables.",
+      "color": "#2356B8",
+      "description": "精密工程 · 研报架构风；蓝底序号章头、深色终端代码与蓝表头斑马表，适合AI技术、方法论与数据研报",
+      "description_en": "Structured technical briefing with solid-blue index badges, dark terminal code blocks, and high-contrast data tables.",
       "preview_url": "/static/article-templates/wedraft-blueprint.html"
     },
     {
       "id": "wedraft-cinnabar",
       "name": "朱砂",
       "name_en": "Cinnabar",
-      "color": "#A3453C",
-      "description": "砖红篇章 · 适合观点、文化与品牌故事；WeDraft 本地适配。",
-      "description_en": "Warm cultural reading with serif chapter numbers and brick-red accents.",
+      "color": "#A63D33",
+      "description": "东方朱印 · 锐利观点风；大衬线朱砂章号配暖金竖杠、宣纸金句卡与朱点卡片，适合商业锐评、文化与品牌故事",
+      "description_en": "Warm vermilion editorial with bold serif chapter numerals, amber-gold accents, and xuan-paper insight cards.",
       "preview_url": "/static/article-templates/wedraft-cinnabar.html"
     }
   ],
   "source_fingerprints": {
-    "theme_index": "7097f29799d01383600ffdfb561eac55dc95b9d3dffcbc88b53e740bb14ea724",
+    "theme_index": "17c83fe6766dccdc276f70778631d36656cd4428b0fb30d7f07d1b3b2f6eae79",
     "common_components": "e8c734b6b9eb651efbd889e0ee6402ca52401dbf7730eb5127af53b63678d738",
     "themes": {
       "moyu-green": "335a83a3d21f65050abd4e1511b82128482f75b7acd4448ea194d2c72c392dcd",
@@ -110,11 +110,11 @@
       "zen-whitespace": "100fee8acb0043af9721333b7d7edd5ffb75d3fbaad2ccce6c6485811cf883e6",
       "moyu-ticket": "fe44889fe60f4ae785fc1a57f429629a515a96707d05e18763af3702c9b1a918",
       "olive-journal": "e6214fde2e1a605a15f36c66a827e1681587224b5f531628fc414d0555f91197",
-      "wedraft-plain-paper": "56d8330d89d3c415a38ef2e58649155fb0d3a8472193ff80c6b4056b245005f4",
-      "wedraft-ink-journal": "0a70267855d6f7729cceebe4fba717895571de915949f20db19afa646c42db86",
-      "wedraft-jade-notes": "48f7f30e847bf3e925cde37b97d681e3a87af58cdc23c8f1a5ade60e237010d4",
-      "wedraft-blueprint": "46838bda6cba72498b922cef04a38b6f61209919134ebfcb8879037f7f04d4be",
-      "wedraft-cinnabar": "73bd218ec78e260145391347e9bfd5db77d0451c321bc5e32e21a8c117d9bf5b"
+      "wedraft-plain-paper": "6b0545c55bd5a10d3c880416e77990807b21a1f635fd1b96e03a0ced50d60dd9",
+      "wedraft-ink-journal": "5b52c73f508e16214104f46700ebd79ed6136e62217eafdd0f1cc6ede94a4833",
+      "wedraft-jade-notes": "638d7d7c4e080d5d936e44475628edb5ddaa70fbb92d6d74db8457fd1efbb728",
+      "wedraft-blueprint": "2597e579c37c8c1a58a57bc24b22108145b61c8ce3c766fd80b340306ce098a9",
+      "wedraft-cinnabar": "04d965c1987c08414ee03d00371944552438cdaabc5e9dff5fbffcc42be8cbe1"
     }
   },
   "source_repository": "https://github.com/LaohuAD/laohu-creative-skills.git",

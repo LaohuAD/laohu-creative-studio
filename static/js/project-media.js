@@ -54,8 +54,16 @@ const projectMedia = (() => {
             selected ? button('pick',picking ? L('返回项目素材','Back to project media') : L('从总库选取','Choose from library')) : '',
             selected && ['motion','hypit'].includes(module) ? button('folder',L('打开工程目录','Open project folder')) : ''
         ].join('');
+        const context=JSON.stringify([module,pid,kind,picking]);
+        const previous=root.querySelector('[data-media-rows]');
+        const top=previous?.dataset.context===context?previous.scrollTop:0;
+        const left=previous?.dataset.context===context?previous.scrollLeft:0;
         root.innerHTML='<section class="asset-panel project-media-panel"><div class="content-toolbar project-media-controls">'+controls+'</div>'+(problems?.length ? '<p role="status">'+escapeHtml(problems.join(' · '))+'</p>' : '')+'<div class="content-scroll" data-media-rows></div></section>';
         drawRows();
+        const rows=root.querySelector('[data-media-rows]');
+        rows.dataset.context=context;
+        rows.scrollTop=top;
+        rows.scrollLeft=left;
     }
     function drawRows(){
         const host=root.querySelector('[data-media-rows]');

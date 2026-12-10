@@ -18,7 +18,7 @@ from urllib.parse import quote
 from html.parser import HTMLParser
 from html import escape, unescape
 from pathlib import Path
-from typing import Any, Callable, Literal, Mapping, Optional
+from typing import Annotated, Any, Callable, Literal, Mapping, Optional
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -682,7 +682,19 @@ class CoverVariantInput(BaseModel):
     source_sha256: Optional[str] = Field(default=None, min_length=64, max_length=64)
 
 
+SpokenTitlePlatform = Literal["douyin", "bilibili", "wechat_channels", "xiaohongshu", "youtube"]
+SpokenTitleText = Annotated[str, Field(max_length=240)]
 SpokenCoverRatio = Literal["3:4", "4:3", "16:9"]
+
+
+def _record_spoken_titles(history, previous: str, *titles: str) -> None:
+    known = {(entry["title"] if isinstance(entry, dict) else entry).strip() for entry in history}
+    now = int(time.time() * 1000)
+    for index, title in enumerate((previous, *titles)):
+        key = title.strip()
+        if key and key not in known:
+            history.append({"title": title, "created_at": now if index else None})
+            known.add(key)
 
 
 class SpokenCoverInput(CoverVariantInput):
@@ -706,6 +718,13 @@ class ArticlePutRequest(BaseModel):
     )
     title: Optional[str] = Field(default=None, max_length=240)
     spoken_title: Optional[str] = Field(default=None, max_length=240)
+    spoken_summary: Optional[str] = Field(default=None, description="各平台共用的口播简介，支持多行纯文本。")
+    spoken_platform_titles: Optional[dict[SpokenTitlePlatform, SpokenTitleText]] = Field(
+        default=None, description="按平台更新口播标题，只提交要修改的平台。空字符串清空该平台的当前标题。"
+    )
+    spoken_platform_title_candidates: Optional[dict[SpokenTitlePlatform, list[SpokenTitleText]]] = Field(
+        default=None, description="按平台追加口播标题候选，去重后保存在该平台历史中，由用户选择采用。"
+    )
     spoken_cover_variants: Optional[list[SpokenCoverInput]] = None
     selected_spoken_covers: Optional[dict[SpokenCoverRatio, Optional[str]]] = None
     spoken_text: Optional[str] = Field(default=None, description="口播朗读模式的纯文本原稿，保留播音标注和段落。")
@@ -2487,6 +2506,9 @@ class StudioArticleStore:
             "project_id": str(record.get("id") or ""),
             "title": article["title"],
             "spoken_title": article.get("spoken_title", ""),
+            "spoken_summary": article.get("spoken_summary", ""),
+            "spoken_platform_titles": article.get("spoken_platform_titles", {}),
+            "spoken_platform_title_history": article.get("spoken_platform_title_history", {}),
             "body_version_id": version_id,
             "spoken_text": reading,
             "spoken_voice_text": spoken_voice_text(reading),
@@ -3128,14 +3150,38 @@ class StudioArticleStore:
                 if payload.spoken_title is None or "\x00" in payload.spoken_title:
                     raise HTTPException(status_code=400, detail="口播标题须为有效文本")
                 titles = article.setdefault("spoken_title_history", [])
-                known = {(entry["title"] if isinstance(entry, dict) else entry).strip() for entry in titles}
-                for title_value, created_at in ((article.get("spoken_title", ""), None),
-                                                (payload.spoken_title, int(time.time()*1000))):
-                    key = title_value.strip()
-                    if key and key not in known:
-                        titles.append({"title": title_value, "created_at": created_at})
-                        known.add(key)
+                _record_spoken_titles(titles, article.get("spoken_title", ""), payload.spoken_title)
                 article["spoken_title"] = payload.spoken_title
+
+            if "spoken_summary" in fields_set:
+                if payload.spoken_summary is None or "\x00" in payload.spoken_summary:
+                    raise HTTPException(status_code=400, detail="口播简介须为有效文本")
+                if len(payload.spoken_summary.encode("utf-8")) > MAX_SOURCE_BYTES:
+                    raise HTTPException(status_code=413, detail="口播简介超过大小限制")
+                article["spoken_summary"] = payload.spoken_summary
+            if "spoken_platform_title_candidates" in fields_set:
+                if payload.spoken_platform_title_candidates is None:
+                    raise HTTPException(status_code=400, detail="请指定要添加候选标题的平台")
+                for platform, candidates in payload.spoken_platform_title_candidates.items():
+                    if not candidates:
+                        continue
+                    if any(not title.strip() or "\x00" in title for title in candidates):
+                        raise HTTPException(status_code=400, detail="口播候选标题须为有效的非空文本")
+                    previous = article.get("spoken_platform_titles", {}).get(platform, "")
+                    titles = article.setdefault("spoken_platform_title_history", {}).setdefault(platform, [])
+                    _record_spoken_titles(titles, previous, *candidates)
+            if "spoken_platform_titles" in fields_set:
+                if payload.spoken_platform_titles is None:
+                    raise HTTPException(status_code=400, detail="请指定要修改的平台标题")
+                for platform, value in payload.spoken_platform_titles.items():
+                    if "\x00" in value:
+                        raise HTTPException(status_code=400, detail="口播标题须为有效文本")
+                    previous = article.get("spoken_platform_titles", {}).get(platform, "")
+                    if previous == value:
+                        continue
+                    titles = article.setdefault("spoken_platform_title_history", {}).setdefault(platform, [])
+                    _record_spoken_titles(titles, previous, value)
+                    article.setdefault("spoken_platform_titles", {})[platform] = value
 
             reading = None
             current_body = None
@@ -3203,7 +3249,8 @@ class StudioArticleStore:
             current_title_id = self._title_variant_id(title, source_hash) if title else None
             if current_title_id and ({"title", "source_markdown", "title_variants", "selected_title_variant_id"} & fields_set
                                      or not fields_set.intersection({"spoken_text", "spoken_voice_text", "spoken_title",
-                                                                     "spoken_cover_variants", "selected_spoken_covers"})):
+                                                                     "spoken_cover_variants", "selected_spoken_covers", "spoken_summary",
+                                                                     "spoken_platform_titles", "spoken_platform_title_candidates"})):
                 title_variants.setdefault(current_title_id, {
                     "title": title,
                     "source_sha256": source_hash,

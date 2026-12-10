@@ -1372,25 +1372,19 @@ function captureRhEditorScrollState(){
 }
 function restoreRhEditorScrollState(state){
     if(!state) return;
-    const restore = () => {
-        const side = rhEditorSideScrollEl();
-        if(side) side.scrollTop = state.sideTop || 0;
-        if(rhWorkflowEditorNodeList) rhWorkflowEditorNodeList.scrollTop = state.nodeListTop || 0;
-        if(rhWorkflowEditorGraphWrap) rhWorkflowEditorGraphWrap.scrollTop = state.graphTop || 0;
-        const pop = document.getElementById('rhNodePopover');
-        const samePopover = pop && (
-            (state.popNodeId && pop.dataset.nodeId === state.popNodeId) ||
-            (state.popFieldKey && pop.dataset.fieldKey === state.popFieldKey)
-        );
-        if(samePopover){
-            const popBody = pop.querySelector('.rh-popover-body');
-            if(popBody) popBody.scrollTop = state.popBodyTop || 0;
-        }
-    };
-    requestAnimationFrame(() => {
-        restore();
-        requestAnimationFrame(restore);
-    });
+    const side = rhEditorSideScrollEl();
+    if(side) side.scrollTop = state.sideTop || 0;
+    if(rhWorkflowEditorNodeList) rhWorkflowEditorNodeList.scrollTop = state.nodeListTop || 0;
+    if(rhWorkflowEditorGraphWrap) rhWorkflowEditorGraphWrap.scrollTop = state.graphTop || 0;
+    const pop = document.getElementById('rhNodePopover');
+    const samePopover = pop && (
+        (state.popNodeId && pop.dataset.nodeId === state.popNodeId) ||
+        (state.popFieldKey && pop.dataset.fieldKey === state.popFieldKey)
+    );
+    if(samePopover){
+        const popBody = pop.querySelector('.rh-popover-body');
+        if(popBody) popBody.scrollTop = state.popBodyTop || 0;
+    }
 }
 function withRhEditorScrollPreserved(callback){
     const scrollState = captureRhEditorScrollState();
