@@ -67,6 +67,7 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
         cls.startup_events = []
         cls.startup_api_delay_seconds = 0.12
         cls.startup_resource_delay_seconds = 0.65
+        cls.startup_resource_gate = None
         cls.startup_model_options_delay_seconds = 0.24
 
         class Handler(SimpleHTTPRequestHandler):
@@ -131,7 +132,11 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
                     return
                 if path == "/api/__fixture_slow_startup.png":
                     self._startup_event(path, "request")
-                    time.sleep(cls.startup_resource_delay_seconds)
+                    gate = cls.startup_resource_gate
+                    if gate is None:
+                        time.sleep(cls.startup_resource_delay_seconds)
+                    else:
+                        gate.wait(20)
                     self._startup_event(path, "response")
                     body = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000b49444154789c636000020000050001a5f645400000000049454e44ae426082")
                     self.send_response(200)
@@ -834,7 +839,10 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
         }]
         type(self).model_capabilities_payload = {"schema_version": 1, "providers": [], "options": []}
         type(self).startup_api_delay_seconds = 0.22
-        type(self).startup_resource_delay_seconds = 0.65
+        gate = threading.Event()
+        type(self).startup_resource_gate = gate
+        self.addCleanup(setattr, type(self), "startup_resource_gate", None)
+        self.addCleanup(gate.set)
         type(self).startup_probe_active = True
         probe = """window.__apiStartupProbe={started:performance.now(),fetches:[]};
           const nativeFetch=window.fetch.bind(window);
@@ -851,6 +859,7 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
             self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.port}/static/api-settings.html?startup_probe=1"})
             self.wait_for(lambda: self.evaluate("Number.isFinite(window.__apiStartupProbe?.ready)"),
                           "API 设置未在 providers 与能力目录读取后进入可编辑状态", timeout=12)
+            gate.set()
             self.wait_for(lambda: self.evaluate("Number.isFinite(window.__apiStartupProbe?.load)"),
                           "隔离慢资源没有完成 load", timeout=12)
             observed = json.loads(self.evaluate("JSON.stringify({...window.__apiStartupProbe,ready:window.__apiStartupProbe.markReady()&&window.__apiStartupProbe.ready})"))
@@ -871,7 +880,6 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
                 "provider_request_ms": round(requests["/api/providers"]["request"] - observed["started"], 1),
                 "catalog_request_ms": round(requests["/api/model-capabilities"]["request"] - observed["started"], 1),
                 "provider_catalog_request_count": len(core),
-                "slow_resource_delay_s": type(self).startup_resource_delay_seconds,
             }, sort_keys=True))
         finally:
             if installed.get("identifier"):
@@ -1646,9 +1654,24 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
         self.assertFalse(self.frame_evaluate("!!document.querySelector('[data-rh-field-upload=\"2::audio\"]')"), '已有媒体应先删除再显示上传入口')
         self.assertEqual(self.frame_evaluate("document.querySelector('[data-rh-clear=\"2::audio\"]').textContent.trim()"), '', '清空应为标题栏图标')
         self.assertEqual(self.frame_evaluate("document.querySelectorAll('[data-rh-field-row=\"10::value\"] .smart-popover').length"), 0, '二选一不应再套浮层')
-        self.frame_evaluate("(()=>{const list=document.querySelector('.rh-ai-app-param-list');list.scrollTop=list.scrollHeight;window.__aiAppStable={list,text:document.querySelector('textarea[data-rh-param=\"6::value\"]'),top:list.scrollTop};document.querySelector('[role=switch][data-capability-param=\"10::value\"]').click();return true;})()")
+        self.assertTrue(self.frame_evaluate("""(async()=>{
+            await document.fonts.ready;
+            const list=document.querySelector('.rh-ai-app-param-list');
+            const control=list.querySelector('[role=switch][data-capability-param="10::value"]');
+            control.scrollIntoView({block:'nearest'});
+            await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+            window.__aiAppStable={list,text:list.querySelector('textarea[data-rh-param="6::value"]'),top:list.scrollTop};
+            control.click();
+            return window.__aiAppStable.top>0;
+        })()"""), "必须从已滚动的参数列表选择开关")
         self.wait_for(lambda: any(n.get('id')=='voice-app' and n.get('runSettings',{}).get('rhParams',{}).get('10::value',{}).get('value') is True for n in self.canvas['nodes']), "原地选择没有保存布尔值")
-        self.assertTrue(self.frame_evaluate("window.__aiAppStable.list===document.querySelector('.rh-ai-app-param-list') && window.__aiAppStable.text===document.querySelector('textarea[data-rh-param=\"6::value\"]') && Math.abs(window.__aiAppStable.top-window.__aiAppStable.list.scrollTop)<2"), '选择不应重建字段或重置滚动')
+        snapshot=self.frame_evaluate("""(()=>{
+            const old=window.__aiAppStable,list=document.querySelector('.rh-ai-app-param-list');
+            return {sameList:old.list===list,sameText:old.text===list.querySelector('textarea[data-rh-param="6::value"]'),
+                before:old.top,after:list.scrollTop};
+        })()""")
+        self.assertTrue(snapshot["sameList"] and snapshot["sameText"],snapshot)
+        self.assertAlmostEqual(snapshot["before"],snapshot["after"],delta=1,msg=str(snapshot))
         self.frame_evaluate("(()=>{const select=document.querySelector('select[data-capability-param=\"11::mode\"]');select.value='c';select.dispatchEvent(new Event('change',{bubbles:true}));const count=document.querySelector('input[type=number][data-capability-param=\"12::count\"]');count.value='4';count.dispatchEvent(new Event('input',{bubbles:true}));return true;})()")
         self.wait_for(lambda: any(n.get('id')=='voice-app' and n.get('runSettings',{}).get('rhParams',{}).get('11::mode',{}).get('value')=='c' and n.get('runSettings',{}).get('rhParams',{}).get('12::count',{}).get('value')==4 for n in self.canvas['nodes']), "枚举与数值未通过共享参数链保存精确值")
         self.assertTrue(self.frame_evaluate("window.__aiAppStable.text===document.querySelector('textarea[data-rh-param=\"6::value\"]') && Math.abs(window.__aiAppStable.top-window.__aiAppStable.list.scrollTop)<2"), '其他参数输入也不应重建表单')
