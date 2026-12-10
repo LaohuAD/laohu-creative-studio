@@ -501,3 +501,11 @@ class MotionLibraryTests(unittest.TestCase):
             self.assertIn(f"PUT http://testserver{API}/preferences", guide.text)
             self.assertIn('{"preference_prompt": "..."}', guide.text)
             self.assertIn("默认必须读取并遵循" if lang == "zh" else "read and apply", guide.text)
+            prompt = self.client.get(path.removesuffix(".md"), params={"module": "motion", "lang": lang}).json()
+            context = self.client.get(prompt["context_url"]).json()
+            rule = "每完成并自查一项成果，立即" if lang == "zh" else "each completed and checked item immediately"
+            for content in (prompt["text"], context["instruction"], guide.text):
+                self.assertIn(rule, content)
+                self.assertIn("工作台「素材库」" if lang == "zh" else "workbench media library", content)
+            for option in ("--stage", "--preview", "--publish"):
+                self.assertIn(option, guide.text)

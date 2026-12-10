@@ -238,6 +238,8 @@ class ModelCapabilityTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTes
 
     def test_ai_money_text_variants_share_a_family_without_changing_model_ids(self):
         provider = next(item for item in main.load_api_providers() if item.get("id") == "ai-money")
+        # Older saved workspaces can still select this ID after it leaves the upstream directory.
+        provider["chat_models"] = list(dict.fromkeys([*provider["chat_models"], "bytedance/doubao-seed-2.0-code"]))
         catalog = main.MODEL_CAPABILITY_REGISTRY.build_catalog([provider])
         runtime_provider = catalog["providers"][0]
         variants = [

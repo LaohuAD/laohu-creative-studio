@@ -1140,6 +1140,9 @@ function renderMiniCanvasPreview(target = previewCard, large = false){
     const resultHtml = runResult
         ? `<div class="mini-result"><img src="${escapeAttr(runResult)}" onclick="openImagePreview('${escapeAttr(runResult)}')"><div class="run-status">${tr('comfy.runSuccess')}</div></div>`
         : `<div class="preview-empty" style="padding:18px 10px">${tr('comfy.resultHere')}</div>`;
+    const sameWorkflow = target.dataset.miniWorkflow === selectedName;
+    const listTop = sameWorkflow ? target.querySelector('.mini-settings-list')?.scrollTop : 0;
+    target.dataset.miniWorkflow = selectedName;
     target.style.display = 'block';
     target.innerHTML = `
         <div id="miniCanvas" class="mini-canvas ${large ? 'large' : ''}">
@@ -1188,6 +1191,7 @@ function renderMiniCanvasPreview(target = previewCard, large = false){
             </div>
         </div>
     `;
+    if(listTop) target.querySelector('.mini-settings-list').scrollTop = listTop;
     bindMiniCanvas();
     refreshIcons();
 }

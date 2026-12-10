@@ -84,6 +84,22 @@ def _profile_fixture(profile):
         for key, spec in (profile.get("parameters") or {}).items()
         if str(spec.get("level") or "optional").lower() != "advanced"
     }
+    model = profile.get("model_id")
+    if "custom_subtitle_url" in parameters:
+        parameters["custom_subtitle_url"] = "https://media.invalid/dialogue.srt"
+    if model == "mai-transcribe-2.5":
+        parameters["response_format"] = "verbose_json"
+    elif model == "typesafe/jev-1.13":
+        parameters["questions"] = '{"route":{"type":"choice","instructions":"Choose a team","criteria":{"sales":"Purchases","service":"Repairs"}}}'
+    elif model == "qwen/qwen3-tts-1.7b":
+        parameters.pop("reference_text", None)
+    elif model == "mureka-v9.5-song":
+        parameters.pop("reference_mode", None)
+        parameters.pop("styles", None)
+    elif model == "mureka-v9.5-soundtrack":
+        inputs["source_video"] = ["asset://dry-run-video"]
+        input_counts["source_video"] = input_roles["source_video"] = 1
+        parameters.update(audio_start=0, audio_end=3000)
     return inputs, input_counts, input_roles, parameters
 
 

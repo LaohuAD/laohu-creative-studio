@@ -1,5 +1,8 @@
 """laohu 新协议的参数组合校验与 MiniMax V2 请求编码。"""
 from copy import deepcopy
+import json
+from urllib.parse import urlsplit
+import re
 
 
 SEEDANCE_25_MODELS = {
@@ -14,12 +17,200 @@ MINIMAX_WORKFLOW_MODELS = {
     for suffix in ("", "-token")
 } | {"minimax-h3-comfyui-wuxi", "minimax-h3-comfyui-wenxi"}
 HEYGEN_AVATAR_MODELS = {"heygen-avatar-6", "heygen-avatar-6-turbo"}
+MAGI_VIDEO_MODELS = {"magi-2", "magi-2-global"}
+VIVIX_VIDEO_MODELS = {"vivix-w1.2-global" + suffix for suffix in ("", "-fast", "-ultrafast", "-auto")}
+PIXVERSE_MAX_MODELS = {f"pixverse-v6-max-{region}{mode}" for region in ("", "global-") for mode in ("t2v", "i2v")}
+H3_REFERENCE_WORKFLOWS = {f"minimax-h3-comfyui-{variant}" for variant in ("wuxia-1440p", "ref-768p", "turbo-1mp")}
+COMFY_VIDEO_UPSCALERS = {"comfyui-flashvsr-plus-2k", "comfyui-relayvsr-x2"}
+AUTO_MODE_VIDEO_MODELS = MAGI_VIDEO_MODELS | VIVIX_VIDEO_MODELS
+DECEMBER_VIDEO_GENERATORS = AUTO_MODE_VIDEO_MODELS | PIXVERSE_MAX_MODELS | H3_REFERENCE_WORKFLOWS
+DECEMBER_VIDEO_MODELS = DECEMBER_VIDEO_GENERATORS | COMFY_VIDEO_UPSCALERS
+NATIVE_REFERENCE_VIDEO_MODELS = DECEMBER_VIDEO_GENERATORS | MINIMAX_WORKFLOW_MODELS | {"minimax-h3-comfyui-max"}
+DECEMBER_IMAGE_MODELS = {
+    "Anima-base-t2i", "Anima-v1-t2i", "moss-image", "moss-image-jc", "recraft-v2", "qwen-image-global-2.1",
+    "flux-3.1-image", "ideogram-v4.6", "ideogram-v4.6-edit",
+    "comfyui-ben3-background-removal", "comfyui-rmbg3-background-removal",
+    "comfyui-kandinsky-imagesr-2",
+}
+
+
+def validate_december_image(model, parameters, counts):
+    if model in {"ideogram-v4.6", "ideogram-v4.6-edit"}:
+        if parameters.get("quality") == "very_low" and parameters.get("resolution") == "4k":
+            raise ValueError("Ideogram 的 very_low 质量仅支持 1k 或 2k")
+    if model == "ideogram-v4.6-edit" and parameters.get("mask_url"):
+        mask = urlsplit(str(parameters["mask_url"]))
+        if mask.scheme not in {"http", "https"} or not mask.hostname:
+            raise ValueError("Ideogram 蒙版需要可访问的图片 URL")
+        if counts.get("image", 0) > 4:
+            raise ValueError("Ideogram 使用蒙版时可传一张待编辑原图和最多三张参考图")
+
+
+def documented_image_body(model, prompt, references, parameters, aspect_ratio="", resolution="", *, before_upload=False, quality=""):
+    from model_capabilities import ai_money_profile_from_model_id
+    from studio_model_evaluation import validate_parameter_value
+
+    profile = ai_money_profile_from_model_id(model, "image_generation")
+    inputs, specs, mapping = profile["inputs"], profile["parameters"], profile["request_mapping"]
+    ref = inputs.get("reference", {})
+    minimum, maximum = ref.get("min", 0), ref.get("max", 0)
+    if not minimum <= len(references) <= maximum:
+        raise ValueError(f"{model} 的图片输入数量须为 {minimum}–{maximum}")
+    if model == "flux-3.1-image":
+        for url in references:
+            local = before_upload and (url.startswith(("data:", "file://")) or "://" not in url)
+            if not local and not url.startswith("https://"):
+                raise ValueError("FLUX 3.1 参考图需为公开 HTTPS 地址")
+    text = str(prompt or "")
+    prompt_spec = inputs.get("prompt", {})
+    if not prompt_spec and text.strip():
+        raise ValueError(f"{model} 不接受提示词")
+    if prompt_spec.get("min") and not text.strip():
+        raise ValueError(f"{model} 需要提示词")
+    if prompt_spec.get("max_chars") and len(text) > prompt_spec["max_chars"]:
+        raise ValueError(f"{model} 提示词最多 {prompt_spec['max_chars']} 个字符")
+
+    # The normal path already maps keys. Older callers supply separate fields.
+    fields = {mapping[key]: key for key in specs}
+    flat = {}
+    for key, value in (parameters or {}).items():
+        if key == "metadata" and isinstance(value, dict):
+            flat.update({f"metadata.{name}": item for name, item in value.items()})
+        else:
+            flat[key] = value
+    if parameters is None:
+        for key, value in (("aspect_ratio", aspect_ratio), ("resolution", resolution), ("quality", quality if quality != "auto" else "")):
+            if value:
+                flat[mapping.get(key, key)] = value
+    body = {"model": model}
+    if text.strip():
+        body["prompt"] = text
+    if references:
+        body["images"] = references
+    semantic = {}
+    for path, item in flat.items():
+        key = fields.get(path)
+        if key is None or validate_parameter_value(specs[key], item):
+            raise ValueError(f"{model} 不支持该字段或取值：{path}")
+        semantic[key] = item
+        if path.startswith("metadata."):
+            body.setdefault("metadata", {})[path.removeprefix("metadata.")] = item
+        else:
+            body[path] = item
+    validate_december_image(model, semantic, {"image": len(references)})
+    return body
+
+SEED_AUDIO_VARIANTS = {
+    prefix + "-seed-audio-1.5" + suffix: mode
+    for prefix in ("doubao", "dola")
+    for suffix, mode in (("", "generation"), ("-video-voice-over", "voice_over"),
+                         ("-video-dubbing", "dubbing"), ("-separation", "separation"))
+}
+
+
+def validate_seed_audio(model, parameters, counts, prompt=None):
+    mode = SEED_AUDIO_VARIANTS[model]
+    meta = parameters.get("metadata", parameters)
+    images, videos, audios = (counts.get(kind, 0) for kind in ("image", "video", "audio"))
+    if mode == "generation" and (videos or images > 1 or audios > 6 or (images and audios)):
+        raise ValueError("Seed Audio 音频生成可使用一张参考图，或最多六条音色参考录音。")
+    if mode == "voice_over" and (videos != 1 or images or audios > 6):
+        raise ValueError("视频配音需要一个源视频，可另接最多六条音色参考录音。")
+    if mode == "dubbing" and (videos != 1 or audios or images or str(prompt or "").strip()):
+        raise ValueError("视频翻配只接受一个源视频，不接受提示词、图片或音色参考。")
+    if mode == "separation" and (audios != 1 or images or videos):
+        raise ValueError("音频分轨需要且只接受一条混合录音。")
+    if mode != "dubbing" and prompt is not None and not str(prompt).strip():
+        raise ValueError("请填写要生成的内容、完整配音台词或要分离的音轨。")
+    if mode == "generation" and prompt is not None and len(prompt) > 5000:
+        raise ValueError("Seed Audio 音频生成提示词最多 5000 个字符。")
+    if meta.get("format") == "ogg_opus" and str(meta.get("sample_rate", 44100)) != "48000":
+        raise ValueError("ogg_opus 格式需要 48000 Hz 采样率。")
+    subtitle = meta.get("custom_subtitle_url")
+    if subtitle and (urlsplit(subtitle).scheme not in ("http", "https") or not urlsplit(subtitle).netloc):
+        raise ValueError("请填写可公开访问的 SRT 字幕网址。")
+
+
+def seed_audio_body(model, prompt, images, videos, audios, parameters):
+    mode = SEED_AUDIO_VARIANTS[model]
+    validate_seed_audio(model, parameters, {"image": len(images), "video": len(videos), "audio": len(audios)}, prompt)
+    meta = dict(parameters.get("metadata") or {})
+    for url in [*images, *videos, *audios]:
+        parsed = urlsplit(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError("Seed Audio 素材需要可公开访问的 HTTP(S) 网址。")
+    body = {"model": model, "metadata": meta}
+    if mode == "dubbing":
+        if not meta.get("target_language"):
+            raise ValueError("视频翻配需要选择目标语言。")
+    else:
+        body["prompt"] = prompt
+    if "sample_rate" in meta:
+        meta["sample_rate"] = str(meta["sample_rate"])
+    if images:
+        body["images"] = images
+    if videos:
+        meta["video_url"] = videos[0]
+    if audios:
+        meta["audio_urls"] = audios
+    return body
+
+
+def seed_audio_output_items(raw, model):
+    """Read result fields only. Keep the provider's stem order and attach its labels."""
+    data = raw.get("data", raw)
+    if not isinstance(data, dict):
+        return []
+    nested = data.get("data") or {}
+    content = (nested.get("content") if isinstance(nested, dict) else None) or data.get("content") or {}
+    if not isinstance(content, dict):
+        content = {}
+    stems = {item["audio_url"]: item for item in content.get("stems") or []
+             if isinstance(item, dict) and isinstance(item.get("audio_url"), str)}
+    candidates = list(content.get("audio_urls") or []) if isinstance(content.get("audio_urls"), list) else []
+    candidates.extend(stems)
+    candidates.append(content.get("audio_url"))
+    if SEED_AUDIO_VARIANTS.get(model) != "dubbing":
+        candidates.append(data.get("result_url"))
+    items = []
+    seen = set()
+    for url in candidates:
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")) or url in seen:
+            continue
+        seen.add(url)
+        stem = stems.get(url, {})
+        items.append({"url": url, "kind": "audio", **{key: stem[key] for key in ("role", "label") if stem.get(key)}})
+    return items
 
 
 def validate_parameters(model, parameters, counts=None, roles=None, metadata=None, prompt=None):
     p = parameters or {}
     counts, roles, metadata = counts or {}, roles or {}, metadata or {}
+    if model in DECEMBER_VIDEO_MODELS:
+        validate_december_video(model, p, counts, prompt)
+    if model in DECEMBER_IMAGE_MODELS:
+        validate_december_image(model, p, counts)
+    if model in SEED_AUDIO_VARIANTS:
+        validate_seed_audio(model, p, counts, prompt)
+    if model == "doubao-seed-audio-1.0":
+        images, audio = counts.get("image", 0), counts.get("audio", 0)
+        if images > 1 or audio > 3 or counts.get("video"):
+            raise ValueError("Seed Audio 1.0 支持一张参考图或最多三条参考音频，不接受视频。")
+        if sum(map(bool, (images, audio, str(p.get("metadata", p).get("speaker") or "").strip()))) > 1:
+            raise ValueError("参考图、参考音频与预设音色互斥，请选择一种。")
+        if prompt is not None and (not str(prompt).strip() or not 5 <= len(str(prompt)) <= 2048):
+            raise ValueError("Seed Audio 1.0 提示词需要 5–2048 个字符。")
     validate_november_parameters(model, p, counts, roles, metadata, prompt)
+    if model.startswith("mureka-v9.5-") and counts:
+        validate_mureka_95(model, p, counts)
+    if model == "mai-transcribe-2.5" and (p.get("diarize") or p.get("timestamp_granularity")) and p.get("response_format") != "verbose_json":
+        raise ValueError("时间戳和说话人标注需要 verbose_json 返回格式")
+    if model == "typesafe/jev-1.13":
+        decision_questions(p.get("questions"))
+    if model == "qwen/qwen3-tts-1.7b" and counts:
+        has_reference = bool(counts.get("audio") or roles.get("reference_audio"))
+        if (has_reference and p.get("voice")) or (p.get("reference_text") and not has_reference):
+            raise ValueError("预置音色与参考录音互斥；录音原文仅用于参考录音")
     if model.startswith('laohu-image-g-v2.5-') and not model.endswith('lowprice'):
         fmt = p.get('output_format', 'png')
         if 'output_compression' in p and fmt == 'png':
@@ -54,6 +245,41 @@ def validate_parameters(model, parameters, counts=None, roles=None, metadata=Non
                 raise ValueError('续写起点必须小于源音频时长')
 
 
+def decision_questions(value):
+    try:
+        questions = json.loads(value or "")
+    except (ValueError, TypeError) as exc:
+        raise ValueError("结构化问题须填写 JSON 对象") from exc
+    if not isinstance(questions, dict) or not questions or not all(isinstance(item, dict) for item in questions.values()):
+        raise ValueError("结构化问题须包含至少一个具名问题对象")
+    return questions
+
+
+def validate_mureka_95(model, params, counts):
+    has_prompt = bool(counts.get("text") or counts.get("prompt"))
+    audio, video, image = (counts.get(kind, 0) for kind in ("audio", "video", "image"))
+    if model == "mureka-v9.5-song":
+        lyrics = bool(str(params.get("lyrics") or "").strip())
+        if not (has_prompt or lyrics):
+            raise ValueError("歌曲需要创作说明或歌词")
+        if (params.get("gender") and not lyrics) or (params.get("styles") and lyrics):
+            raise ValueError("人声性别适用于已有歌词的歌曲，曲风预设适用于由描述写词的歌曲")
+        if params.get("reference_mode") and not audio:
+            raise ValueError("参考模式需要连接一段参考音频")
+        if params.get("reference_mode") == "melody" and (has_prompt or not lyrics or params.get("styles")):
+            raise ValueError("参考旋律演唱时请填写歌词并清空创作说明和曲风")
+    elif model == "mureka-v9.5-instrumental":
+        if has_prompt == bool(audio):
+            raise ValueError("纯音乐需要一段创作说明或一段参考纯音乐，二选一")
+    elif model == "mureka-v9.5-soundtrack":
+        if image + video != 1 or audio:
+            raise ValueError("画面配乐需要一张图片或一段视频")
+        start, end = params.get("audio_start"), params.get("audio_end")
+        if start is not None or end is not None:
+            if not video or start is None or end is None or end - start < 3000:
+                raise ValueError("视频片段配乐需要同时设置起止毫秒数，片段至少 3 秒")
+
+
 def minimax_h3_body(prompt, images, videos, audios, parameters):
     p = deepcopy(parameters or {})
     audio_role = p.pop('audio_role', 'reference_audio')
@@ -72,10 +298,91 @@ def minimax_h3_body(prompt, images, videos, audios, parameters):
     return {'model':'MiniMax-H3', 'content':content, **p}
 
 
+def validate_december_video(model, parameters, counts, prompt):
+    images, videos, audios = (counts.get(kind, 0) for kind in ("image", "video", "audio"))
+    if model in COMFY_VIDEO_UPSCALERS:
+        if videos != 1 or images or audios or (prompt or "").strip():
+            raise ValueError("视频超分只接受一条源视频")
+        return
+    if prompt is not None and not prompt.strip():
+        raise ValueError("视频生成需要提示词")
+    if model in AUTO_MODE_VIDEO_MODELS:
+        magi = model in MAGI_VIDEO_MODELS
+        if images > (10 if magi else 8) or max(videos, audios) > (5 if magi else 4):
+            raise ValueError("参考素材数量超出模型上限")
+        mode = _parameter(parameters, "generation_type")
+        if mode == "text" and (images or videos or audios):
+            raise ValueError("文生视频模式只接受提示词")
+        if mode == "frame" and (not 1 <= images <= 2 or videos or audios):
+            raise ValueError("首尾帧模式需要 1–2 张图片，不接受视频或音频")
+        if mode == "reference" and not (images or videos or audios):
+            raise ValueError("参考生成模式需要图片、视频或音频")
+        if magi and prompt and len(prompt) > 15000:
+            raise ValueError("MAGI-2 提示词最多 15000 个字符")
+    if model in PIXVERSE_MAX_MODELS:
+        expected_images = int(model.endswith("-i2v"))
+        if images != expected_images or videos or audios:
+            raise ValueError("PixVerse 图生视频需要一张首帧，文生视频只接受提示词")
+    if model in H3_REFERENCE_WORKFLOWS:
+        required = int(model.endswith("wuxia-1440p"))
+        maximum = 6 if model.endswith("turbo-1mp") else 9
+        if not required <= images <= maximum or videos or audios > 3:
+            raise ValueError(f"该 H3 工作流支持 {required}–{maximum} 张图片、最多 3 段音频，不接受参考视频")
+        for kind, index in re.findall(r"<(Picture|Audio) (\d+)>", prompt or ""):
+            if not 1 <= int(index) <= (images if kind == "Picture" else audios):
+                raise ValueError(f"<{kind} {index}> 没有对应的参考素材")
+
+
+def december_video_parameters(model, mapped, legacy, seconds):
+    """Check the final wire parameters against the same profile used by the picker."""
+    from model_capabilities import ai_money_profile_from_model_id
+    from studio_model_evaluation import validate_parameter_value
+
+    profile = ai_money_profile_from_model_id(model, "video_generation")
+    specs = profile["parameters"]
+    fields = {spec["source_field"]: spec for spec in specs.values()}
+    if mapped is None:
+        supplied = {profile["request_mapping"].get(key, key): value for key, value in legacy.items()
+                    if value is not None and value != ""}
+    else:
+        supplied = {}
+        for path, value in mapped.items():
+            if path == "metadata" and isinstance(value, dict):
+                supplied.update({f"metadata.{key}": item for key, item in value.items()})
+            else:
+                supplied[path] = value
+    if "duration" in specs:
+        supplied.setdefault("seconds", seconds)
+    result = {}
+    for path, value in supplied.items():
+        spec = fields.get(path)
+        # The native API expects seconds as a decimal string.
+        if path == "seconds" and isinstance(value, str) and value.isdecimal():
+            value = int(value)
+        if spec is None or validate_parameter_value(spec, value):
+            raise ValueError(f"{model} 不支持该字段或取值：{path}")
+        if "omit_if_value" in spec and value == spec["omit_if_value"]:
+            continue
+        if path.startswith("metadata."):
+            result.setdefault("metadata", {})[path.removeprefix("metadata.")] = value
+        else:
+            result[path] = value
+    return result
+
+
 def native_video_body(model, prompt, seconds, images, videos, audios, parameters):
     """Exact November contracts that do not use the legacy common video envelope."""
     p = deepcopy(parameters or {})
     normalized_model = str(model or "").strip().lower()
+    if model in COMFY_VIDEO_UPSCALERS:
+        metadata = {"video_url": list(videos)}
+        if model == "comfyui-relayvsr-x2":
+            detail = _parameter(p, "detail")
+            if detail is not None:
+                metadata["detail"] = detail
+        return {"model": model, "metadata": metadata}
+    if SEED_AUDIO_VARIANTS.get(normalized_model) == "dubbing":
+        return seed_audio_body(model, prompt, images, videos, audios, p)
     video_url_upscalers = {
         "vosr2-video-upscale", "flashvsr_video_upscale", "fashvsr_video_upscale",
         "fashvsr-video-upscale",
@@ -129,7 +436,7 @@ def native_video_body(model, prompt, seconds, images, videos, audios, parameters
             body["prompt"] = prompt
         return body
 
-    if model in MINIMAX_WORKFLOW_MODELS or model == "minimax-h3-comfyui-max":
+    if model in NATIVE_REFERENCE_VIDEO_MODELS:
         if videos and model == "minimax-h3-comfyui-max":
             raise ValueError("MiniMax H3 ComfyUI Max 不接受参考视频")
         body = {"model": model, "prompt": prompt, "seconds": str(_parameter(p, "seconds", "duration", default=seconds))}

@@ -84,6 +84,18 @@ class CanvasPricingTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTestC
         self.assertTrue(client.post.call_args.args[0].endswith('/v1/music/generations/estimate'))
         self.assertEqual(client.post.call_args.kwargs['json']['model'], 'suno')
 
+    async def test_seed_audio_estimate_includes_video_and_ordered_voices(self):
+        model = 'dola-seed-audio-1.5-video-voice-over'
+        provider = {'id': 'ai-money', 'enabled': True, 'audio_models': [model]}
+        video = 'https://media.example/talk.mov'
+        voices = [f'https://media.example/voice-{i}.mp3' for i in range(6)]
+        with patch.object(main, 'get_api_provider_exact', return_value=provider):
+            data, client, _, _ = await self.quote(self.payload(node_type='audio_generation',
+                model_id=model, parameters={}, inputs={'prompt': '欢迎回来。', 'source_video': [video], 'reference_audio': voices}))
+        self.assertTrue(data['estimate_available'], data)
+        self.assertTrue(client.post.call_args.args[0].endswith('/v1/audio/generations/estimate'))
+        self.assertEqual(client.post.call_args.kwargs['json']['metadata'], {'video_url': video, 'audio_urls': voices})
+
     async def test_suno_only_sends_custom_inputs_in_custom_lyrics_mode(self):
         values = {'style': 'Chamber jazz', 'title': 'Quiet Night', 'negative_tags': 'metal'}
         for custom in (False, True):
@@ -99,6 +111,21 @@ class CanvasPricingTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTestC
         self.assertTrue(data['estimate_available'])
         self.assertTrue(client.post.call_args.args[0].endswith('/v1/audio/generations/estimate'))
         self.assertEqual(client.post.call_args.kwargs['json']['prompt'], 'A blue ceramic teapot')
+
+    async def test_seed_audio_10_quote_sends_image_or_all_three_recordings(self):
+        model = 'doubao-seed-audio-1.0'
+        image = 'https://media.example/shore.jpg'
+        voices = [f'https://media.example/voice-{i}.wav' for i in range(3)]
+        for inputs, expected in [({'reference': [image]}, {'images': [image]}),
+                                 ({'reference_audio': voices}, {'audio_urls': voices})]:
+            result, client, _, _ = await self.quote(self.payload(node_type='audio_generation', model_id=model,
+                inputs={'prompt': 'Waves breaking at dusk', **inputs}, parameters={'format': 'pcm'}))
+            self.assertTrue(result['estimate_available'], result)
+            sent = client.post.call_args.kwargs['json']
+            self.assertEqual(sent['metadata']['format'], 'pcm')
+            self.assertNotIn('format', sent)
+            for key, value in expected.items():
+                self.assertEqual((sent if key == 'images' else sent['metadata'])[key], value)
 
     async def test_local_reference_is_not_uploaded_or_sent_to_supplier(self):
         with patch("canvas_pricing.laohu_price_cards", new=AsyncMock(return_value={})):

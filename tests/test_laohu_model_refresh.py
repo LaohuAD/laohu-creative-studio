@@ -7,11 +7,14 @@ from model_capabilities import ai_money_profile_from_model_id, ModelCapabilityEr
 
 class LaohuModelRefreshTests(unittest.TestCase):
     def test_image_profiles_have_model_specific_fields(self):
-        for model,refs in [('flux-3-image-i2i',10),('krea-v3-i2i',8),('laohu-image-muse',9),('laohu-image-hy-v3.5-preview',5),('moss-image',1)]:
+        for model,refs in [('flux-3-image-i2i',10),('krea-v3-i2i',8),('laohu-image-muse',9),('laohu-image-hy-v3.5-preview',5)]:
             with self.subTest(model=model):
                 profile=ai_money_profile_from_model_id(model,'image_generation')
                 self.assertEqual(profile['inputs']['reference']['max'],refs)
                 self.assertEqual(profile['platform']['endpoint'],'/v1/image/generations')
+        moss = ai_money_profile_from_model_id('moss-image', 'image_generation')
+        self.assertEqual(set(moss['inputs']), {'prompt'})
+        self.assertNotIn('reference', moss['request_mapping'])
         low=ai_money_profile_from_model_id('laohu-image-g-v2.6-lowprice','image_generation')
         self.assertEqual(low['parameters']['resolution']['options'],['1k','2k','4k'])
         self.assertEqual(low['parameters']['quality']['options'],['auto','low','medium','high','xhigh','max'])

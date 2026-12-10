@@ -654,6 +654,34 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
             report["themePanelLanguages"] = theme_panel_languages
         return report
 
+    def test_prompt_library_keeps_latest_scroll_through_consecutive_selections(self):
+        self.navigate("assets", "light", 1440)
+        result = self.evaluate("""(async()=>{
+            activeTab='prompts';
+            activePromptLibraryId='scroll-fixture';
+            promptLibrary={libraries:[{id:activePromptLibraryId,name:'滚动测试',items:Array.from(
+                {length:60},(_,i)=>({id:'p'+i,name:'条目'+i,positive:'提示词'+i})),categories:[]}]};
+            render();
+            const pane=()=>root.querySelector('.content-scroll');
+            const click=id=>root.querySelector('[data-prompt-row='+id+']').click();
+            root.querySelector('[data-prompt-row=p40]').scrollIntoView({block:'center'});
+            const first=pane().scrollTop;
+            click('p40');
+            const afterFirst=pane().scrollTop;
+            pane().scrollTop+=12;
+            const latest=pane().scrollTop;
+            click('p41');
+            await new Promise(requestAnimationFrame);
+            return {first,afterFirst,latest,final:pane().scrollTop,selected:selectedPromptId,
+                    detail:root.querySelector('.detail-scroll').textContent};
+        })()""")
+        self.assertGreater(result['first'],0,result)
+        self.assertEqual(result['afterFirst'],result['first'],result)
+        self.assertGreater(result['latest'],result['first'],result)
+        self.assertEqual(result['final'],result['latest'],result)
+        self.assertEqual(result['selected'],'p41')
+        self.assertIn('提示词41',result['detail'])
+
     def test_shared_brand_theme_and_interaction_states_across_product_pages(self):
         selected_backgrounds = {theme: set() for theme in ("light", "dark")}
         card_previews = {theme_id: {} for theme_id in THEME_IDENTITIES}

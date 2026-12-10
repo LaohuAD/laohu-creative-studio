@@ -321,11 +321,15 @@ python canvas_cli.py status CANVAS_ID COMMAND_ID
 
 动画模型配置图为 `motion-settings`。按用户指定用途选择已连接的来源节点，查询原任务取得共享结果。用户要求把素材加入本片时，对 `/api/studio/motion/projects/{project_id}/inputs` 提交一个已有的 `asset_id` 或 `result_id`。工作台会显示该素材，何时出现在画面或声音中由本片时间线决定。
 
+制作中收到本片的图片、录屏、音频和文稿，就通过工作台「导入原始素材」放入本片素材库。每项成果自查后，在「制作进度」对应步骤登记并核对实际文件：按镜头查看关键帧和分段动画，在字幕步骤查看字幕，在配音、音乐、音效和混音步骤试听对应内容。剪辑采用的素材关联到实际使用的片段和时段。
+
 ## 公众号文章历史版本 API
+
+公众号正文配图优先在 img.src 使用共享接口返回的图片地址（同源受管地址写成完整 HTTP(S) 地址），并在 media_refs 记录对应 asset_id 或 result_id。保留清晰原图供预览和导出。工作台「复制正文」会在剪贴板副本中将超过 1 MiB 的内嵌或受管静态 PNG/JPEG 压至单张 1 MiB 以内。Agent 自行准备粘贴用 HTML 时也采用这一目标，检查图中文字可读性和透明背景。动图保留动画，微信拒收时可在编辑器中上传原文件。1 MiB 是工作台的兼容目标，微信草稿保存结果须在微信端核实。
 
 两个板块共用左侧的正文版本列表和当前 body_version_id。选择 V2，两边都读取 V2。制作公众号排版时，用所选主题将段落、原有小标题和重点做成可粘贴的内联 HTML；念词相同，朗读用的重音括号、停顿和语调符号只放在 spoken_text。排版预览、复制和导出均取同版 body_html；朗读模式使用 spoken_text，AI 配音或声音克隆的实际朗读字段使用 spoken_voice_text，音色和参考音频按所选模型 Schema 提交。配音净稿省去重音括号、停顿斜杠及 ↗ ↘ ↑ ↓ 语调提示。读取历史时，GET 该正文版本详情，按主题读取 snapshot.layouts 项的 body_html、spoken_text 与 spoken_voice_text。
 
-例如用户说“把这一版标出口播重音”，先读取当前正文，用 expected_revision 和带标注的 spoken_text 提交 PUT。只改标注沿用当前正文版本；改念词会同步正式 HTML，变化后的排版按已有 HTML 历史规则保存。编辑净稿提交完整 spoken_voice_text，服务端保留仍对应原词句的标注。一笔请求只提交一种口播正文；若同时提交所选主题的 HTML，两者的文字须一致。公众号发布标题用 title，口播发布标题用 spoken_title；独立选用。
+例如用户说“把这一版标出口播重音”，先读取当前正文，用 expected_revision 和带标注的 spoken_text 提交 PUT。只改标注沿用当前正文版本；改念词会同步正式 HTML，变化后的排版按已有 HTML 历史规则保存。编辑净稿提交完整 spoken_voice_text，服务端保留仍对应原词句的标注。一笔请求只提交一种口播正文；若同时提交所选主题的 HTML，两者的文字须一致。公众号发布标题用 title，口播简介用 spoken_summary，可保存多行文字。spoken_title 是旧版兼容字段。各平台标题用 spoken_platform_titles，按需传入 douyin（抖音）、bilibili（B站）、wechat_channels（视频号）、xiaohongshu（小红书）、youtube（YouTube）。只更新传入的平台，空字符串清空对应标题，各平台历史从 spoken_platform_title_history 读取。 创作完整口播稿或一组平台标题时，为涉及的平台默认各写三条独立候选，按用户指定数量优先。一次 PUT 提交 spoken_platform_title_candidates，例如 {"douyin":["标题甲","标题乙","标题丙"]}，按平台追加至 spoken_platform_title_history。用户可在对应平台的下拉中查看和采用。只有明确采用某条时，才同时或单独更新 spoken_platform_titles。
 
 封面按发布用途分别保存。公众号默认 21:9，使用 cover_variants 和 selected_cover_variant_id。用户要求制作口播封面且没有指定尺寸时，默认分别制作 3:4、4:3、16:9 三张；若指定其中一种尺寸，只制作指定尺寸。每种比例独立选择素材，PUT 的 spoken_cover_variants 条目含 ratio、稳定 id 和 asset_id 或 result_id，selected_spoken_covers 按比例指向该素材条目的 id，例如 {"3:4":"portrait"}。生成时使用 purpose=cover、slot=image，每个尺寸携带独立操作 ID 和对应的 spoken_cover_ratio；公众号省略此字段。整套任务完成后逐比例核对返回的封面引用；只在该比例的原选择未被用户改动时，用最新 revision 采用对应结果。普通生图节点省略尺寸时按该用途填默认宽高比；动态应用或工作流须核对实际 Schema，把宽高比或宽高填写到对应字段。只在用户要求制作时提交任务，读取、切换版本或登记已有封面不生成图片。
 

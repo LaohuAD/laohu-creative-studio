@@ -187,7 +187,87 @@
                     </div>
                 </section>
             <section id="spokenPanel" aria-labelledby="spokenKind" hidden>
-                <input id="spokenTitle" class="spoken-title" data-writing-field="spoken_title" maxlength="240" aria-label="口播标题" placeholder="口播标题">
+                <div class="spoken-title-grid">
+                    <div class="spoken-publication-field">
+                        <div class="spoken-field-heading">
+                            <label for="title-douyin" id="label-douyin" data-title-label data-zh="抖音" data-en="Douyin">抖音</label>
+                            <div class="spoken-title-actions">
+                                <details class="spoken-title-picker" name="spoken-title-picker" data-title-platform="douyin">
+                                    <summary class="article-current-title-summary" aria-label="选择标题"><i data-lucide="chevron-down" aria-hidden="true"></i></summary>
+                                    <div class="article-title-choice-panel spoken-title-choice-panel">
+                                        <div class="article-title-choices"></div>
+                                    </div>
+                                </details>
+                                <button type="button" class="article-secondary-button" data-copy-title="title-douyin" aria-describedby="label-douyin" aria-live="polite" disabled>复制标题</button>
+                            </div>
+                        </div>
+                        <textarea id="title-douyin" class="spoken-title" data-writing-field="spokenTitle/douyin" rows="2" maxlength="240"></textarea>
+                    </div>
+                    <div class="spoken-publication-field">
+                        <div class="spoken-field-heading">
+                            <label for="title-bilibili" id="label-bilibili" data-title-label data-zh="B站" data-en="Bilibili">B站</label>
+                            <div class="spoken-title-actions">
+                                <details class="spoken-title-picker" name="spoken-title-picker" data-title-platform="bilibili">
+                                    <summary class="article-current-title-summary" aria-label="选择标题"><i data-lucide="chevron-down" aria-hidden="true"></i></summary>
+                                    <div class="article-title-choice-panel spoken-title-choice-panel">
+                                        <div class="article-title-choices"></div>
+                                    </div>
+                                </details>
+                                <button type="button" class="article-secondary-button" data-copy-title="title-bilibili" aria-describedby="label-bilibili" aria-live="polite" disabled>复制标题</button>
+                            </div>
+                        </div>
+                        <textarea id="title-bilibili" class="spoken-title" data-writing-field="spokenTitle/bilibili" rows="2" maxlength="240"></textarea>
+                    </div>
+                    <div class="spoken-publication-field">
+                        <div class="spoken-field-heading">
+                            <label for="title-wechat_channels" id="label-wechat_channels" data-title-label data-zh="视频号" data-en="WeChat Channels">视频号</label>
+                            <div class="spoken-title-actions">
+                                <details class="spoken-title-picker" name="spoken-title-picker" data-title-platform="wechat_channels">
+                                    <summary class="article-current-title-summary" aria-label="选择标题"><i data-lucide="chevron-down" aria-hidden="true"></i></summary>
+                                    <div class="article-title-choice-panel spoken-title-choice-panel">
+                                        <div class="article-title-choices"></div>
+                                    </div>
+                                </details>
+                                <button type="button" class="article-secondary-button" data-copy-title="title-wechat_channels" aria-describedby="label-wechat_channels" aria-live="polite" disabled>复制标题</button>
+                            </div>
+                        </div>
+                        <textarea id="title-wechat_channels" class="spoken-title" data-writing-field="spokenTitle/wechat_channels" rows="2" maxlength="240"></textarea>
+                    </div>
+                    <div class="spoken-publication-field">
+                        <div class="spoken-field-heading">
+                            <label for="title-xiaohongshu" id="label-xiaohongshu" data-title-label data-zh="小红书" data-en="Xiaohongshu">小红书</label>
+                            <div class="spoken-title-actions">
+                                <details class="spoken-title-picker" name="spoken-title-picker" data-title-platform="xiaohongshu">
+                                    <summary class="article-current-title-summary" aria-label="选择标题"><i data-lucide="chevron-down" aria-hidden="true"></i></summary>
+                                    <div class="article-title-choice-panel spoken-title-choice-panel">
+                                        <div class="article-title-choices"></div>
+                                    </div>
+                                </details>
+                                <button type="button" class="article-secondary-button" data-copy-title="title-xiaohongshu" aria-describedby="label-xiaohongshu" aria-live="polite" disabled>复制标题</button>
+                            </div>
+                        </div>
+                        <textarea id="title-xiaohongshu" class="spoken-title" data-writing-field="spokenTitle/xiaohongshu" rows="2" maxlength="240"></textarea>
+                    </div>
+                    <div class="spoken-publication-field">
+                        <div class="spoken-field-heading">
+                            <label for="title-youtube" id="label-youtube" data-title-label data-zh="YouTube" data-en="YouTube">YouTube</label>
+                            <div class="spoken-title-actions">
+                                <details class="spoken-title-picker" name="spoken-title-picker" data-title-platform="youtube">
+                                    <summary class="article-current-title-summary" aria-label="选择标题"><i data-lucide="chevron-down" aria-hidden="true"></i></summary>
+                                    <div class="article-title-choice-panel spoken-title-choice-panel">
+                                        <div class="article-title-choices"></div>
+                                    </div>
+                                </details>
+                                <button type="button" class="article-secondary-button" data-copy-title="title-youtube" aria-describedby="label-youtube" aria-live="polite" disabled>复制标题</button>
+                            </div>
+                        </div>
+                        <textarea id="title-youtube" class="spoken-title" data-writing-field="spokenTitle/youtube" rows="2" maxlength="240"></textarea>
+                    </div>
+                    <div class="spoken-publication-field">
+                        <div class="spoken-field-heading"><label for="spokenSummary" data-title-label data-zh="简介" data-en="Synopsis">简介</label></div>
+                        <textarea id="spokenSummary" class="spoken-title" data-writing-field="spoken_summary" rows="2"></textarea>
+                    </div>
+                </div>
                 <div class="spoken-toolbar">
                     <div class="article-body-view-tabs">
                         <button id="spokenRead" type="button" class="article-view-tab" aria-pressed="true">朗读模式</button>

@@ -137,5 +137,30 @@
             record.animations.forEach(a=>a.cancel());record.element.remove();runningEffects.delete(key);
         }
     }
-    return {createTitleEditor,layoutOverlays,alignToGrid,syncRunningEffects};
+    // Each of these panes occurs once per node. The timeline uses its own time-based position.
+    const nodeListRoles = [
+        '.minimax-library-list', '.director-clip-workspace', '.director-input-stack', '.director-settings-column',
+        '.director-prompt-column', '.prompt-node-upstream-list', '.prompt-node-segments', '.node-actions',
+        '.compare-thumbs', '.loop-smart-upstream-text', '.creation-tasks'
+    ];
+    const nodeListSelector = nodeListRoles.join(',');
+    function nodeListPositions(world){
+        const positions=new Map();
+        for(const list of world.querySelectorAll(nodeListSelector)){
+            if(!list.scrollTop && !list.scrollLeft)continue;
+            const id=list.closest('.image-node')?.dataset.id;
+            if(!id)continue;
+            const role=nodeListRoles.find(selector=>list.matches(selector));
+            if(!positions.has(id))positions.set(id,[]);
+            positions.get(id).push({role,top:list.scrollTop,left:list.scrollLeft});
+        }
+        return positions;
+    }
+    function restoreNodeLists(node,positions){
+        for(const {role,top,left} of positions || []){
+            const list=node.querySelector(role);
+            if(list){list.scrollTop=top;list.scrollLeft=left;}
+        }
+    }
+    return {createTitleEditor,layoutOverlays,alignToGrid,syncRunningEffects,nodeListPositions,restoreNodeLists};
 });

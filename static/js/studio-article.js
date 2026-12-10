@@ -31,6 +31,7 @@
 
     let writingKind='wechat', spokenMode='read';
     let spokenCoverRatio='3:4';
+    let spokenTitleField='spokenTitle/douyin';
     const writingDrafts=new Map();
 
     const $ = selector => document.querySelector(selector);
@@ -258,14 +259,19 @@
         return !name||opaque?`${L('封面','Cover')} ${index+1}`:name;
     }
 
+    function spokenTitleVersions(field){
+        const platform=field.split('/')[1];
+        const history=state.article?.spoken_platform_title_history?.[platform]||[];
+        const current=savedWritingValue(state.article,field).trim();
+        return history.map((entry,i)=>{
+            const title=typeof entry==='string'?entry:entry?.title;
+            return {label:title,id:String(i+1),number:i+1,created_at:entry?.created_at,
+                active:!!title&&title.trim()===current};
+        }).filter(entry=>entry.label?.trim()).reverse();
+    }
+
     function versionsFor(kind){
-        if(writingKind==='spoken' && kind==='title'){
-            return (state.article?.spoken_title_history||[]).map((entry,i)=>{
-                const title=typeof entry==='string'?entry:entry.title;
-                return {label:title,id:String(i+1),number:i+1,created_at:entry.created_at,
-                    active:title.trim()===state.article.spoken_title.trim()};
-            }).reverse();
-        }
+        if(writingKind==='spoken' && kind==='title')return spokenTitleVersions(spokenTitleField);
         if(writingKind==='spoken' && kind==='cover'){
             return channelCovers().map((cover,i)=>({...cover, number:i+1,
                 public_media:{...cover,available:cover.valid}, active:cover.id===state.article.selected_spoken_covers?.[spokenCoverRatio],
@@ -493,6 +499,10 @@
     function syncVersionRestoreButtons(){
         document.querySelectorAll('button[data-restore-kind][data-version-id]').forEach(button=>{
             const kind=button.dataset.restoreKind;
+            if(state.versionLoadState!=='ready'){
+                button.disabled=true;
+                return;
+            }
             const item=versionsFor(kind).find(entry=>String(entry.id)===String(button.dataset.versionId));
             const unavailable=versionRestoreUnavailable(kind,item);
             const active=versionIsActive(kind,item);
@@ -525,14 +535,22 @@
         const titleActive=activeVersion('title');
         const coverActive=activeVersion('cover');
         const bodyActive=activeVersion('body');
-        if(titleCurrent)titleCurrent.textContent=(writingKind==='spoken'?state.article?.spoken_title:currentTitle())||L('暂无标题','No title');
+        const titleLabel=document.querySelector(`[data-writing-field="${spokenTitleField}"]`)?.labels?.[0]?.textContent;
+        $('#articleTitleVersionsHeading').textContent=writingKind==='spoken'&&titleLabel
+            ? L(titleLabel+'标题',titleLabel+' title') : L('标题','Title');
+        if(titleCurrent)titleCurrent.textContent=(writingKind==='spoken'?savedWritingValue(state.article,spokenTitleField):currentTitle())||L('暂无标题','No title');
         if(titleMeta)titleMeta.textContent=titleActive?`${L('当前','Current')} · ${versionNumberLabel(titleActive)}`:L('当前标题','Current title');
         if(coverMeta)coverMeta.textContent=coverActive?`${L('当前','Current')} · ${versionNumberLabel(coverActive)}`:L('当前封面','Current cover');
         if(bodyCurrent)bodyCurrent.textContent=bodyActive?`${versionNumberLabel(bodyActive)} · ${L('正文排版','Body layout')}`:L('当前正文','Current body');
         const setCount=(node,items)=>{if(node)node.textContent=streamsReady&&items.length?String(items.length):'';};
         const renderList=(node,kind)=>{
             if(!node)return;
+            const context=[articleId,kind,kind==='body'?'shared':writingKind,kind==='title'&&writingKind==='spoken'?spokenTitleField:'',kind==='cover'&&writingKind==='spoken'?spokenCoverRatio:''].join('/');
+            const sameList=node.dataset.historyContext===context;
+            node.dataset.historyContext=context;
+            node.setAttribute('aria-busy',String(state.versionLoadState==='loading'));
             if(state.versionLoadState==='loading'||state.versionLoadState==='idle'){
+                if(sameList && node.querySelector('button[data-version-id]'))return;
                 node.innerHTML=`<p class="article-version-empty">${escapeHtml(loadingText)}</p>`;return;
             }
             if(state.versionLoadState==='error'){
@@ -1810,11 +1828,11 @@
 
     async function restoreArticleVersion(kind,id){
         if(writingKind==='spoken'){
-            for(const field of writingDrafts.keys())if(!await saveWritingField(field))return;
+            const item=versionsFor(kind).find(entry=>entry.id===id);
+            const field=kind==='title'?spokenTitleField:'spokenCover/'+spokenCoverRatio;
+            for(const pending of writingDrafts.keys())if(!await saveWritingField(pending))return;
             if(kind==='title'||kind==='cover'){
-                const item=versionsFor(kind).find(entry=>entry.id===id);
                 if(!item||versionRestoreUnavailable(kind,item))return;
-                const field=kind==='title'?'spoken_title':'spokenCover/'+spokenCoverRatio;
                 changeWritingField(field,kind==='title'?item.label:id);
                 await saveWritingField(field);
                 return;
@@ -1841,6 +1859,7 @@
             }
             state.versionDetails.clear();
             state.versionManifest=null;
+            state.versionLoadState='loading';
             invalidateHistoryLayoutPreviews();
             state.article=article;state.revision=Number(article.revision);
             state.selectedThemeId=article.selected_theme_id||state.selectedThemeId;
@@ -1850,7 +1869,6 @@
                 state.bodyView=restoreBodyView;
                 setArticleBodyView(restoreBodyView,false);
             }
-            state.versionLoadState='loading';
             setActionFeedback('articleVersionPreviewFeedback');
             renderArticle();
             clearStatus();
@@ -1943,7 +1961,7 @@
             const sourceNote=ready&&item.source_matches===false?L('历史标题','Historical title'):'';
             return `<button class="article-title-choice" type="button" data-title-variant-id="${escapeHtml(id)}" aria-pressed="${state.selectedTitleVariantId===id?'true':'false'}" ${ready?'':'disabled'}><span>${escapeHtml(title)}</span>${sourceNote?`<small>${escapeHtml(sourceNote)}</small>`:''}</button>`;
         }).join('');
-        const titlePickerSummary=$('.article-current-title-summary');
+        const titlePickerSummary=$('#articleTitleDetails > summary');
         if(titlePickerSummary)titlePickerSummary.setAttribute('aria-label',titleText?L(`当前标题：${titleText}。展开选择标题版本。`,`Current title: ${titleText}. Expand to choose a title version.`):L('暂无标题。展开选择标题版本。','No title is selected. Expand to choose a title version.'));
         renderCoverHistory();
         if(themeNameNode)themeNameNode.textContent=state.selectedThemeId?themeLabel(state.selectedThemeId):'—';
@@ -2152,7 +2170,7 @@
         if(item?.valid===true&&typeof item.title==='string'&&item.title.trim()){
             const picker=$('#articleTitleDetails');if(picker)picker.open=false;
             persistSelection('title',id);
-            $('.article-current-title-summary')?.focus({preventScroll:true});
+            $('#articleTitleDetails > summary')?.focus({preventScroll:true});
         }
     }
     function selectCoverVariant(id){
@@ -2223,7 +2241,7 @@
         return new Promise((resolve,reject)=>{
             const image=new Image();
             const timer=setTimeout(()=>{image.onload=image.onerror=null;reject(new Error('image decode timed out'));},10000);
-            image.onload=()=>{clearTimeout(timer);image.onload=image.onerror=null;image.naturalWidth>0&&image.naturalHeight>0?resolve():reject(new Error('image has no visible pixels'));};
+            image.onload=()=>{clearTimeout(timer);image.onload=image.onerror=null;image.naturalWidth>0&&image.naturalHeight>0?resolve(image):reject(new Error('image has no visible pixels'));};
             image.onerror=()=>{clearTimeout(timer);image.onload=image.onerror=null;reject(new Error('image could not be decoded'));};
             image.src=dataUrl;
         });
@@ -2249,18 +2267,74 @@
             const error=new Error('managed article image could not be read');error.code='article-image-fetch';throw error;
         }finally{clearTimeout(timeout);}
         if(!blob.size){const error=new Error('managed article image is empty');error.code='article-image-invalid';throw error;}
-        let dataUrl;
-        try{dataUrl=await readBlobAsDataUrl(blob,headerMime);await verifyEmbeddedImage(dataUrl);}catch(e){const error=new Error('managed article image is not a decodable image');error.code='article-image-invalid';throw error;}
-        return dataUrl;
+        return readBlobAsDataUrl(blob,headerMime);
     }
 
-    async function preparePortableContent(content,snapshot,onProgress){
+    const COPY_IMAGE_BYTES = 1024 * 1024;
+
+    // Read PNG chunks up to the first frame, so APNG animation is never flattened.
+    function staticCopyFormat(bytes){
+        if(bytes.startsWith('\xff\xd8\xff'))return 'image/jpeg';
+        if(!bytes.startsWith('\x89PNG\r\n\x1a\n'))return null;
+        for(let offset=8;offset+12<=bytes.length;){
+            const type=bytes.slice(offset+4,offset+8);
+            if(type==='acTL')return null;
+            if(type==='IDAT')return 'image/png';
+            const size=bytes.charCodeAt(offset)*0x1000000+(bytes.charCodeAt(offset+1)<<16)
+                +(bytes.charCodeAt(offset+2)<<8)+bytes.charCodeAt(offset+3);
+            offset+=12+size;
+        }
+        return null;
+    }
+
+    async function fitClipboardImage(dataUrl,image){
+        const comma=dataUrl.indexOf(',');
+        if(!/;base64$/i.test(dataUrl.slice(0,comma)))return dataUrl;
+        const encoded=dataUrl.slice(comma+1);
+        const padding=encoded.endsWith('==')?2:encoded.endsWith('=')?1:0;
+        const byteLength=encoded.length*3/4-padding;
+        if(byteLength<=COPY_IMAGE_BYTES)return dataUrl;
+        const format=staticCopyFormat(atob(encoded));
+        if(!format)return dataUrl;
+        const canvas=document.createElement('canvas');
+        const context=canvas.getContext('2d',{willReadFrequently:true});
+        const encode=mime=>new Promise((resolve,reject)=>canvas.toBlob(
+            blob=>blob?resolve(blob):reject(new Error('image encoding failed')),mime,0.9));
+        const width=image.naturalWidth,height=image.naturalHeight;
+        let scale=Math.min(1,8192/Math.max(width,height),Math.sqrt(8000000/(width*height)));
+        let outputFormat=format;
+        try{
+            for(let pass=0;pass<12;pass++){
+                canvas.width=Math.max(1,Math.round(width*scale));
+                canvas.height=Math.max(1,Math.round(height*scale));
+                context.imageSmoothingQuality='high';
+                context.drawImage(image,0,0,canvas.width,canvas.height);
+                let blob=await encode(outputFormat);
+                if(pass===0 && format==='image/png' && blob.size>COPY_IMAGE_BYTES){
+                    const pixels=context.getImageData(0,0,canvas.width,canvas.height).data;
+                    let opaque=true;
+                    for(let i=3;i<pixels.length;i+=4){
+                        if(pixels[i]!==255){opaque=false;break;}
+                    }
+                    if(opaque){
+                        outputFormat='image/jpeg';
+                        blob=await encode(outputFormat);
+                    }
+                }
+                if(blob.size<=COPY_IMAGE_BYTES)return readBlobAsDataUrl(blob,blob.type);
+                scale*=Math.min(0.85,Math.sqrt(COPY_IMAGE_BYTES/blob.size)*0.95);
+            }
+            throw new Error('image exceeds clipboard size target');
+        }finally{canvas.width=canvas.height=1;}
+    }
+
+    async function preparePortableContent(content,snapshot,action,onProgress){
         const parsed=new DOMParser().parseFromString(content.html,'text/html');
         try{validateArticleHtml(parsed.body.innerHTML);}catch(e){const error=new Error('article markup could not be validated for export');error.code='portable-markup';throw error;}
         const images=[...parsed.body.querySelectorAll('img')];
         const pictureSources=[...parsed.body.querySelectorAll('picture source[srcset]')];
         pictureSources.forEach(source=>source.remove());
-        let prepared=0;
+        let prepared=0,optimized=0;
         for(let index=0;index<images.length;index++){
             assertPortableSnapshot(snapshot);
             const image=images[index];
@@ -2271,19 +2345,26 @@
             }
             const source=portableImageSource(image.getAttribute('src'));
             if(!source.value){const error=new Error('article image does not have a portable source');error.code='portable-source';throw error;}
-            if(source.kind==='managed'){
-                try{image.setAttribute('src',await fetchPortableImage(source.value));}
-                catch(error){error.imageLabel=image.getAttribute('alt')?.trim()||`#${index+1}`;throw error;}
+            if(source.kind==='managed'||source.kind==='embedded'){
+                try{
+                    const original=source.kind==='managed'?await fetchPortableImage(source.value):source.value;
+                    const decoded=await verifyEmbeddedImage(original);
+                    const portable=action==='copy'?await fitClipboardImage(original,decoded):original;
+                    if(portable!==original)optimized++;
+                    image.setAttribute('src',portable);
+                }catch(cause){
+                    const error=cause?.code==='article-image-fetch'||cause?.code==='article-image-invalid'
+                        ?cause:new Error('article image could not be prepared');
+                    if(!error.code)error.code='article-image-invalid';
+                    error.imageLabel=image.getAttribute('alt')?.trim()||`#${index+1}`;
+                    throw error;
+                }
             }
-            else if(source.kind==='embedded'){
-                try{await verifyEmbeddedImage(source.value);}catch(e){const error=new Error('embedded article image is not decodable');error.code='article-image-invalid';error.imageLabel=image.getAttribute('alt')?.trim()||`#${index+1}`;throw error;}
-            }
-            else if(source.kind==='unsupported'){const error=new Error('article image source is not a managed media URL or portable remote image');error.code='portable-source';error.imageLabel=image.getAttribute('alt')?.trim()||`#${index+1}`;throw error;}
             prepared++;
             onProgress?.(prepared,images.length);
         }
         assertPortableSnapshot(snapshot);
-        return {...content,html:parsed.body.innerHTML};
+        return {...content,html:parsed.body.innerHTML,optimized};
     }
 
     function portableFailureMessage(error,action){
@@ -2331,7 +2412,7 @@
         try {
             const totalImages=(new DOMParser().parseFromString(content.html,'text/html')).querySelectorAll('img').length;
             if(totalImages)setActionFeedback('articleCopyFeedback',`正在准备图片 0/${totalImages}…`,`Preparing images 0/${totalImages}…`,'pending');
-            const preparedPromise=preparePortableContent(content,snapshot,(done,total)=>setActionFeedback('articleCopyFeedback',`正在准备图片 ${done}/${total}…`,`Preparing images ${done}/${total}…`,'pending'));
+            const preparedPromise=preparePortableContent(content,snapshot,'copy',(done,total)=>setActionFeedback('articleCopyFeedback',`正在准备图片 ${done}/${total}…`,`Preparing images ${done}/${total}…`,'pending'));
             if(navigator.clipboard?.write && window.ClipboardItem){
                 const htmlBlob=preparedPromise.then(prepared=>new Blob([prepared.html],{type:'text/html'}));
                 htmlBlob.catch(()=>{});
@@ -2347,8 +2428,8 @@
             assertPortableSnapshot(snapshot);
             if(!copied)copied=await fallbackRichCopy(prepared);
             if(copied){
-                const zh='正文已复制。粘贴到公众号编辑器后，请检查图片显示与排版。';
-                const en='Article copied. Check image rendering and layout after pasting into the WeChat editor.';
+                const zh=prepared.optimized?`正文已复制，已为粘贴压缩 ${prepared.optimized} 张大图。请在公众号中确认图片并保存草稿。`:'正文已复制。粘贴到公众号编辑器后，请检查图片显示与排版。';
+                const en=prepared.optimized?`Article copied with ${prepared.optimized} large image(s) optimized. Check the images and save the draft in WeChat.`:'Article copied. Check image rendering and layout after pasting into the WeChat editor.';
                 finishAction('copy-article','articleCopyButton','articleCopyFeedback',zh,en,'success');
             }else{
                 finishAction('copy-article','articleCopyButton','articleCopyFeedback','正文复制失败，未写入剪贴板；请重试或导出 HTML。','Article copy failed; nothing was written to the clipboard. Try again or export HTML.','error');
@@ -2360,8 +2441,8 @@
     }
 
     async function copyPlainText(text){
-        const value=String(text||'').trim();
-        if(!value)return false;
+        const value=String(text??'');
+        if(!value.trim())return false;
         let copied=false;
         try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(value);copied=true;}}catch(e){}
         if(!copied){
@@ -2371,6 +2452,14 @@
             finally{area?.remove();}
         }
         return copied;
+    }
+
+    function renderTitleCopyButton(button){
+        const value=document.getElementById(button.dataset.copyTitle).value;
+        button.disabled=!value.trim();
+        const feedback=button.dataset.feedback;
+        button.textContent=feedback==='copied'?L('已复制','Copied'):
+            feedback==='failed'?L('复制失败，重试','Copy failed, retry'):L('复制标题','Copy title');
     }
 
     function selectElementForManualCopy(selector){
@@ -2486,7 +2575,7 @@
         try{
             const totalImages=(new DOMParser().parseFromString(content.html,'text/html')).querySelectorAll('img').length;
             if(totalImages)setActionFeedback('articleCopyFeedback',`正在准备图片 0/${totalImages}…`,`Preparing images 0/${totalImages}…`,'pending');
-            const prepared=await preparePortableContent(content,snapshot,(done,total)=>setActionFeedback('articleCopyFeedback',`正在准备图片 ${done}/${total}…`,`Preparing images ${done}/${total}…`,'pending'));
+            const prepared=await preparePortableContent(content,snapshot,'export',(done,total)=>setActionFeedback('articleCopyFeedback',`正在准备图片 ${done}/${total}…`,`Preparing images ${done}/${total}…`,'pending'));
             assertPortableSnapshot(snapshot);
             const name=(themeLabel(state.selectedThemeId)||state.article?.title||'article').replace(/[\\/:*?"<>|]+/g,'_').slice(0,80);
             const html=`<!doctype html><html lang="${isEnglish()?'en':'zh-CN'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(state.article?.title||'')}</title></head><body>${prepared.html}</body></html>`;
@@ -2510,8 +2599,9 @@
         $('#spokenRead').textContent=L('朗读模式','Reading mode');
         $('#spokenVoice').textContent=L('配音模式','Voice-over mode');
         $('#spokenFromFile').textContent=L('导入文本','Import text file');
-        $('#spokenTitle').placeholder=L('口播标题','Narration title');
-        $('#spokenTitle').setAttribute('aria-label',$('#spokenTitle').placeholder);
+        for(const label of document.querySelectorAll('[data-title-label]')){
+            label.textContent=L(label.dataset.zh,label.dataset.en);
+        }
         $('#articleSelectedTitle').setAttribute('aria-label',L('公众号文章标题','WeChat article title'));
         $('#spokenText').setAttribute('aria-label',L('朗读原稿','Reading manuscript'));
         $('#spokenText').placeholder=L('在这里写或粘贴口播稿，可保留朗读标注。','Write or paste the narration script with its reading cues.');
@@ -2534,7 +2624,6 @@
         $('#articleCompareTab').textContent=en?'Compare body':'正文对比';
         $('#articleManagementSummary').textContent=en?'Article management and history':'文章管理与历史';
         $('#articleRevisionSummary').textContent=en?'Details':'详情';
-        $('#articleTitleVersionsHeading').textContent=en?'Title':'标题';
         $('#articleTitleHistoryHeading').textContent=en?'Title history':'标题历史';
         $('#articleCoverCurrentHeading').textContent=en?'Cover':'封面';
         $('#articleCoverSectionHeading').textContent=en?'Cover history':'封面历史';
@@ -2562,12 +2651,43 @@
     }
 
     function savedWritingValue(article,field){
+        if(field.startsWith('spokenTitle/'))return article?.spoken_platform_titles?.[field.split('/')[1]]??'';
         if(field.startsWith('spokenCover/'))return article?.selected_spoken_covers?.[field.split('/')[1]]||'';
         if(field==='title'){
             const selected=article?.title_variants?.[article.selected_title_variant_id];
             return selected?.valid && selected.title?.trim() || article?.title || '';
         }
         return article?.[field]??'';
+    }
+
+    function renderSpokenTitlePicker(picker){
+        const platform=picker.dataset.titlePlatform, field='spokenTitle/'+platform;
+        const current=savedWritingValue(state.article,field);
+        const entries=new Map();
+        for(const {label} of spokenTitleVersions(field)){
+            if(!entries.has(label.trim()))entries.set(label.trim(),label);
+        }
+        if(current.trim()&&!entries.has(current.trim()))entries.set(current.trim(),current);
+        const summary=picker.querySelector('summary'), platformLabel=$('#label-'+platform).textContent;
+        summary.setAttribute('aria-label',L(`选择${platformLabel}标题`,`Choose a title for ${platformLabel}`));
+        const choices=picker.querySelector('.article-title-choices');
+        const markup=[...entries.values()].map(title=>
+            `<button type="button" class="article-title-choice" value="${escapeHtml(title)}">${escapeHtml(title)}</button>`
+        ).join('')||`<p>${L('暂无标题候选','No title options yet')}</p>`;
+        if(choices.dataset.rendered!==markup){
+            const panel=choices.parentElement, scrollTop=panel.scrollTop;
+            const focused=choices.contains(document.activeElement)?document.activeElement.value:null;
+            choices.innerHTML=markup;
+            choices.dataset.rendered=markup;
+            if(focused!==null){
+                const replacement=[...choices.querySelectorAll('button')].find(button=>button.value===focused);
+                (replacement||summary).focus({preventScroll:true});
+            }
+            panel.scrollTop=scrollTop;
+        }
+        for(const button of choices.querySelectorAll('button')){
+            button.setAttribute('aria-pressed',String(button.value.trim()===current.trim()));
+        }
     }
 
     function renderWritingFields(){
@@ -2595,6 +2715,11 @@
             }
             else el.disabled=!state.article;
         }
+        for(const picker of document.querySelectorAll('.spoken-title-picker')){
+            if(spoken)renderSpokenTitlePicker(picker);
+            else picker.open=false;
+        }
+        for(const button of document.querySelectorAll('[data-copy-title]'))renderTitleCopyButton(button);
         $('#spokenText').hidden=voice;
         $('#spokenVoiceText').hidden=!voice;
         $('#spokenImports').hidden=voice||Boolean($('#spokenText').value);
@@ -2625,7 +2750,10 @@
         const run=async()=>{
             while(writingDrafts.get(field)===draft){
                 const value=draft.value;
-                const patch=field.startsWith('spokenCover/')?{selected_spoken_covers:{[field.split('/')[1]]:value}}:{[field]:value};
+                const [group,key]=field.split('/');
+                let patch={[field]:value};
+                if(group==='spokenTitle')patch={spoken_platform_titles:{[key]:value}};
+                if(group==='spokenCover')patch={selected_spoken_covers:{[key]:value}};
                 if(field==='spoken_voice_text' && draft.edges){
                     const {prefix,suffix}=draft.edges;
                     const codePoints=end=>Array.from(draft.base.slice(0,end)).length;
@@ -2677,6 +2805,7 @@
             draft.pending=null;
             state.pendingSaves--;
             renderWritingFields();
+            syncVersionRestoreButtons();
         });
         state.saveChain=draft.pending;
         return draft.pending;
@@ -2687,6 +2816,12 @@
         if(kind==='spoken' && state.bodyView==='compare' && !await setArticleBodyView('preview',false))return;
         writingKind=kind;spokenMode=mode;
         renderArticle();
+    }
+
+    function focusSpokenTitle(field){
+        if(spokenTitleField===field)return;
+        spokenTitleField=field;
+        renderVersionLists();
     }
 
     function bindWritingFields(){
@@ -2703,8 +2838,59 @@
         $('#spokenKind').onclick=()=>switchWritingView('spoken','read');
         $('#spokenRead').onclick=()=>switchWritingView('spoken','read');
         $('#spokenVoice').onclick=()=>switchWritingView('spoken','voice');
+        for(const picker of document.querySelectorAll('.spoken-title-picker')){
+            const platform=picker.dataset.titlePlatform, field='spokenTitle/'+platform;
+            const summary=picker.querySelector('summary'), input=$('#title-'+platform);
+            summary.addEventListener('focus',()=>focusSpokenTitle(field));
+            picker.addEventListener('keydown',event=>{
+                if(event.key!=='Escape'||!picker.open)return;
+                event.preventDefault();
+                picker.open=false;
+                summary.focus({preventScroll:true});
+            });
+            picker.addEventListener('click',async event=>{
+                const option=event.target.closest('.article-title-choice');
+                if(!option)return;
+                picker.open=false;
+                summary.focus({preventScroll:true});
+                const current=input.value, title=option.value;
+                if(current===title||!await saveWritingField(field)||input.value!==current)return;
+                input.value=title;
+                input.dispatchEvent(new Event('input'));
+                await saveWritingField(field);
+            });
+        }
+        document.addEventListener('pointerdown',event=>{
+            const picker=$('.spoken-title-picker[open]');
+            if(picker&&!picker.contains(event.target))picker.open=false;
+        });
+        for(const button of document.querySelectorAll('[data-copy-title]')){
+            const input=document.getElementById(button.dataset.copyTitle);
+            let sequence=0;
+            let timer;
+            input.addEventListener('input',()=>{
+                sequence++;
+                clearTimeout(timer);
+                delete button.dataset.feedback;
+                renderTitleCopyButton(button);
+            });
+            button.addEventListener('click',async()=>{
+                const attempt=++sequence;
+                clearTimeout(timer);
+                const copied=await copyPlainText(input.value);
+                if(sequence!==attempt)return;
+                button.dataset.feedback=copied?'copied':'failed';
+                renderTitleCopyButton(button);
+                timer=setTimeout(()=>{
+                    delete button.dataset.feedback;
+                    renderTitleCopyButton(button);
+                },2000);
+            });
+        }
         for(const el of document.querySelectorAll('[data-writing-field]')){
             const field=el.dataset.writingField;
+            const isSpokenTitle=field.startsWith('spokenTitle/');
+            if(isSpokenTitle)el.addEventListener('focus',()=>focusSpokenTitle(field));
             let selection;
             if(field==='spoken_voice_text')el.addEventListener('beforeinput',()=>{
                 selection={text:el.value,start:el.selectionStart,end:el.selectionEnd};
@@ -2725,7 +2911,7 @@
                 selection=null;
             });
             el.addEventListener('blur',()=>{void saveWritingField(field);});
-            if(field==='title'||field==='spoken_title')el.addEventListener('keydown',event=>{
+            if(field==='title'||isSpokenTitle)el.addEventListener('keydown',event=>{
                 if(event.key==='Enter'&&!event.isComposing){event.preventDefault();el.blur();}
             });
         }

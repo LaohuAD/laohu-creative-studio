@@ -11,6 +11,101 @@ from provider_fixture import ConfiguredProvidersMixin, configured_providers
 
 
 class AiMoneyAdapterTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTestCase):
+    def test_seed_audio_15_regional_contracts(self):
+        audios = [f"https://media.example/speaker-{i}.wav" for i in range(6)]
+        image = "https://media.example/frame.png"
+        video = "https://media.example/source.mov"
+        for region in ("doubao", "dola"):
+            model = region + "-seed-audio-1.5"
+            with self.subTest(region=region):
+                body = main.ai_money_audio_request_body(model, "描述场景", image_urls=[image])
+                self.assertEqual(body["images"], [image])
+                with self.assertRaises(HTTPException):
+                    main.ai_money_audio_request_body(model, "描述场景", image_urls=[image], audio_urls=audios)
+                body = main.ai_money_audio_request_body(model + "-video-voice-over", "完整台词",
+                                                       video_urls=[video], audio_urls=audios)
+                self.assertEqual(body["metadata"], {"video_url": video, "audio_urls": audios})
+                with self.assertRaises(HTTPException):
+                    main.ai_money_audio_request_body(model + "-video-voice-over", "台词", audio_urls=audios)
+                with self.assertRaises(HTTPException):
+                    main.ai_money_audio_request_body(model + "-separation", "人声", audio_urls=audios)
+                with self.assertRaises(HTTPException):
+                    main.ai_money_audio_request_body(model, "音效", capability_parameters={"metadata": {"format": "ogg_opus"}})
+                dub = main.ai_money_video_request_body(model + "-video-dubbing", "", 5, video_urls=[video],
+                    capability_parameters={"metadata": {"dialogue_enhancement": "off", "target_language": "ja"}})
+                self.assertEqual(dub, {"model": model + "-video-dubbing", "metadata": {
+                    "video_url": video, "dialogue_enhancement": "off", "target_language": "ja"}})
+
+    async def test_seed_audio_15_separation_polls_and_saves_ordered_labelled_stems(self):
+        model = "dola-seed-audio-1.5-separation"
+        voice, music = ("https://media.example/" + file for file in ("voice.wav", "music.wav"))
+        queued = {"data": {"id": "job123", "status": "QUEUED", "metadata": {"audio_urls": ["https://media.example/input.wav"]}}}
+        completed = {"data": {"status": "SUCCESS", "result_url": voice, "data": {"content": {
+            "audio_urls": [voice, music], "stems": [{"audio_url": music, "role": "music", "label": "背景音乐"},
+                                                  {"audio_url": voice, "role": "speaker", "label": "旁白"}]}}}}
+        from httpx import Request, Response
+        with patch.object(main, "provider_env_key_value", return_value="test-key"), \
+             patch.object(main, "api_headers", return_value={}), \
+             patch.object(main.asyncio, "sleep", new=AsyncMock()), \
+             patch.object(main, "save_remote_audio_to_output", new=AsyncMock(side_effect=["/output/a.wav", "/output/b.wav"])) as save, \
+             patch("main.httpx.AsyncClient") as client_class:
+            client = client_class.return_value.__aenter__.return_value
+            client.post.return_value = Response(200, json=queued, request=Request("POST", "https://api.example/"))
+            client.get.return_value = Response(200, json=completed, request=Request("GET", "https://api.example/"))
+            result = await main.generate_ai_money_audio({"id": "ai-money"}, model, "提取旁白和背景音乐",
+                                                       reference_audio_urls=["https://media.example/input.wav"])
+        self.assertTrue(client.post.await_args.args[0].endswith("/v1/audio/generations"))
+        self.assertTrue(client.get.await_args.args[0].endswith("/v1/audio/generations/job123"))
+        self.assertEqual([call.args[0] for call in save.await_args_list], [voice, music])
+        self.assertEqual([item["name"] for item in result["audios"]], ["旁白", "背景音乐"])
+        self.assertEqual([item["role"] for item in result["audios"]], ["speaker", "music"])
+
+    async def test_seed_audio_15_dubbing_collects_video_and_audio_separately(self):
+        model = "doubao-seed-audio-1.5-video-dubbing"
+        video, audio = "https://media.example/dubbed.mp4", "https://media.example/dubbed.wav"
+        completed = {"data": {"status": "SUCCESS", "result_url": video, "data": {"content": {"audio_urls": [audio]}}}}
+        payload = main.CanvasVideoRequest(model=model, prompt="", videos=["https://media.example/source.mp4"])
+        from httpx import Request, Response
+        with patch.object(main, "api_headers", return_value={}), \
+             patch.object(main, "save_remote_audio_to_output", new=AsyncMock(return_value="/output/dubbed.wav")), \
+             patch.object(main, "save_remote_video_to_output", new=AsyncMock(return_value="/output/dubbed.mp4")), \
+             patch("main.httpx.AsyncClient") as client_class:
+            client = client_class.return_value.__aenter__.return_value
+            client.post.return_value = Response(200, json=completed, request=Request("POST", "https://api.example/"))
+            result = await main.generate_ai_money_video(payload, {"id": "ai-money"}, {"metadata": {"target_language": "en"}})
+        self.assertTrue(client.post.await_args.args[0].endswith("/v1/video/generations"))
+        self.assertEqual(result["videos"], ["/output/dubbed.mp4"])
+        self.assertEqual(result["audios"], [{"url": "/output/dubbed.wav", "kind": "audio"}])
+
+    async def test_seed_audio_15_studio_preflight_and_ordinary_execution_share_inputs(self):
+        model = "doubao-seed-audio-1.5-video-voice-over"
+        provider = {"id": "ai-money", "name": "laohu", "protocol": "openai", "base_url": "https://api.lao-hu.com",
+                    "enabled": True, "audio_models": [model]}
+        video = "https://media.example/speech.mov"
+        voices = [f"https://media.example/voice-{i}.wav" for i in range(6)]
+        request = {"kind": "audio", "provider_id": "ai-money", "model": model, "prompt": "欢迎回来。",
+                   "parameters": {}, "inputs": {"prompt": "欢迎回来。", "reference_audio": voices, "source_video": [video]},
+                   "input_counts": {"prompt": 1, "video": 1, "audio": 6},
+                   "input_roles": {"prompt": 1, "source_video": 1, "reference_audio": 6}}
+        with patch.object(main, "get_api_provider", return_value=provider), \
+             patch.object(main, "generate_ai_money_audio", new_callable=AsyncMock) as submit:
+            preview = await main.studio_hypit_validate(request)
+            submit.assert_not_called()
+            await main.studio_generate(request)
+        self.assertEqual(preview["platform_request"]["metadata"], {"video_url": video, "audio_urls": voices})
+        self.assertEqual(submit.await_args.kwargs["reference_audio_urls"], voices)
+        self.assertEqual(submit.await_args.kwargs["video_urls"], [video])
+
+    def test_seed_audio_mentions_use_order_of_voices_in_metadata(self):
+        from studio_execution import prompt_request_for
+        refs = [{"url": "https://media.example/v.mp4", "kind": "video"},
+                {"url": "https://media.example/one.wav", "kind": "audio"},
+                {"url": "https://media.example/two.wav", "kind": "audio"}]
+        node = {"type": "smart-audio-generator", "runSettings": {"audioModel": "doubao-seed-audio-1.5-video-voice-over"},
+                "promptDraftHtml": 'Nell, voiced by <span class="mention-image-token" data-kind="audio" '
+                'data-url="https://media.example/two.wav">Nell</span>, says "Welcome."'}
+        self.assertEqual(prompt_request_for(node, refs)["prompt"], 'Nell, voiced by reference audio 2, says "Welcome."')
+
     def test_remote_archive_download_rejects_private_network_addresses(self):
         with patch.object(main.socket, "getaddrinfo", return_value=[
             (main.socket.AF_INET, main.socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443)),
@@ -661,12 +756,51 @@ class AiMoneyAdapterTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTest
         with self.assertRaises(HTTPException) as context:
             main.ai_money_audio_request_body(
                 model="doubao-seed-audio-1.0",
-                prompt="测试",
+                prompt="测试中文旁白",
                 reference_audio_url="https://cdn.example.com/reference.wav",
                 speaker="speaker-id",
             )
 
         self.assertIn("互斥", str(context.exception.detail))
+
+    async def test_seed_audio_10_catalog_identity_image_or_three_voices(self):
+        model = "doubao-seed-audio-1.0"
+        provider = {"id": "ai-money", "name": "laohu", "protocol": "openai", "enabled": True, "audio_models": [model]}
+        catalog = main.build_model_capability_catalog([provider])
+        option = next(item for item in catalog["options"] if item["catalog_model_id"] == model)
+        self.assertEqual(option["option_id"], "opt_92d36156253ff85a")
+        self.assertEqual(option["operation"], "speech_or_audio")
+        image = "https://media.example/scene.jpg"
+        voices = [f"https://media.example/voice-{i}.mp3" for i in range(3)]
+        prompt = "The sound of waves at dusk."
+        completed = {"data": {"status": "SUCCESS", "result_url": "https://media.example/result.wav"}}
+        from httpx import Request, Response
+        with patch.object(main, "get_api_provider", return_value=provider), \
+             patch.object(main, "provider_env_key_value", return_value="fixture"), \
+             patch.object(main, "api_headers", return_value={}), \
+             patch.object(main, "save_remote_audio_to_output", new=AsyncMock(return_value="/output/result.wav")), \
+             patch("main.httpx.AsyncClient") as client_class:
+            client = client_class.return_value.__aenter__.return_value
+            client.post.return_value = Response(200, json=completed, request=Request("POST", "https://api.example/"))
+            for payload, fields in [
+                ({"reference_images": [image]}, {"images": [image]}),
+                ({"reference_audios": voices, "parameters": {"format": "mp3", "sample_rate": 32000, "pitch_rate": 4}},
+                 {"metadata": {"audio_urls": voices, "format": "mp3", "sample_rate": "32000", "pitch_rate": 4}}),
+            ]:
+                await main.canvas_audio(main.CanvasAudioRequest(model=model, prompt=prompt, **payload))
+                sent = client.post.await_args.kwargs["json"]
+                self.assertEqual(set(sent), {"model", "prompt", "metadata"} | ({"images"} if "images" in fields else set()))
+                if "images" in fields:
+                    self.assertEqual(sent["images"], fields["images"])
+                    self.assertEqual(sent["metadata"]["format"], "wav")
+                else:
+                    self.assertEqual({k: sent["metadata"][k] for k in fields["metadata"]}, fields["metadata"])
+            for fields in ({"reference_images": [image], "reference_audios": voices},
+                           {"reference_images": [image], "parameters": {"speaker": "preset"}},
+                           {"reference_audios": voices + [voices[0]]}):
+                with self.assertRaises(HTTPException):
+                    await main.canvas_audio(main.CanvasAudioRequest(model=model, prompt=prompt, **fields))
+            self.assertEqual(client.post.await_count, 2)
 
     def test_ai_money_audio_result_reads_all_documented_shapes(self):
         self.assertEqual(
@@ -814,7 +948,7 @@ class AiMoneyAdapterTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTest
             result = await main.generate_ai_money_audio(
                 provider=provider,
                 model="doubao-seed-audio-1.0",
-                prompt="测试音频",
+                prompt="测试一段中文音频",
                 reference_audio_url="",
                 speaker="speaker-id",
                 audio_format="mp3",

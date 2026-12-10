@@ -394,10 +394,29 @@ body { overflow: hidden; }
 .spoken-title, #spokenPanel textarea { box-sizing:border-box; width:100%; color:var(--article-text); background:var(--article-surface); border:1px solid var(--article-line); border-radius:8px; }
 #spokenCoverRatios { align-self:flex-start; }
 #wechatCoverRatio { color:var(--article-muted); }
-.spoken-title { line-height:1.4; font-family:inherit; font-size:clamp(18px,2vw,24px); font-weight:700; padding:8px 14px; text-align:center; }
+.spoken-title-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px 12px; }
+.spoken-publication-field { position:relative; display:grid; grid-template-rows:auto 1fr; gap:4px; min-width:0; }
+.spoken-field-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:2px 4px; }
+.spoken-title-actions { display:flex; align-items:center; gap:3px; }
+.spoken-field-heading .article-secondary-button { padding:2px 5px; min-height:24px; font-size:12px; }
+.spoken-title-grid label { min-width:0; color:var(--article-muted); font-size:13px; }
+.spoken-title { height:2.8rem; min-width:0; padding:7px 10px; font:inherit; font-size:15px; }
+.spoken-title-picker .article-current-title-summary { min-height:24px; min-width:24px; padding:2px 4px; }
+.spoken-title-picker[open] > summary { color:var(--article-accent-strong); background:var(--article-card); }
+.spoken-title-picker[open] > summary svg { transform:rotate(180deg); }
+.spoken-title-choice-panel { top:auto; inset-inline:0; width:auto; margin-top:4px; }
+.spoken-title-choice-panel .article-title-choice { min-width:0; font-size:13px; line-height:1.4; white-space:pre-wrap; overflow-wrap:anywhere; }
+.spoken-title-choice-panel p { margin:2px; color:var(--article-muted); font-size:13px; }
+.spoken-title[data-writing-field^="spokenTitle/"] { height:auto; min-height:2.8rem; field-sizing:content; resize:none; font-size:14px; line-height:1.45; overflow-wrap:anywhere; }
+@media(max-width:760px) {
+    .spoken-title-grid { position:relative; }
+    .spoken-publication-field { position:static; }
+}
+#spokenPanel { overflow:auto; }
 .spoken-toolbar, #spokenImports, .article-edit-issue { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .spoken-toolbar { justify-content:space-between; }
-#spokenPanel textarea { flex:1; min-height:0; resize:none; padding:clamp(16px,3vw,40px); font:inherit; line-height:1.9; }
+#spokenSummary { resize:vertical; }
+#spokenText, #spokenVoiceText { flex:1; min-height:10em; resize:none; padding:clamp(16px,3vw,40px); font:inherit; line-height:1.9; }
 .article-edit-issue { color:var(--article-text); white-space:pre-wrap; max-height:30vh; overflow:auto; }
 .article-kinds { grid-column:2; grid-row:1; }
 .article-toolbar-actions { grid-column:3; grid-row:1; }

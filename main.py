@@ -4079,9 +4079,11 @@ class CanvasAudioRequest(BaseModel):
     family_id: str = ""
     reference_audio: str = ""
     reference_audios: List[str] = Field(default_factory=list)
+    reference_images: List[str] = Field(default_factory=list)
+    source_videos: List[str] = Field(default_factory=list)
     input_roles: Dict[str, int] = Field(default_factory=dict)
     speaker: str = ""
-    audio_format: str = "mp3"
+    audio_format: str = "wav"
     sample_rate: int = 24000
     speech_rate: int = 0
     loudness_rate: int = 0
@@ -4102,6 +4104,8 @@ def canvas_video_capability_parameters(payload: CanvasVideoRequest) -> Dict[str,
         "resolution": ("resolution", str(payload.resolution or "").strip()),
         "generate_audio": ("generate_audio", payload.generate_audio),
     }
+    if payload.model in DECEMBER_VIDEO_MODELS:
+        mapping["seed"] = ("seed", payload.seed)
     values = {
         parameter: value
         for request_field, (parameter, value) in mapping.items()
@@ -8778,6 +8782,14 @@ def merge_request_body(base, overlay):
 def ai_money_image_request_body(prompt, model, reference_urls=None, aspect_ratio="", resolution="", capability_parameters=None):
     model_name = normalize_laohu_model_id(selected_model(model, "seedream-v5-pro-t2i"))
     references = [str(url or "").strip() for url in (reference_urls or []) if str(url or "").strip()]
+    if model_name in DECEMBER_IMAGE_MODELS:
+        from laohu_protocols import documented_image_body
+        try:
+            return documented_image_body(
+                model_name, prompt, references, capability_parameters, aspect_ratio, resolution,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     if model_name.lower() in AI_MONEY_IMAGE_UPSCALER_MODELS:
         validation_parameters = capability_parameters or {}
         validate_laohu_protocol_inputs(
@@ -8824,12 +8836,12 @@ LAOHU_NOVEMBER_IMAGE_PROTOCOL_MODELS = {
     "minimax-h3-image", "qwen-image-2.1-turbo", "laohu-image-g-v2.6-lowprice",
 } | AI_MONEY_IMAGE_UPSCALER_MODELS
 
-from laohu_protocols import HEYGEN_AVATAR_MODELS, MINIMAX_WORKFLOW_MODELS, SEEDANCE_25_MODELS
+from laohu_protocols import DECEMBER_IMAGE_MODELS, DECEMBER_VIDEO_MODELS, HEYGEN_AVATAR_MODELS, MINIMAX_WORKFLOW_MODELS, SEEDANCE_25_MODELS
 
 LAOHU_NOVEMBER_VIDEO_PROTOCOL_MODELS = {
     "minimax-h3-comfyui-max", "kling-v4-flash", "laohu-video-g-omni-1.2-flash-lowprice",
     "seedance-2.5-standard-draft-to-video", "seedance-2.5-global-standard-draft-to-video",
-} | AI_MONEY_VIDEO_UPSCALER_MODELS | SEEDANCE_25_MODELS | HEYGEN_AVATAR_MODELS | MINIMAX_WORKFLOW_MODELS
+} | AI_MONEY_VIDEO_UPSCALER_MODELS | SEEDANCE_25_MODELS | HEYGEN_AVATAR_MODELS | MINIMAX_WORKFLOW_MODELS | DECEMBER_VIDEO_MODELS
 
 
 def validate_laohu_protocol_inputs(model, prompt, parameters, counts):
@@ -8841,12 +8853,19 @@ def validate_laohu_protocol_inputs(model, prompt, parameters, counts):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return model_name
 
-def ai_money_video_request_body(model, prompt, seconds, aspect_ratio="", resolution="", image_urls=None, video_urls=None, audio_urls=None, generate_audio=False, return_last_frame=False, seed=None, capability_parameters=None):
+def ai_money_video_request_body(model, prompt, seconds, aspect_ratio="", resolution="", image_urls=None, video_urls=None, audio_urls=None, generate_audio=None, return_last_frame=False, seed=None, capability_parameters=None):
     model_name = normalize_laohu_model_id(selected_model(model, "seedance-2.0-fast-t2v"))
     lower_model = model_name.lower()
     images = [str(url or "").strip() for url in (image_urls or []) if str(url or "").strip()]
     videos = [str(url or "").strip() for url in (video_urls or []) if str(url or "").strip()]
     audios = [str(url or "").strip() for url in (audio_urls or []) if str(url or "").strip()]
+    if model_name in DECEMBER_VIDEO_MODELS:
+        from laohu_protocols import december_video_parameters
+        legacy = {"aspect_ratio": aspect_ratio, "resolution": resolution, "generate_audio": generate_audio, "seed": seed}
+        try:
+            capability_parameters = december_video_parameters(model_name, capability_parameters, legacy, seconds)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     if model_name in LAOHU_NOVEMBER_VIDEO_PROTOCOL_MODELS or lower_model in AI_MONEY_VIDEO_UPSCALER_MODELS:
         validation_parameters = dict(capability_parameters or {})
         if not any(key in validation_parameters for key in ("seconds", "duration")):
@@ -8921,12 +8940,21 @@ def ai_money_fashvsr_request_body(model, video_url):
     return {"model": model_name, "metadata": {"video_url": source_url}}
 
 AI_MONEY_AUDIO_FORMATS = {"wav", "mp3", "pcm", "ogg_opus"}
+from laohu_protocols import SEED_AUDIO_VARIANTS, seed_audio_body, seed_audio_output_items
 AI_MONEY_AUDIO_SAMPLE_RATES = {8000, 16000, 24000, 32000, 44100}
 AI_MONEY_REFERENCE_AUDIO_MODELS = {
     "qwen3-tts-flash", "qwen3-tts-instruct-flash",
     "minimax-music-2.6", "minimax-speech-2.8-hd", "minimax-speech-2.8-turbo",
     "minimax-voice-clone",
 }
+
+def validate_laohu_media_metadata(profile, prompt, images, videos, audios):
+    inputs = {"prompt": prompt, "reference": images, "source_video": videos, "reference_audio": audios}
+    try:
+        MODEL_CAPABILITY_REGISTRY.validate_input_metadata(profile, canvas_input_metadata(profile, inputs))
+    except ModelCapabilityError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
 
 def ai_money_music_api_url(provider, action=""):
     base_url = laohu_api_base_url(provider)
@@ -8974,16 +9002,62 @@ def ai_money_flowmusic_request_body(model, prompt, reference_audio_url="", capab
         body.setdefault("version", "lyria-3.5")
     return body
 
-def ai_money_audio_request_body(model, prompt, reference_audio_url="", speaker="", audio_format="mp3", sample_rate=24000, speech_rate=0, loudness_rate=0, pitch_rate=0, capability_parameters=None):
+def ai_money_audio_request_body(model, prompt, reference_audio_url="", speaker="", audio_format="wav", sample_rate=24000, speech_rate=0, loudness_rate=0, pitch_rate=0, capability_parameters=None, *, image_urls=None, video_urls=None, audio_urls=None):
     model_name = normalize_laohu_model_id(selected_model(model, "doubao-seed-audio-1.0"))
+    if model_name in SEED_AUDIO_VARIANTS:
+        try:
+            return seed_audio_body(model_name, prompt, image_urls or [], video_urls or [],
+                                   audio_urls or ([reference_audio_url] if reference_audio_url else []),
+                                   capability_parameters or {})
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     if model_name in {
-        "doubao-seed-tts-2.0", "kling-lip-sync-tts", "laohu/gm-2.5-flash-tts",
+        "bytedance-seed/seed-tts-3-0", "doubao-seed-tts-2.0", "kling-lip-sync-tts", "laohu/gm-2.5-flash-tts",
         "laohu/gm-2.5-pro-tts", "qwen-audio-3.1-tts-flash", "qwen-audio-3.1-tts-plus",
-        "qwen-audio-3.1-tts-next", "qwen/qwen3-tts-1.7b",
+        "qwen-audio-3.1-tts-next",
     }:
         return merge_request_body({"model": model_name, "prompt": str(prompt or "")}, capability_parameters)
+    if model_name == "qwen/qwen3-tts-1.7b":
+        body = merge_request_body({"model": model_name, "prompt": str(prompt or "")}, capability_parameters)
+        metadata = body.setdefault("metadata", {})
+        refs = audio_urls or ([reference_audio_url] if reference_audio_url else [])
+        if len(refs) > 1 or (refs and metadata.get("voice")):
+            raise HTTPException(400, "Qwen3 TTS 可选择预置音色或一段参考录音")
+        if metadata.get("reference_text") and not refs:
+            raise HTTPException(400, "录音原文需要同时连接参考录音")
+        if refs:
+            metadata["audio_urls"] = refs
+        return body
     if model_name.lower().startswith("flowmusic-"):
         return ai_money_flowmusic_request_body(model_name, prompt, reference_audio_url, capability_parameters)
+    if model_name.startswith("mureka-v9.5-"):
+        from laohu_protocols import validate_mureka_95
+        metadata = dict((capability_parameters or {}).get("metadata") or {})
+        references = audio_urls or ([reference_audio_url] if reference_audio_url else [])
+        description = str(prompt or "").strip()
+        counts = {"prompt": bool(description), "audio": len(references),
+                  "image": len(image_urls or []), "video": len(video_urls or [])}
+        try:
+            validate_mureka_95(model_name, metadata, counts)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        max_chars = 2000 if model_name.endswith("-song") and not metadata.get("lyrics") else 1024
+        if len(description) > max_chars:
+            raise HTTPException(400, f"当前 Mureka 模式的创作说明最多 {max_chars} 个字符")
+        if references:
+            metadata["audio_urls"] = references
+        if video_urls:
+            metadata["video_url"] = list(video_urls)
+        if isinstance(metadata.get("styles"), str):
+            metadata["styles"] = [metadata["styles"]]
+        body = {"model": model_name}
+        if image_urls:
+            body["images"] = list(image_urls)
+        if description:
+            body["prompt"] = description
+        if metadata:
+            body["metadata"] = metadata
+        return body
     if model_name in {"mureka-v8-bgm", "mureka-v9-bgm"}:
         raw_parameters = capability_parameters or {}
         metadata = dict(raw_parameters.get("metadata") or {}) if isinstance(raw_parameters, dict) else {}
@@ -9012,22 +9086,24 @@ def ai_money_audio_request_body(model, prompt, reference_audio_url="", speaker="
     if model_name != "doubao-seed-audio-1.0":
         raise HTTPException(status_code=400, detail="laohu 当前只开放已完成适配的豆包 Seed Audio 模型。")
     reference_audio = str(reference_audio_url or "").strip()
-    speaker_name = str(speaker or "").strip()
-    if reference_audio and speaker_name:
-        raise HTTPException(status_code=400, detail="参考音频与预设音色互斥，只能选择一种。")
-    format_name = str(audio_format or "mp3").strip().lower()
+    references = audio_urls or ([reference_audio] if reference_audio else [])
+    meta = (capability_parameters or {}).get("metadata") or {}
+    speaker_name = str(meta.get("speaker", speaker) or "").strip()
+    validate_laohu_protocol_inputs(model_name, prompt, {"speaker": speaker_name},
+                                   {"image": len(image_urls or []), "audio": len(references), "video": len(video_urls or [])})
+    format_name = str(meta.get("format", audio_format) or "wav").strip().lower()
     if format_name not in AI_MONEY_AUDIO_FORMATS:
         raise HTTPException(status_code=400, detail=f"不支持的音频格式：{format_name}")
     try:
-        rate = int(sample_rate or 24000)
+        rate = int(meta.get("sample_rate", sample_rate) or 24000)
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail="音频采样率必须是整数。") from exc
     if rate not in AI_MONEY_AUDIO_SAMPLE_RATES:
         raise HTTPException(status_code=400, detail=f"不支持的音频采样率：{rate}")
     controls = {
-        "speech_rate": (speech_rate, -50, 100),
-        "loudness_rate": (loudness_rate, -50, 100),
-        "pitch_rate": (pitch_rate, -12, 12),
+        "speech_rate": (meta.get("speech_rate", speech_rate), -50, 100),
+        "loudness_rate": (meta.get("loudness_rate", loudness_rate), -50, 100),
+        "pitch_rate": (meta.get("pitch_rate", pitch_rate), -12, 12),
     }
     normalized = {}
     for key, (value, minimum, maximum) in controls.items():
@@ -9039,14 +9115,16 @@ def ai_money_audio_request_body(model, prompt, reference_audio_url="", speaker="
             raise HTTPException(status_code=400, detail=f"{key} 必须在 {minimum} 到 {maximum} 之间。")
         normalized[key] = numeric
     metadata = {"format": format_name, "sample_rate": str(rate), **normalized}
-    if reference_audio:
+    if audio_urls:
+        metadata["audio_urls"] = list(audio_urls)
+    elif reference_audio:
         metadata["audio_url"] = reference_audio
     elif speaker_name:
         metadata["speaker"] = speaker_name
-    return merge_request_body(
-        {"model": model_name, "prompt": str(prompt or ""), "metadata": metadata},
-        capability_parameters,
-    )
+    body = {"model": model_name, "prompt": str(prompt or ""), "metadata": metadata}
+    if image_urls:
+        body["images"] = list(image_urls)
+    return body
 
 def ai_money_audio_output_urls(raw):
     urls = []
@@ -9140,22 +9218,30 @@ def audio_platform_receipt(response, kind, provider, model, task_id=""):
 
 async def wait_for_ai_money_audio_task(client, provider, task_id, model=""):
     base_url = laohu_api_base_url(provider)
-    task_url = f"{base_url}/v1/audio/generations/{urllib.parse.quote(str(task_id), safe='')}"
+    dubbing = SEED_AUDIO_VARIANTS.get(model) == "dubbing"
+    endpoint_kind, kind = ("video", "视频") if dubbing else ("audio", "音频")
+    task_url = f"{base_url}/v1/{endpoint_kind}/generations/{urllib.parse.quote(str(task_id), safe='')}"
     deadline = time.monotonic() + VIDEO_POLL_TIMEOUT
     delay = max(2.0, IMAGE_POLL_INTERVAL)
     while time.monotonic() < deadline:
         await asyncio.sleep(delay)
         response = await client.get(task_url, headers=api_headers(provider=provider))
         response.raise_for_status()
-        raw = audio_platform_receipt(response, "音频", provider, model, task_id)
+        raw = audio_platform_receipt(response, kind, provider, model, task_id)
         data = raw.get("data") if isinstance(raw, dict) and isinstance(raw.get("data"), dict) else raw
         status = str((data or {}).get("status") or (raw or {}).get("status") or "").upper()
-        if ai_money_audio_output_urls(raw) and status not in VIDEO_TASK_FAILURE_STATUSES:
+        if dubbing:
+            outputs = data.get("result_url")
+        elif model in SEED_AUDIO_VARIANTS:
+            outputs = seed_audio_output_items(raw, model)
+        else:
+            outputs = ai_money_audio_output_urls(raw)
+        if outputs and status not in VIDEO_TASK_FAILURE_STATUSES:
             return raw
         if status in VIDEO_TASK_SUCCESS_STATUSES:
             return raw
         delay = min(delay * 1.5, 10.0)
-    raise poll_deadline("音频", provider, task_id, model)
+    raise poll_deadline(kind, provider, task_id, model)
 
 async def wait_for_ai_money_music_task(client, provider, task_id, model=""):
     base_url = laohu_api_base_url(provider)
@@ -9176,7 +9262,7 @@ async def wait_for_ai_money_music_task(client, provider, task_id, model=""):
         delay = min(delay * 1.5, 10.0)
     raise poll_deadline("音乐", provider, task_id, model)
 
-async def generate_ai_money_audio(provider, model, prompt, reference_audio_url="", reference_audio_urls=None, speaker="", audio_format="mp3", sample_rate=24000, speech_rate=0, loudness_rate=0, pitch_rate=0, capability_parameters=None):
+async def generate_ai_money_audio(provider, model, prompt, reference_audio_url="", reference_audio_urls=None, speaker="", audio_format="wav", sample_rate=24000, speech_rate=0, loudness_rate=0, pitch_rate=0, capability_parameters=None, *, image_urls=None, video_urls=None):
     api_key = provider_env_key_value((provider or {}).get("id") or "ai-money")
     if not api_key:
         raise HTTPException(status_code=400, detail="laohu 未配置 API Key，请先在 API 设置中填写。")
@@ -9244,16 +9330,19 @@ async def generate_ai_money_audio(provider, model, prompt, reference_audio_url="
             local_urls = [await save_remote_audio_to_output(url, prefix="ai_money_suno_") for url in urls]
             return {"audios": [url for url in local_urls if url], "task_id": task_id, "raw": result}
         model_name = str(model or "").strip().lower()
-        body = ai_money_audio_request_body(model, prompt, reference_url, speaker, audio_format, sample_rate, speech_rate, loudness_rate, pitch_rate, capability_parameters)
-        if model_name == "qwen-audio-3.1-tts-next":
+        uploaded_images = [await ai_money_upload_reference(client, provider, url, "image") for url in (image_urls or [])]
+        uploaded_videos = [await ai_money_upload_reference(client, provider, url, "video") for url in (video_urls or [])]
+        uploaded_audios = []
+        if model_name in SEED_AUDIO_VARIANTS or model_name in {"doubao-seed-audio-1.0", "qwen-audio-3.1-tts-next"}:
             references = list(reference_audio_urls or ([reference_audio_url] if reference_audio_url else []))
-            if len(references) > 3:
+            if model_name == "qwen-audio-3.1-tts-next" and len(references) > 3:
                 raise HTTPException(400, "Qwen TTS Next 最多接受三段参考音频")
-            if references:
-                body.setdefault("metadata", {})["audio_urls"] = [
-                    reference_url if url == reference_audio_url else await ai_money_upload_reference(client, provider, url, "audio")
-                    for url in references
-                ]
+            uploaded_audios = [reference_url if url == reference_audio_url else await ai_money_upload_reference(client, provider, url, "audio")
+                               for url in references]
+        body = ai_money_audio_request_body(model, prompt, reference_url, speaker, audio_format, sample_rate, speech_rate, loudness_rate, pitch_rate,
+                                           capability_parameters, image_urls=uploaded_images, video_urls=uploaded_videos, audio_urls=uploaded_audios)
+        if model_name == "qwen-audio-3.1-tts-next" and uploaded_audios:
+            body.setdefault("metadata", {})["audio_urls"] = uploaded_audios
         response = await client.post(
             f"{base_url}/v1/audio/generations",
             headers=api_headers(provider=provider, model=body["model"]),
@@ -9261,11 +9350,18 @@ async def generate_ai_money_audio(provider, model, prompt, reference_audio_url="
         )
         response.raise_for_status()
         raw = audio_platform_receipt(response, "音频", provider, model)
-        task_id = extract_task_id(raw) or str(raw.get("id") or "") if isinstance(raw, dict) else ""
+        task_data = raw["data"] if isinstance(raw.get("data"), dict) else {}
+        task_id = extract_task_id(raw) or str(task_data.get("id") or raw.get("id") or "")
         result = raw
         immediate_text = ai_money_audio_result_text(raw) if model_name == "minimax-voice-clone" else ""
-        if not ai_money_audio_output_urls(raw) and not immediate_text and task_id:
+        outputs = seed_audio_output_items(raw, model_name) if model_name in SEED_AUDIO_VARIANTS else ai_money_audio_output_urls(raw)
+        if not outputs and not immediate_text and task_id:
             result = await wait_for_ai_money_audio_task(client, provider, task_id, model)
+        if model_name in SEED_AUDIO_VARIANTS:
+            audios = await save_seed_audio_outputs(result, model_name)
+            if not audios:
+                raise missing_output("音频", provider, model, task_id, "音频地址")
+            return {"audios": audios, "task_id": task_id, "raw": result}
         if model_name == "minimax-voice-clone":
             result_text = ai_money_audio_result_text(result)
             if not result_text:
@@ -9280,6 +9376,14 @@ async def generate_ai_money_audio(provider, model, prompt, reference_audio_url="
             raise missing_output("音频", provider, model, task_id, "音频地址")
         local_urls = [await save_remote_audio_to_output(url, prefix="ai_money_audio_") for url in urls]
         return {"audios": [url for url in local_urls if url], "task_id": task_id, "raw": result}
+
+async def save_seed_audio_outputs(result, model):
+    items = seed_audio_output_items(result, model)
+    for item in items:
+        item["url"] = await save_remote_audio_to_output(item["url"], prefix="ai_money_audio_")
+        if item.get("label") or item.get("role"):
+            item["name"] = item.get("label") or item["role"]
+    return items
 
 def ai_money_file_url(payload):
     if isinstance(payload, list):
@@ -9356,7 +9460,28 @@ async def ai_money_upload_reference(client, provider, ref_url, kind="image"):
 async def generate_ai_money_image(prompt, size, quality, model, reference_images, provider, aspect_ratio="", resolution="", capability_parameters=None):
     base_url = laohu_api_base_url(provider)
     model_name = normalize_laohu_model_id(model)
-    if model_name in LAOHU_NOVEMBER_IMAGE_PROTOCOL_MODELS:
+    prepared = None
+    if model_name in DECEMBER_IMAGE_MODELS:
+        from laohu_protocols import documented_image_body
+        from model_capabilities import ai_money_profile_from_model_id
+        refs = reference_images or []
+        if len(refs) > ONLINE_IMAGE_REFERENCE_MAX:
+            raise HTTPException(400, f"当前图片上传最多支持 {ONLINE_IMAGE_REFERENCE_MAX} 张参考图")
+        try:
+            prepared = documented_image_body(
+                model_name, prompt, [str(ref.get("url") or "") for ref in refs],
+                capability_parameters, aspect_ratio, resolution, before_upload=True, quality=quality,
+            )
+            profile = ai_money_profile_from_model_id(model_name, "image_generation")
+            ref_spec = profile["inputs"].get("reference", {})
+            if refs and ref_spec.get("mime_types"):
+                known = [{**ref, "width": ref.get("natural_w") or ref.get("width") or None,
+                          "height": ref.get("natural_h") or ref.get("height") or None} for ref in refs]
+                metadata = canvas_input_metadata(profile, {"reference": refs}, {"reference": known})
+                MODEL_CAPABILITY_REGISTRY.validate_input_metadata(profile, metadata, prepared.get("metadata"))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+    elif model_name in LAOHU_NOVEMBER_IMAGE_PROTOCOL_MODELS:
         validate_laohu_protocol_inputs(
             model_name, prompt, capability_parameters or {},
             {"image": len(reference_images or [])},
@@ -9365,7 +9490,14 @@ async def generate_ai_money_image(prompt, size, quality, model, reference_images
     async with httpx.AsyncClient(timeout=AI_REQUEST_TIMEOUT) as client:
         for ref in (reference_images or [])[:ONLINE_IMAGE_REFERENCE_MAX]:
             references.append(await ai_money_upload_reference(client, provider, ref.get("url"), "image"))
-        body = ai_money_image_request_body(prompt, model, references, aspect_ratio, resolution, capability_parameters)
+        if prepared is None:
+            body = ai_money_image_request_body(prompt, model, references, aspect_ratio, resolution, capability_parameters)
+        else:
+            body = prepared
+            if references:
+                if model_name == "flux-3.1-image" and any(not url.startswith("https://") for url in references):
+                    raise HTTPException(400, "FLUX 3.1 参考图需为公开 HTTPS 地址")
+                body["images"] = references
         response = await client.post(
             f"{base_url}/v1/image/generations",
             headers=api_headers(provider=provider, model=body["model"]),
@@ -9595,6 +9727,17 @@ async def generate_ai_money_video(payload, provider, capability_parameters=None)
         if not task_id and isinstance(raw, dict):
             data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
             task_id = data.get("id") or raw.get("id") or raw.get("task_id")
+        if SEED_AUDIO_VARIANTS.get(model_name) == "dubbing":
+            result = audio_platform_receipt(response, "视频", provider, model_name)
+            data = result["data"] if isinstance(result.get("data"), dict) else result
+            if not data.get("result_url") and task_id:
+                result = await wait_for_ai_money_audio_task(client, provider, task_id, model_name)
+            data = result["data"] if isinstance(result.get("data"), dict) else result
+            if not data.get("result_url"):
+                raise missing_output("视频", provider, payload.model, task_id, "翻配视频地址")
+            video = await save_remote_video_to_output(data["result_url"], prefix="ai_money_video_")
+            return {"videos": [video], "audios": await save_seed_audio_outputs(result, model_name),
+                    "task_id": task_id, "raw": result}
         result = raw if video_output_urls(raw) else await wait_for_video_task(client, provider, str(task_id), f"{base_url}{submit_endpoint}") if task_id else raw
         urls = video_output_urls(result)
         if not urls:
@@ -17736,7 +17879,8 @@ async def canvas_cost_estimate(payload: CanvasCostEstimateRequest):
                 endpoint = f"/v1/music/generations{suffix}/estimate"
             else:
                 body = ai_money_audio_request_body(model, prompt, reference,
-                    speaker=payload.parameters.get("speaker", ""), capability_parameters=platform)
+                    speaker=payload.parameters.get("speaker", ""), capability_parameters=platform,
+                    image_urls=images, video_urls=videos, audio_urls=audios)
                 if model == "qwen-audio-3.1-tts-next" and audios:
                     body.setdefault("metadata", {})["audio_urls"] = audios
                 endpoint = "/v1/audio/generations/estimate"
@@ -17821,6 +17965,8 @@ def _canvas_input_display_name(value, fallback):
         if name:
             return str(name)
         value = value.get("url") or value.get("path") or value.get("src") or ""
+    if str(value or "").startswith("data:"):
+        return fallback
     clean = urllib.parse.unquote(str(value or "").split("?", 1)[0]).rstrip("/")
     return os.path.basename(clean) or fallback
 
@@ -17837,7 +17983,7 @@ def _probe_canvas_media_properties(path):
         proc = subprocess.run(
             [
                 ffprobe, "-v", "error", "-select_streams", "v:0",
-                "-show_entries", "format=duration:stream=width,height",
+                "-show_entries", "format=duration,format_name:format_tags=major_brand:stream=width,height,avg_frame_rate",
                 "-of", "json", path,
             ],
             capture_output=True,
@@ -17848,6 +17994,16 @@ def _probe_canvas_media_properties(path):
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
         return {}
     result = {}
+    media_format = data.get("format") or {}
+    container = media_format.get("format_name") or ""
+    if container:
+        if container.startswith("mov,mp4,"):
+            brand = str((media_format.get("tags") or {}).get("major_brand") or "").strip().lower()
+            result["mime"] = "video/quicktime" if brand == "qt" else "video/mp4"
+            if brand.startswith("3g"):
+                result["mime"] = "video/3gpp"
+        else:
+            result["mime"] = {"mp3": "audio/mpeg", "wav": "audio/wav"}.get(container, "application/octet-stream")
     try:
         duration = float((data.get("format") or {}).get("duration") or 0)
         if math.isfinite(duration) and duration > 0:
@@ -17855,6 +18011,13 @@ def _probe_canvas_media_properties(path):
     except (TypeError, ValueError):
         pass
     stream = next((item for item in (data.get("streams") or []) if isinstance(item, dict)), {})
+    try:
+        numerator, denominator = str(stream.get("avg_frame_rate") or "").split("/")
+        fps = float(numerator) / float(denominator)
+        if math.isfinite(fps) and fps > 0:
+            result["fps"] = fps
+    except (ValueError, ZeroDivisionError):
+        pass
     for field in ("width", "height"):
         try:
             value = int(stream.get(field) or 0)
@@ -17887,6 +18050,18 @@ def canvas_input_metadata(profile, inputs, provided=None):
             url = _canvas_input_url(value)
             if url:
                 current.setdefault("url", url)
+            if url.startswith("data:") and (spec.get("max_bytes") or spec.get("mime_types")) and ";base64," in url:
+                header, encoded = url.split(";base64,", 1)
+                padding = len(encoded) - len(encoded.rstrip("="))
+                current["mime"] = header[5:].lower()
+                current["bytes"] = len(encoded) * 3 // 4 - padding
+                if media_type == "image" and any(key in spec for key in ("min_width", "max_pixels", "max_long_edge_by_resolution")):
+                    try:
+                        with Image.open(BytesIO(base64.b64decode(encoded, validate=True))) as image:
+                            current["width"], current["height"] = image.size
+                            current["mime"] = Image.MIME.get(image.format, current["mime"])
+                    except (OSError, ValueError) as exc:
+                        raise ModelCapabilityError("无法读取输入图片，请检查图片内容与编码") from exc
             path = local_media_reference_path(url) if url else None
             if path and os.path.isfile(path):
                 try:
@@ -17897,6 +18072,8 @@ def canvas_input_metadata(profile, inputs, provided=None):
                     try:
                         with Image.open(path) as image:
                             current["width"], current["height"] = image.size
+                            if mime := Image.MIME.get(image.format):
+                                current["mime"] = mime
                     except Exception:
                         pass
                 elif media_type in {"video", "audio"}:
@@ -17923,7 +18100,7 @@ async def model_capability_dry_run(payload: ModelCapabilityDryRunRequest):
             option_id=payload.option_id,
         )
         metadata = canvas_input_metadata(profile, payload.inputs, payload.input_metadata)
-        MODEL_CAPABILITY_REGISTRY.validate_input_metadata(profile, metadata)
+        MODEL_CAPABILITY_REGISTRY.validate_input_metadata(profile, metadata, payload.parameters)
         return MODEL_CAPABILITY_REGISTRY.build_dry_run(
             profile,
             inputs=payload.inputs,
@@ -18207,7 +18384,7 @@ async def _canvas_preflight_impl(payload: CanvasPreflightRequest, *, verified_ca
                 allow_disabled_option=bool(manager_option),
             )
             metadata = canvas_input_metadata(profile, payload.inputs, payload.input_metadata)
-            MODEL_CAPABILITY_REGISTRY.validate_input_metadata(profile, metadata)
+            MODEL_CAPABILITY_REGISTRY.validate_input_metadata(profile, metadata, payload.parameters)
             result = MODEL_CAPABILITY_REGISTRY.build_dry_run(
                 profile, inputs=payload.inputs, parameters=payload.parameters, input_roles=payload.input_roles,
             )
@@ -18623,7 +18800,10 @@ def classify_upstream_model(mid):
     from model_capabilities import _laohu_documented_profiles
     documented = Path(BASE_DIR) / "data/model_capabilities/providers/ai-money.json"
     profiles = _laohu_documented_profiles(str(documented), documented.stat().st_mtime_ns)
-    exact = next((p for p in profiles.get("models", []) if p.get("model_id") == normalized and p.get("version", 0) >= 3), None)
+    matches = [p for p in profiles.get("models", []) if p.get("model_id") == normalized]
+    if matches and all(p.get("readiness") in {"needs_profile", "adapter_missing"} for p in matches):
+        return "other"
+    exact = next((p for p in matches if p.get("version", 0) >= 3), None)
     if exact:
         return {"text_generation":"chat", "image_generation":"image", "video_generation":"video", "audio_generation":"audio", "music_generation":"audio"}.get(exact.get("node_type"), "other")
     if lc in {"laohu-upscaler", "minimax-h3"}:
@@ -19187,6 +19367,8 @@ async def build_online_image_result(payload: OnlineImageRequest):
     model = selected_model(payload.model, default_model)
     refs = [ref.dict() for ref in payload.reference_images if ref.url]
     image_refs = image_references(refs)
+    if is_ai_money_provider(provider) and model in DECEMBER_IMAGE_MODELS and len(image_refs) != len(refs):
+        raise HTTPException(400, f"{model} 只接受图片媒体输入")
     count = max(1, min(8, int(payload.n or 1)))
     capability_parameters = {
         key: value for key, value in {
@@ -20769,12 +20951,14 @@ async def canvas_audio_generation(payload: CanvasAudioRequest, node_type: str = 
         node_type,
         input_counts={
             "prompt": prompt_count,
-            "image": 0,
-            "video": 0,
+            "image": len(payload.reference_images),
+            "video": len(payload.source_videos),
             "audio": len(references),
         },
         input_roles=payload.input_roles or {
             "prompt": prompt_count,
+            "reference": len(payload.reference_images),
+            "source_video": len(payload.source_videos),
             "reference_audio": len(references),
         },
         parameters=canvas_audio_capability_parameters(payload),
@@ -20783,6 +20967,8 @@ async def canvas_audio_generation(payload: CanvasAudioRequest, node_type: str = 
     model = str(profile.get("model_id") or model)
     payload.model = model
     capability_parameters = canvas_audio_capability_parameters(payload)
+    if model in SEED_AUDIO_VARIANTS or model in {"doubao-seed-audio-1.0", "bytedance-seed/seed-tts-3-0", "qwen/qwen3-tts-1.7b"} or model.startswith("mureka-v9.5-"):
+        validate_laohu_media_metadata(profile, payload.prompt, payload.reference_images, payload.source_videos, references)
     platform_parameters = MODEL_CAPABILITY_REGISTRY.platform_parameters(profile, capability_parameters)
     kind = "音乐" if node_type == "music_generation" else "音频"
     if is_runninghub_provider(provider):
@@ -20797,6 +20983,8 @@ async def canvas_audio_generation(payload: CanvasAudioRequest, node_type: str = 
             prompt=payload.prompt,
             reference_audio_url=references[0] if references and model != "suno-create-model" else "",
             reference_audio_urls=references,
+            image_urls=payload.reference_images,
+            video_urls=payload.source_videos,
             speaker=payload.speaker,
             audio_format=payload.audio_format,
             sample_rate=payload.sample_rate,
@@ -20851,6 +21039,8 @@ async def canvas_video(payload: CanvasVideoRequest):
     )
     validate_canvas_video_prompt(profile, payload.prompt)
     model = str(profile.get("model_id") or model)
+    if model in DECEMBER_VIDEO_MODELS or SEED_AUDIO_VARIANTS.get(model) == "dubbing":
+        validate_laohu_media_metadata(profile, payload.prompt, [item.url for item in payload.images], payload.videos, payload.audios)
     payload.model = model
     platform_parameters = MODEL_CAPABILITY_REGISTRY.platform_parameters(profile, capability_parameters)
     if is_jimeng_provider(provider):
@@ -21321,6 +21511,7 @@ async def canvas_video(payload: CanvasVideoRequest):
 def ai_money_text_specialist_url(provider, operation):
     base_url = laohu_api_base_url(provider)
     path = {
+        "structured_decision": "/v1/decisions",
         "transcription": "/v1/audio/transcriptions",
         "prompt_enhancement": "/v1/video/generations",
         "image_description": "/v1/midjourney/generations/describe",
@@ -21377,10 +21568,10 @@ async def generate_ai_money_special_text(payload, provider, profile, platform_pa
     async with httpx.AsyncClient(timeout=VIDEO_POLL_TIMEOUT) as client:
         if operation == "transcription":
             if not payload.audios:
-                raise HTTPException(status_code=400, detail="Whisper 转写需要连接一个音频素材。")
+                raise HTTPException(status_code=400, detail="语音转写需要连接一个音频素材。")
             file_part = await yuli_fetch_reference_bytes(client, payload.audios[0])
             if not file_part:
-                raise HTTPException(status_code=400, detail="无法读取 Whisper 输入音频。")
+                raise HTTPException(status_code=400, detail="无法读取转写所用的音频。")
             filename, content, mime = file_part
             response = await client.post(
                 ai_money_text_specialist_url(provider, operation),
@@ -21390,6 +21581,21 @@ async def generate_ai_money_special_text(payload, provider, profile, platform_pa
             )
             response.raise_for_status()
             raw = response.json()
+        elif operation == "structured_decision":
+            from laohu_protocols import decision_questions
+            try:
+                questions = decision_questions(platform_parameters.get("questions"))
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            response = await client.post(ai_money_text_specialist_url(provider, operation),
+                headers=api_headers(provider=provider, model=payload.model),
+                json={"model": payload.model, "state": payload.message, "questions": questions})
+            response.raise_for_status()
+            raw = response.json()
+            if not isinstance(raw, dict) or not isinstance(raw.get("answers"), dict):
+                raise HTTPException(502, "结构化决策接口未返回 answers 对象")
+            return {"text": json.dumps(raw["answers"], ensure_ascii=False, indent=2), "model": payload.model,
+                    "raw_usage": raw.get("usage"), "raw": raw}
         elif operation == "asset_creation":
             images = [await ai_money_upload_reference(client, provider, image, "image") for image in payload.images]
             videos = [await ai_money_upload_reference(client, provider, video, "video") for video in payload.videos[:1]]
@@ -21433,10 +21639,64 @@ async def generate_ai_money_special_text(payload, provider, profile, platform_pa
             task_id = extract_task_id(raw) or str((raw.get("data") or {}).get("id") or raw.get("id") or "")
             if not ai_money_special_text_value(raw, operation) and task_id:
                 raw = await wait_for_ai_money_text_task(client, provider, task_id)
-        text = ai_money_special_text_value(raw, operation)
+        if operation == "transcription" and (platform_parameters or {}).get("response_format") == "verbose_json":
+            text = json.dumps(raw, ensure_ascii=False, indent=2)
+        else:
+            text = ai_money_special_text_value(raw, operation)
         if not text:
             raise HTTPException(status_code=502, detail=f"laohu 文本专用接口没有返回文本：{str(raw)[:500]}")
         return {"text": text, "model": payload.model, "raw_usage": None, "raw": raw}
+
+async def chat_audio_content_part(reference, spec):
+    limit = spec["max_bytes"]
+    too_large = "录音超过画梦枋当前单段大小上限"
+    path = local_media_reference_path(reference) if _local_media_route(reference) else None
+    if path:
+        with open(path, "rb") as source:
+            raw = source.read(limit + 1)
+        mime = content_type_for_path(path)
+    elif reference.startswith("data:"):
+        header, separator, encoded = reference.partition(",")
+        if not separator or not header.endswith(";base64"):
+            raise HTTPException(400, "录音数据需要使用 base64 编码")
+        if len(encoded) > 4 * ((limit + 2) // 3):
+            raise HTTPException(413, too_large)
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except ValueError as exc:
+            raise HTTPException(400, "录音数据编码无效") from exc
+        mime = header[5:].split(";", 1)[0]
+    elif reference.startswith(("https://", "http://")):
+        async with httpx.AsyncClient(timeout=30, trust_env=False, follow_redirects=False) as client:
+            for _ in range(6):
+                target = await asyncio.to_thread(public_download_target, reference)
+                try:
+                    async with client.stream("GET", target["pinned_url"], headers={"Host": target["host_header"]},
+                                             extensions={"sni_hostname": target["sni_hostname"]}) as response:
+                        if response.is_redirect and response.headers.get("location"):
+                            reference = urllib.parse.urljoin(reference, response.headers["location"])
+                            continue
+                        response.raise_for_status()
+                        mime = response.headers.get("content-type", "").partition(";")[0]
+                        raw = bytearray()
+                        async for chunk in response.aiter_bytes(256 * 1024):
+                            if len(raw) + len(chunk) > limit:
+                                raise HTTPException(413, too_large)
+                            raw.extend(chunk)
+                        break
+                except httpx.HTTPError as exc:
+                    raise HTTPException(502, "读取参考录音失败") from exc
+            else:
+                raise HTTPException(400, "录音下载重定向过多")
+    else:
+        raise HTTPException(400, "找不到参考录音")
+    if len(raw) > limit:
+        raise HTTPException(413, too_large)
+    if not raw or mime.lower() not in spec["mime_types"]:
+        raise HTTPException(400, "请选择非空的 WAV 或 MP3 录音")
+    audio_format = "mp3" if mime.lower() in ("audio/mpeg", "audio/mp3") else "wav"
+    return {"type": "input_audio", "input_audio": {"format": audio_format, "data": base64.b64encode(raw).decode("ascii")}}
+
 
 @app.post("/api/canvas-llm")
 async def canvas_llm(payload: CanvasLLMRequest):
@@ -21519,12 +21779,13 @@ async def canvas_llm(payload: CanvasLLMRequest):
     model = str(profile.get("model_id") or model)
     payload.model = model
     platform_parameters = MODEL_CAPABILITY_REGISTRY.platform_parameters(profile, payload.parameters)
-    if is_ai_money_provider(_provider) and str(profile.get("operation") or "") in {"transcription", "prompt_enhancement", "image_description", "asset_creation"}:
+    if is_ai_money_provider(_provider) and str(profile.get("operation") or "") in {"transcription", "structured_decision", "prompt_enhancement", "image_description", "asset_creation"}:
         try:
             return await generate_ai_money_special_text(payload, _provider, profile, platform_parameters)
         except httpx.HTTPError as exc:
             raise generation_http_failure(exc, "文本", _provider, model) from exc
-    if payload.audios:
+    accepts_chat_audio = is_ai_money_provider(_provider) and profile.get("request_mapping", {}).get("reference_audio") == "messages.content.input_audio"
+    if payload.audios and not accepts_chat_audio:
         raise HTTPException(status_code=400, detail="当前模型虽声明音频理解能力，但该平台的音频消息适配器尚未完成。")
     # 判断协议：APIMart 异步 vs 标准 OpenAI
     _llm_provider = get_api_provider(payload.provider, region=payload.region) if payload.provider not in ("modelscope",) else {}
@@ -21539,8 +21800,10 @@ async def canvas_llm(payload: CanvasLLMRequest):
     # 构造用户消息：有图片/视频时用 OpenAI/Gemini 多模态格式
     image_inputs = [img for img in (payload.images or []) if is_image_reference_value(img)]
     video_inputs = [video for video in (payload.videos or []) if is_video_reference_value(video)]
-    if image_inputs or video_inputs:
+    if image_inputs or video_inputs or payload.audios:
         content_parts = [{"type": "text", "text": payload.message}]
+        for recording in payload.audios or []:
+            content_parts.append(await chat_audio_content_part(recording, profile["inputs"]["reference_audio"]))
         ok_imgs = 0
         for img in image_inputs[:8]:
             if not img or not isinstance(img, str):
@@ -22099,6 +22362,7 @@ async def _studio_generate_request(request):
                                                      videos=inputs.get('source_video', []), audios=inputs.get('reference_audio', [])))
     if kind in {'audio', 'music'}:
         return await canvas_audio_generation(CanvasAudioRequest(**common, prompt=request['prompt'],
+                                            reference_images=images, source_videos=inputs.get('source_video', []),
                                             reference_audios=inputs.get('reference_audio', [])), kind + '_generation')
     raise HTTPException(400, '尚未适配此执行类型')
 
@@ -22857,7 +23121,7 @@ async def studio_collect(result, request, task):
                     result_id = value['url'].split('/api/results/')[-1].split('?')[0] if '/api/results/' in value['url'] else ''
                     stored = PROJECT_STORAGE.get_result(result_id) if result_id else None
                     if stored:
-                        value.update(resultId=result_id, name=stored['display_name'])
+                        value.update(resultId=result_id, name=value.get('label') or stored['display_name'])
                         if kind == 'text':
                             path = PROJECT_STORAGE.result_path(result_id)
                             if path:
@@ -22881,7 +23145,7 @@ def studio_bound_text_model_profile(canvas, node):
     provider_id, model_id = settings.get(provider_key), settings.get(model_key)
     values = (settings.get("capabilityParameters") or {}).get(model_id) or {}
     has_mentions = any(isinstance(value, str) and ("@{text:" in value or "@{text[" in value or "@{ref:" in value) for value in values.values())
-    if not has_mentions and not any(edge.get("to", edge.get("target")) == node.get("id") and
+    if provider_id != "ai-money" and not has_mentions and not any(edge.get("to", edge.get("target")) == node.get("id") and
                str(edge.get("targetFieldKey") or edge.get("target_field_key") or "").startswith("model-text::")
                for edge in canvas.get("connections") or []):
         return None
@@ -23725,12 +23989,19 @@ async def studio_music_prepare_generation_request(*, canvas, purpose, slot, outp
         and bool(str(snapshot.get("lyrics") or "").strip())
     )
     song_model = str(profile.get("operation") or "") == "music_song" or suno_song
+    mureka_95_song = profile.get("model_id") == "mureka-v9.5-song"
     style_field = "style" if suno_song else "style_prompt"
     prompt = ""
     if purpose == "cover":
         prompt = str(snapshot.get("cover_prompt") or "").strip()
         if not prompt:
             raise HTTPException(status_code=400, detail="请先保存封面提示词")
+    elif mureka_95_song:
+        prompt = str(snapshot.get("style_prompt") or "").strip()
+        if not (prompt or str(snapshot.get("lyrics") or "").strip()):
+            raise HTTPException(400, "请先保存歌曲的歌词或创作说明")
+        if "lyrics" in user_parameters:
+            raise HTTPException(400, "音乐作品的歌词取自已保存的正文")
     elif song_model:
         prompt = str(snapshot.get("lyrics") or "").strip()
         if not prompt:
@@ -23739,12 +24010,16 @@ async def studio_music_prepare_generation_request(*, canvas, purpose, slot, outp
         if str(snapshot.get("lyrics") or "").strip():
             raise HTTPException(status_code=400, detail="当前模型只声明了背景音乐 prompt，不能接收歌曲歌词")
         prompt = str(snapshot.get("style_prompt") or "").strip()
-        if not prompt:
+        optional_description = (profile.get("model_id") == "mureka-v9.5-soundtrack"
+                                or (profile.get("model_id") == "mureka-v9.5-instrumental" and snapshot.get("reference_audio_refs")))
+        if not prompt and not optional_description:
             raise HTTPException(status_code=400, detail="背景音乐模型需要已保存的风格提示词")
     else:
         raise HTTPException(status_code=400, detail="所选音乐模型未声明受支持的歌曲生成操作")
 
     resolved_parameters = {}
+    if mureka_95_song and str(snapshot.get("lyrics") or "").strip():
+        resolved_parameters["lyrics"] = snapshot["lyrics"]
     if suno_song:
         if (("custom" in user_parameters and user_parameters["custom"] is not True)
                 or ("instrumental" in user_parameters and user_parameters["instrumental"] is not False)):
@@ -23755,7 +24030,7 @@ async def studio_music_prepare_generation_request(*, canvas, purpose, slot, outp
         target_field = style_field if field == "style_prompt" else field
         if value and target_field in mapping and target_field in parameter_schema:
             resolved_parameters[target_field] = value
-    if (purpose == "song" and song_model
+    if (purpose == "song" and song_model and not mureka_95_song
             and str(snapshot.get("style_prompt") or "").strip()):
         if style_field not in mapping or style_field not in parameter_schema:
             raise HTTPException(status_code=400, detail="所选歌曲模型没有确认的 style_prompt 参数映射")

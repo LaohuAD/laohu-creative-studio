@@ -931,8 +931,15 @@ async function loadAll(){
     setStatus('准备就绪');
 }
 function render(){
-    const scrollState = [...document.querySelectorAll('.nav-scroll,.content-scroll,.detail-scroll')]
-        .map((el, index) => ({index, top:el.scrollTop, left:el.scrollLeft}));
+    const panes = ['.nav-scroll', '.content-scroll', '.detail-scroll'];
+    const positions = new Map();
+    if(root.dataset.renderedTab === activeTab){
+        for(const selector of panes){
+            const pane = root.querySelector(selector);
+            if(pane && (pane.scrollTop || pane.scrollLeft)) positions.set(selector, [pane.scrollTop, pane.scrollLeft]);
+        }
+    }
+    root.dataset.renderedTab = activeTab;
     document.querySelectorAll('[data-tab]').forEach(btn => btn.classList.toggle('active', btn.dataset.tab === activeTab));
     if(activeTab === 'projects') projectMedia.draw();
     else if(activeTab === 'prompts') renderPromptManager();
@@ -940,15 +947,9 @@ function render(){
     else if(activeTab === 'results') renderCanvasAssetsManager();
     else renderInputMaterialsManager();
     refreshIcons();
-    if(scrollState.length){
-        requestAnimationFrame(() => {
-            document.querySelectorAll('.nav-scroll,.content-scroll,.detail-scroll').forEach((el, index) => {
-                const saved = scrollState.find(item => item.index === index);
-                if(!saved) return;
-                el.scrollTop = saved.top;
-                el.scrollLeft = saved.left;
-            });
-        });
+    for(const [selector, [top, left]] of positions){
+        const pane = root.querySelector(selector);
+        if(pane){pane.scrollTop = top; pane.scrollLeft = left;}
     }
 }
 function renderInputMaterialsManager(){

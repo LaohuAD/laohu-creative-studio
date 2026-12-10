@@ -99,7 +99,7 @@
 
     function allowsEmptyPrompt(model){
         const nodeType = String(model?.node_type || '').trim();
-        if(!['image_generation', 'video_generation'].includes(nodeType)
+        if(!['image_generation', 'video_generation', 'music_generation', 'audio_generation', 'text_generation'].includes(nodeType)
             || model?.validation_mode !== 'strict'
             || model?.readiness !== 'ready'
             || model?.runnable !== true
@@ -149,6 +149,18 @@
         });
 
         const width = Number(values?.width);
+        if(profile?.model_id === 'doubao-seed-audio-1.0'
+            && [inputCounts?.image, inputCounts?.audio, hasValue(values.speaker) && String(values.speaker).trim()].filter(Boolean).length > 1){
+            issues.reference_audio = 'INPUT_INVALID';
+        }
+        if(/^(doubao|dola)-seed-audio-1\.5(?:$|-)/.test(profile?.model_id || '')){
+            if(profile.inputs?.reference && inputCounts?.image && inputCounts?.audio){
+                issues.reference_audio = 'INPUT_INVALID';
+            }
+            if(values.format === 'ogg_opus' && Number(values.sample_rate ?? specs.sample_rate?.default) !== 48000){
+                issues.sample_rate = 'PARAM_INVALID';
+            }
+        }
         const height = Number(values?.height);
         const resolutionIsSet = hasValue(values?.resolution);
         if(!resolutionIsSet && Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0){
@@ -166,6 +178,16 @@
             }
         }
 
+        if(specs.generation_type?.source_field === 'metadata.generation_type' && inputCounts != null){
+            const images = Number(inputCounts.image) || 0;
+            const videos = Number(inputCounts.video) || 0;
+            const audios = Number(inputCounts.audio) || 0;
+            if(values.generation_type === 'text' && (images || videos || audios)
+                || values.generation_type === 'frame' && (images < 1 || images > 2 || videos || audios)
+                || values.generation_type === 'reference' && !(images || videos || audios)){
+                issues.generation_type = 'PARAM_INVALID';
+            }
+        }
         if(/^seedance-2\.5-(?:global-)?(?:flash|standard)-(?:t2v|i2v|multi)$/.test(String(profile?.model_id || '').trim())){
             if(values?.draft === true && String(values?.resolution || '') !== '480p'){
                 issues.resolution = 'PARAM_INVALID';
@@ -218,6 +240,10 @@
             .filter(Boolean);
         // 本地 CLI 可能用一个聚合 operation 表示多条真实命令；命令白名单是更精确的运行依据。
         if(commands.length) return commands.includes(requested);
+        if(requested === 'image2video' && model.operation === 'reference_to_video' && model.inputs?.reference?.media_type === 'image'){
+            // A single attached picture may also serve as the reference for a reference-video model.
+            return true;
+        }
         const declared = modelExecutionMode(model);
         return !declared || declared === requested;
     }
