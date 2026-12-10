@@ -218,6 +218,13 @@ class HypitSettingsPrefetchBrowserTests(unittest.TestCase):
                     self.end_headers()
                     self.wfile.write(payload)
                     return
+                if path == "/api/config":
+                    self._json(200, {"api_providers": cls.state.provider_payload(), "comfy_instances": []})
+                    return
+                if path == "/api/smart-canvas/personalization":
+                    self._json(200, {"version": 1, "executionLayouts": {}, "parameterOptionOrder": {},
+                                     "modelOrder": {}, "parameterPresentation": {}})
+                    return
                 if path == "/api/hypit/settings-canvas":
                     with cls.state.condition:
                         cls.state.settings_canvas_calls += 1

@@ -1110,6 +1110,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
 
     @classmethod
     def wait_visual_stable(cls, page, timeout=12):
+        cls.cdp("Page.bringToFront", session_id=page["session"])
         probe = """(()=>{
             const root=document.documentElement,body=document.body,frame=document.querySelector('iframe.active');
             const child=frame?.contentDocument,sidebar=document.querySelector('.sidebar');
