@@ -153,6 +153,11 @@
         'zen-whitespace': {zh:'留白禅意风',en:'Zen Whitespace',color:'#d8d0be'},
         'moyu-ticket': {zh:'摸鱼票据风',en:'Moyu Ticket',color:'#d6a744'},
         'olive-journal': {zh:'橄榄手记',en:'Olive Journal',color:'#69734a'},
+        'wedraft-plain-paper': {zh:'素笺',en:'Plain Paper',color:'#7C634E'},
+        'wedraft-ink-journal': {zh:'墨刊',en:'Ink Journal',color:'#1A1A1A'},
+        'wedraft-jade-notes': {zh:'青岚',en:'Jade Notes',color:'#1F6B5C'},
+        'wedraft-blueprint': {zh:'蓝图',en:'Blueprint',color:'#2356B8'},
+        'wedraft-cinnabar': {zh:'朱砂',en:'Cinnabar',color:'#A63D33'},
     };
 
     function themeLabel(id){
@@ -741,7 +746,7 @@
         const showEmpty=!entry&&!pane.pending;
         empty.hidden=!showEmpty;
         if(showEmpty)empty.textContent=lane==='right'
-            ?L('先选择右栏，再点击左侧正文历史。','Select the right pane, then click a body-history card.')
+            ?L('选中右栏，点“查看正文历史”，再选一个版本。','Select the right pane, then choose a version under Browse versions.')
             :L('当前没有可读取的正文排版。','The current saved layout is unavailable.');
         if(entry){
             frame.hidden=false;
@@ -2560,10 +2565,12 @@
         return true;
     }
 
+    let railExpanded = false;
     function syncManagementDrawer(){
         const drawer=$('#articleManagementDrawer');
         if(!drawer)return;
-        drawer.open=!window.matchMedia('(max-width: 850px)').matches;
+        drawer.open=railExpanded && !window.matchMedia('(max-width: 850px)').matches;
+        $('#articleRailToggle').setAttribute('aria-expanded',String(drawer.open));
     }
 
     async function exportHtml(){
@@ -2609,7 +2616,7 @@
         $('#spokenVoiceText').placeholder=L('在这里编辑配音文字，修改会同步到朗读稿。','Edit the voice-over text here. Changes also update the reading manuscript.');
         $('[data-writing-discard]').textContent=L('采用已保存内容','Use saved text');
         $('#articleLayoutsTitle').textContent=en?'Theme':'主题';
-        $('#articleLayoutHint').textContent=en?'Choose a saved layout. HTML integrity is checked before copy or export.':'选择已保存的排版；复制或导出前会检查 HTML 完整性。';
+        $('#articleLayoutHint').textContent=en?'Select a layout to preview, copy or export.':'选中排版后，可预览、复制或导出正文。';
         $('#articlePreviewFrame').title=en?'Article preview':'文章正文预览';
         $('#articleCopyButton span').textContent=en?'Copy article':'复制正文';
         $('#articleExportButton span').textContent=en?'Export':'导出';
@@ -2623,6 +2630,21 @@
         $('#articlePreviewTab').textContent=en?'Layout preview':'排版预览';
         $('#articleCompareTab').textContent=en?'Compare body':'正文对比';
         $('#articleManagementSummary').textContent=en?'Article management and history':'文章管理与历史';
+        const railButton=$('#articleRailToggle');
+        railButton.title=en?'Toggle management sidebar':'收起或展开管理栏';
+        railButton.setAttribute('aria-label',railButton.title);
+        $('.article-jumps').setAttribute('aria-label',en?'Manage sections':'管理内容');
+        $('#articleAllSections').textContent=en?'All':'全部';
+        const labels=en?['Title','Cover','Body','Layout']:['标题','封面','正文','排版'];
+        const dock=$('.article-dock');
+        dock.setAttribute('aria-label',$('#articleManagementSummary').textContent);
+        document.querySelectorAll('[data-jump]').forEach((button,index)=>{
+            button.textContent=labels[index];
+            dock.children[index].querySelector('span').textContent=labels[index];
+            dock.children[index].title=labels[index];
+        });
+        $('#articlePhoneWidth span').textContent=en?'Phone width':'手机宽度';
+        $('#articlePhoneWidth').title=en?'Limit preview to 390 px. Export is unchanged.':'仅将预览收至 390 像素宽，不改变导出内容';
         $('#articleRevisionSummary').textContent=en?'Details':'详情';
         $('#articleTitleHistoryHeading').textContent=en?'Title history':'标题历史';
         $('#articleCoverCurrentHeading').textContent=en?'Cover':'封面';
@@ -2634,6 +2656,8 @@
         $('#articleBodyHistory').setAttribute('aria-label',en?'Body history':'正文历史');
         $('#articleImageNote').textContent=en?'After pasting, check how images and layout appear in the WeChat editor.':'复制后请在公众号编辑器中检查图片显示与样式。';
         $('#articleBodySectionHeading').textContent=en?'Body':'正文';
+        $('#articleCompareHistory span').textContent=en?'Browse versions':'查看正文历史';
+        $('#spokenPublishHeading').textContent=en?'Platform titles and synopsis':'平台标题与简介';
         $('#articleCopyTitleButton span').textContent=en?'Copy title':'复制标题';
         $('#articleCopyCoverButton span').textContent=en?'Copy image':'复制图片';
         $('#articleDownloadCoverButton span').textContent=en?'Download image':'下载图片';
@@ -3048,9 +3072,9 @@
                 }
             });
         });
-        document.addEventListener('keydown',event=>{if(event.key==='Escape'&&$('.article-preview-region.is-full-preview'))setFullPreview(false);});
+        document.addEventListener('keydown',event=>{if(event.key==='Escape'&&$('.article-preview-region.is-full-preview')){event.preventDefault();setFullPreview(false);}});
         window.addEventListener('studio-lang-change',applyLanguage);
-        window.addEventListener('studio-theme-change',renderArticle);
+
         window.addEventListener('message',event=>{
             if(event.origin!==location.origin||event.source!==window.parent)return;
             if(event.data?.type==='studio-lang'&&event.data.lang)window.StudioI18n?.set?.(event.data.lang);
@@ -3068,13 +3092,81 @@
         });
         window.addEventListener('pagehide',()=>{void finishAllCompareEdits();});
         const managementMedia=window.matchMedia('(max-width: 850px)');
+        $('#articleRailToggle').addEventListener('click',()=>{
+            railExpanded=!railExpanded;
+            syncManagementDrawer();
+        });
+        const dock=$('.article-dock');
+        const icons=['type','image','file-text','palette'];
+        document.querySelectorAll('.article-jumps [data-jump]').forEach((jump,index)=>{
+            const button=document.createElement('button');
+            button.type='button';
+            button.setAttribute('aria-controls','articleManagementDrawer');
+            button.innerHTML='<i aria-hidden="true" data-lucide="'+icons[index]+'"></i><span></span>';
+            button.addEventListener('click',()=>{
+                railExpanded=true;
+                syncManagementDrawer();
+                jump.click();
+            });
+            dock.append(button);
+        });
+        const rail=$('.article-layout-rail');
+        const sectionScroll=new Map();
+        $('.article-jumps').addEventListener('click',event=>{
+            const button=event.target.closest('button');
+            if(!button)return;
+            const key=button.dataset.jump||'';
+            const target=key && document.getElementById(key);
+            const previous=rail.dataset.section||'';
+            if(previous!==key){
+                sectionScroll.set(previous,rail.scrollTop);
+                rail.dataset.section=key;
+                for(const tab of button.parentElement.children)tab.setAttribute('aria-pressed',String(tab===button));
+                for(const section of rail.querySelectorAll('.article-management-section')){
+                    const heading=section.id==='articleCoverDetails'?'articleCoverCurrentHeading':section.getAttribute('aria-labelledby');
+                    section.hidden=Boolean(key && key!==heading);
+                }
+                rail.scrollTop=sectionScroll.get(key)||0;
+            }
+            if(target){
+                target.tabIndex=-1;
+                target.focus({preventScroll:true});
+            }
+        });
+        $('#articleCompareHistory').addEventListener('click',()=>{
+            if(managementMedia.matches)$('#articleManagementDrawer').open=true;
+            else {
+                railExpanded=true;
+                syncManagementDrawer();
+            }
+            $('#articleBodyHistoryDetails').open=true;
+            $('.article-jumps [data-jump="articleBodyVersionsHeading"]').click();
+        });
+        $('#articlePhoneWidth').addEventListener('click',event=>{
+            const narrow=$('#articlePreviewPanel').classList.toggle('phone-width');
+            event.currentTarget.setAttribute('aria-pressed',String(narrow));
+        });
+        document.addEventListener('keydown',event=>{
+            if(event.key!=='Escape'||event.defaultPrevented)return;
+            const drawer=$('#articleManagementDrawer');
+            if(!drawer.open||document.querySelector('dialog[open],.is-full-preview')||event.target.closest('details[open]')!==drawer)return;
+            if(managementMedia.matches){
+                drawer.open=false;
+                $('#articleManagementSummary').focus();
+            }else{
+                railExpanded=false;
+                syncManagementDrawer();
+                $('#articleRailToggle').focus({preventScroll:true});
+            }
+        });
         syncManagementDrawer();
         managementMedia.addEventListener?.('change',syncManagementDrawer);
     }
 
     async function initialize(){
+        bindEvents();
         if(window.lucide?.createIcons)window.lucide.createIcons();
-        bindEvents();applyLanguage();
+        applyLanguage();
         await loadArticle();
         state.syncTimer=window.setInterval(()=>{if(!document.hidden&&!state.pendingSaves)loadArticle({background:true});},20000);
     }

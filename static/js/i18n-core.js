@@ -2,6 +2,7 @@
     const KEY = 'studio_lang';
     const DEFAULT_LANG = 'zh';
     const dict = { zh: {}, en: {} };
+    let appliedLanguage = '';
 
     function lang(){
         return localStorage.getItem(KEY) || DEFAULT_LANG;
@@ -20,6 +21,7 @@
 
     function register(bundle){
         if(!bundle || typeof bundle !== 'object') return;
+        appliedLanguage = '';
         if(bundle.zh || bundle.en){
             Object.assign(dict.zh, bundle.zh || {});
             Object.assign(dict.en, bundle.en || {});
@@ -51,11 +53,16 @@
             if(translated !== el.dataset.i18nTitle) el.setAttribute('title', translated);
         });
         root.documentElement?.setAttribute('lang', lang() === 'en' ? 'en' : 'zh-CN');
+        if(root === document) appliedLanguage = lang();
         window.dispatchEvent(new CustomEvent('studio-lang-change', { detail:{ lang:lang() } }));
     }
 
     function set(next){
-        localStorage.setItem(KEY, next === 'en' ? 'en' : 'zh');
+        const requested = next === 'en' ? 'en' : 'zh';
+        // The parent sends its language on every tab activation. Other frames
+        // share localStorage but may still be displaying the previous language.
+        if(appliedLanguage === requested && lang() === requested) return;
+        localStorage.setItem(KEY, requested);
         apply();
     }
 

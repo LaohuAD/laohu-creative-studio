@@ -55,17 +55,23 @@ _SLOT_OPERATIONS = {
 }
 
 
-def hypit_profile_reasons(slot_id: str, profile: Dict[str, Any]) -> List[str]:
+def hypit_profile_reasons(slot_id: str, profile: Dict[str, Any], *, settings_canvas: bool = False) -> List[str]:
     from model_capabilities import generation_visibility_issue
     reasons = []
     if generation_visibility_issue(profile) or profile.get('selectable') is False:
         reasons.append('PROFILE_UNCONFIRMED')
     if profile.get('runnable') is False or profile.get('readiness') not in (None, 'ready'):
         reasons.append('ADAPTER_MISSING')
-    if profile.get('operation') not in _SLOT_OPERATIONS.get(slot_id, set()):
-        reasons.append('OPERATION_NOT_ALLOWED')
+    model_id = str(profile.get('model_id') or profile.get('catalog_model_id') or '').lower()
     inputs = profile.get('inputs') or {}
-    if not any(spec.get('media_type') == 'text' for spec in inputs.values()):
+    audio = inputs.get('reference_audio') or {}
+    whisper = (settings_canvas and slot_id == 'text' and model_id == 'whisper-1'
+               and (profile.get('connection_id') or profile.get('provider_id')) == 'ai-money'
+               and profile.get('operation') == 'transcription'
+               and audio.get('media_type') == 'audio' and audio.get('min') == audio.get('max') == 1)
+    if not whisper and profile.get('operation') not in _SLOT_OPERATIONS.get(slot_id, set()):
+        reasons.append('OPERATION_NOT_ALLOWED')
+    if not whisper and not any(spec.get('media_type') == 'text' for spec in inputs.values()):
         reasons.append('INPUT_TYPE_UNSUPPORTED')
     roles = _SLOT_INPUT_ROLES.get(slot_id, [])
     for key, spec in inputs.items():
@@ -75,7 +81,6 @@ def hypit_profile_reasons(slot_id: str, profile: Dict[str, Any]) -> List[str]:
         if spec.get('min', 0) and role not in roles:
             reasons.append('ROLE_CONFLICT')
     # 这些工具的上游粗分类也叫 music，但不返回可用于成片的音乐。
-    model_id = str(profile.get('model_id') or profile.get('catalog_model_id') or '').lower()
     if model_id.endswith(('-lyrics', '/music-cover-preprocess', '-create-model')):
         reasons.append('OPERATION_NOT_ALLOWED')
     # RunningHub 快照将 HYPIR 登记为 image-enhance；它是增强工具，不能作为通用生图源。
@@ -92,7 +97,7 @@ _SLOT_SCENARIOS = {
     "voice": ["text_prompt", "voice_reference"],
 }
 
-_ARTICLE_SLOT_NODE_TYPES = {
+_SETTINGS_SLOT_NODE_TYPES = {
     "text": "text_generation",
     "image": "image_generation",
     "video": "video_generation",
@@ -104,55 +109,31 @@ _ARTICLE_SLOT_NODE_TYPES = {
 
 
 def music_slot_descriptors() -> List[Dict[str, Any]]:
-    """歌曲/封面配置槽复用共享模型目录与普通画布的执行节点契约。"""
-    descriptors = []
-    for slot, node_type in (("music", "music_generation"), ("image", "image_generation")):
-        descriptors.append({
-            "id": slot,
-            "module_id": "music",
-            "selection_policy": "fixed",
-            "node_type": node_type,
-            "capability_name": node_type.replace("_", "-"),
-            "label": studio_capability_label(slot),
-            "expected_output": dict(_OUTPUT_MEDIA[node_type]),
-            "allowed_operations": sorted(_SLOT_OPERATIONS[slot]),
-            "required_input_scenarios": list(_SLOT_SCENARIOS.get(slot, ["text_prompt"])),
-            "supported_input_roles": list(_SLOT_INPUT_ROLES[slot]),
-            "runtime_model_override": "allow",
-            "runtime_parameter_overrides": "schema_allowlist",
-        })
-    return descriptors
+    """音乐设置图沿用共享目录，保留歌曲和封面的原有模型筛选。"""
+    return settings_canvas_slot_descriptors("music")
 
 
-def manuscript_slot_descriptors(module_id: str) -> List[Dict[str, Any]]:
-    """剧本和小说的模块图仅声明共享文本生成槽位。"""
+def avatar_layer_model(profile):
+    from laohu_protocols import NANO_BANANA_3_LAYERS
+    ref = (profile.get("inputs") or {}).get("reference") or {}
+    return (profile.get("operation") == "layer_decomposition"
+            and (profile.get("capability_provider_id") or profile.get("provider_id") or profile.get("connection_id")) == "ai-money"
+            and (profile.get("model_id") or profile.get("catalog_model_id")) in NANO_BANANA_3_LAYERS
+            and ref.get("media_type") == "image" and ref.get("min") == ref.get("max") == 1)
+
+
+def settings_canvas_slot_descriptors(module_id: str) -> List[Dict[str, Any]]:
+    """按模块设置图的已注册用途读取共享节点与媒体契约。"""
     identity = studio_module_identity(module_id)
-    if not identity or identity.settings_canvas_kind != "module-generation":
-        return []
-    return [
-        {
-            "id": slot,
-            "module_id": module_id,
-            "selection_policy": "fixed",
-            "node_type": "text_generation",
-            "capability_name": "text-generation",
-            "label": studio_capability_label("text"),
-            "expected_output": dict(_OUTPUT_MEDIA["text_generation"]),
-            # 候选仍来自共享启用清单和文本节点契约；不复制模块专属模型表。
-            "allowed_operations": [],
-            "required_input_scenarios": list(_SLOT_SCENARIOS["text"]),
-            "supported_input_roles": list(_SLOT_INPUT_ROLES["text"]),
-            "runtime_model_override": "allow",
-            "runtime_parameter_overrides": "schema_allowlist",
-        }
-        for slot in identity.settings_canvas_slots if slot == "text"
-    ]
-
-
-def article_slot_descriptors(module_id: str = "article") -> List[Dict[str, Any]]:
-    """为文章设置图声明实际画布执行类型；只按共享模型目录的输出契约筛选。"""
     descriptors = []
-    for slot, node_type in _ARTICLE_SLOT_NODE_TYPES.items():
+    for slot in identity.settings_canvas_slots:
+        node_type = _SETTINGS_SLOT_NODE_TYPES[slot]
+        generation_only = (module_id == "music" and slot in {"music", "image"}) or (
+            module_id == "live2d" and slot == "image"
+        )
+        allowed_operations = sorted(_SLOT_OPERATIONS[slot]) if generation_only else []
+        if module_id == "live2d" and slot == "image":
+            allowed_operations.append("layer_decomposition")
         descriptors.append({
             "id": slot,
             "module_id": module_id,
@@ -161,9 +142,7 @@ def article_slot_descriptors(module_id: str = "article") -> List[Dict[str, Any]]
             "capability_name": node_type.replace("_", "-"),
             "label": studio_capability_label(slot),
             "expected_output": dict(_OUTPUT_MEDIA[node_type]),
-            # 文章沿用用户启用清单、可执行状态和实际输出类型；Hypit 的用途
-            # 黑名单不属于文章宿主的选择规则。
-            "allowed_operations": [],
+            "allowed_operations": allowed_operations,
             "required_input_scenarios": list(_SLOT_SCENARIOS.get(slot, ["text_prompt"])),
             "supported_input_roles": list(_SLOT_INPUT_ROLES.get(slot, ["prompt"])),
             "runtime_model_override": "allow",
@@ -256,7 +235,15 @@ def module_descriptors() -> Dict[str, Dict[str, Any]]:
             "label": studio_module_label("motion"),
             "selection_policy": "fixed",
             "executor_id": "motion-settings-canvas-execution",
-            "slots": article_slot_descriptors("motion"),
+            "slots": settings_canvas_slot_descriptors("motion"),
+        },
+        "live2d": {
+            "schema_version": MODULE_SCHEMA_VERSION,
+            "module_id": "live2d",
+            "label": studio_module_label("live2d"),
+            "selection_policy": "fixed",
+            "executor_id": "live2d-settings-canvas-execution",
+            "slots": settings_canvas_slot_descriptors("live2d"),
         },
         "article": {
             "schema_version": MODULE_SCHEMA_VERSION,
@@ -264,7 +251,7 @@ def module_descriptors() -> Dict[str, Dict[str, Any]]:
             "label": studio_module_label("article"),
             "selection_policy": "fixed",
             "executor_id": "article-settings-canvas-execution",
-            "slots": article_slot_descriptors(),
+            "slots": settings_canvas_slot_descriptors("article"),
         },
         "music": {
             "schema_version": MODULE_SCHEMA_VERSION,
@@ -280,7 +267,7 @@ def module_descriptors() -> Dict[str, Dict[str, Any]]:
             "label": studio_module_label("script"),
             "selection_policy": "fixed",
             "executor_id": "script-settings-canvas-execution",
-            "slots": manuscript_slot_descriptors("script"),
+            "slots": settings_canvas_slot_descriptors("script"),
         },
         "novel": {
             "schema_version": MODULE_SCHEMA_VERSION,
@@ -288,7 +275,7 @@ def module_descriptors() -> Dict[str, Dict[str, Any]]:
             "label": studio_module_label("novel"),
             "selection_policy": "fixed",
             "executor_id": "novel-settings-canvas-execution",
-            "slots": manuscript_slot_descriptors("novel"),
+            "slots": settings_canvas_slot_descriptors("novel"),
         },
     }
 
@@ -308,7 +295,7 @@ def slot_descriptor(module_id: str, slot_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def validate_option_against_slot(slot: Dict[str, Any], option: Dict[str, Any]) -> List[Dict[str, Any]]:
+def validate_option_against_slot(slot: Dict[str, Any], option: Dict[str, Any], *, settings_canvas: bool = False) -> List[Dict[str, Any]]:
     """把一个选项与一份槽位声明比对，返回原因码列表。
 
     接受显式槽位声明，便于对声明的 allowlist 单独验证；纯函数，不修改入参。
@@ -332,6 +319,9 @@ def validate_option_against_slot(slot: Dict[str, Any], option: Dict[str, Any]) -
         })
 
     allowed = list(slot.get("allowed_operations") or [])
+    if (slot.get("module_id") == "live2d" and slot.get("id") == "image"
+            and option.get("operation") == "layer_decomposition" and not avatar_layer_model(option)):
+        reasons.append({"code": "OPERATION_NOT_ALLOWED", "detail": {"operation": "layer_decomposition"}})
     if allowed and str(option.get("operation") or "") not in allowed:
         reasons.append({
             "code": "OPERATION_NOT_ALLOWED",
@@ -343,7 +333,7 @@ def validate_option_against_slot(slot: Dict[str, Any], option: Dict[str, Any]) -
     if option.get("runnable") is False:
         reasons.append({"code": "ADAPTER_MISSING", "detail": {}})
     if slot.get("module_id") == "hypit" and slot.get('id') in _SLOT_OPERATIONS:
-        reasons.extend({'code': code, 'detail': {}} for code in hypit_profile_reasons(slot['id'], option)
+        reasons.extend({'code': code, 'detail': {}} for code in hypit_profile_reasons(slot['id'], option, settings_canvas=settings_canvas)
                        if code not in {reason['code'] for reason in reasons})
     return reasons
 
@@ -378,7 +368,7 @@ def unsupported_capability_reason(module_id: str, capability_name: str) -> Optio
 
 
 def select_options_for_slot(
-    options: List[Dict[str, Any]], module_id: str, slot_id: str
+    options: List[Dict[str, Any]], module_id: str, slot_id: str, *, settings_canvas: bool = False,
 ) -> Dict[str, Any]:
     """按槽位契约筛选候选选项（§11.2 只读目录）。
 
@@ -388,6 +378,8 @@ def select_options_for_slot(
     slot = slot_descriptor(module_id, slot_id)
     if slot is None:
         return {"options": [], "excluded": [], "slot": None}
+    if settings_canvas and module_id == 'hypit' and slot_id == 'text':
+        slot['allowed_operations'] = sorted({*slot['allowed_operations'], 'transcription'})
     kept: List[Dict[str, Any]] = []
     excluded: List[Dict[str, Any]] = []
     wanted_node_type = str(slot.get("node_type") or "")
@@ -396,7 +388,7 @@ def select_options_for_slot(
         # 不能当成“被拒绝”来计数（否则会把目录里全部选项都报成不支持）。
         if wanted_node_type and str(option.get("node_type") or "") != wanted_node_type:
             continue
-        reasons = validate_option_against_slot(slot, option)
+        reasons = validate_option_against_slot(slot, option, settings_canvas=settings_canvas)
         if reasons:
             excluded.append({
                 "option_id": option.get("option_id"),
@@ -432,14 +424,15 @@ def create_module_models_router(get_catalog: Any, *, get_module_settings: Any = 
         options = catalog.get("options") or []
         slots = list(module.get("slots") or [])
         if slot_id:
-            selected = select_options_for_slot(options, module_id, slot_id)
+            selected = select_options_for_slot(options, module_id, slot_id, settings_canvas=True)
             if selected["slot"] is None:
                 raise HTTPException(status_code=400, detail=f"{module_id} 未声明槽位 {slot_id}")
             slots = [selected["slot"]]
             offered = selected["options"]
         else:
-            offered = list({option['option_id']: option for slot in slots
-                            for option in select_options_for_slot(options, module_id, slot['id'])['options']}.values())
+            selected_slots = [select_options_for_slot(options, module_id, slot['id'], settings_canvas=True) for slot in slots]
+            slots = [item['slot'] for item in selected_slots]
+            offered = list({option['option_id']: option for item in selected_slots for option in item['options']}.values())
         return {
             "module_id": module_id,
             "selection_policy": module.get("selection_policy"),

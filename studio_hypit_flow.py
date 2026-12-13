@@ -154,7 +154,7 @@ class HypitFlowRunner:
         if self.release_execution_auth is None:
             return
         try:
-            task = self.storage.get_canvas_task(str(run_id))
+            task = self.storage.get_canvas_task_summary(str(run_id))
         except Exception:
             # 持久化状态不确定时保留绑定，避免让已创建任务失去原身份。
             return
@@ -166,7 +166,7 @@ class HypitFlowRunner:
         if self.release_execution_auth is None:
             return
         try:
-            task = self.storage.get_canvas_task(str(run_id))
+            task = self.storage.get_canvas_task_summary(str(run_id))
         except Exception:
             return
         if not isinstance(task, Mapping) or str(task.get("status") or "") not in {"succeeded", "failed", "cancelled"}:
@@ -188,6 +188,8 @@ class HypitFlowRunner:
         text = str(value or "")
         if self.module_id == "hypit":
             return text
+        if self.module_id == "live2d":
+            return text.replace("Hypit", "虚拟形象")
         if self.module_id == "music":
             replacements = (
                 ("Hypit 测试请求", "音乐生成请求"), ("Hypit 流程请求", "音乐生成请求"),
@@ -316,8 +318,10 @@ class HypitFlowRunner:
         return hashlib.sha256(encoded).hexdigest()
 
     def _trusted_context(self, value: Any, *, slot: str, request_id: str) -> dict[str, Any]:
-        """验证服务端文章绑定元数据；它不来自请求体，也不影响用户输入指纹。"""
+        """验证各模块的服务端绑定元数据，防止从请求体伪造作品身份。"""
         if value is None:
+            if self.module_id == "live2d":
+                raise HTTPException(status_code=400, detail="虚拟形象生成缺少受信关联信息")
             if self.module_id in {"article", "music"}:
                 raise HTTPException(status_code=400, detail="文章生成缺少受信关联信息")
             return {}
@@ -339,20 +343,27 @@ class HypitFlowRunner:
             raise HTTPException(status_code=400, detail="受信任务用途与输出端口不匹配")
         if context.get("client_operation_id") != request_id:
             raise HTTPException(status_code=400, detail="受信任务操作标识与本次请求不匹配")
-        if self.module_id in {"article", "music"}:
+        if self.module_id in {"article", "music", "live2d"}:
             project_id = str(context.get("project_id") or "").strip()
             purpose = str(context.get("purpose") or "").strip()
             revision = context.get("accepted_revision")
             source_hash = str(context.get("source_hash") or "").strip().lower()
             if not project_id or len(project_id) > 160:
                 raise HTTPException(status_code=400, detail="模块受信上下文缺少有效项目 ID")
-            purposes = _ARTICLE_PURPOSES if self.module_id == "article" else _MUSIC_PURPOSES
+            purposes = {"article": _ARTICLE_PURPOSES, "music": _MUSIC_PURPOSES,
+                        "live2d": {"portrait", "part", "decompose"}}[self.module_id]
             if purpose not in purposes:
                 raise HTTPException(status_code=400, detail="模块生成用途无效")
             if isinstance(revision, bool) or not isinstance(revision, int) or revision <= 0:
                 raise HTTPException(status_code=400, detail="模块受信上下文缺少有效修订号")
             if not re.fullmatch(r"[a-f0-9]{64}", source_hash):
                 raise HTTPException(status_code=400, detail="模块受信上下文缺少有效来源指纹")
+            if self.module_id == "live2d":
+                if (slot != "image" or not re.fullmatch(r"[a-f0-9]{64}", str(context.get("client_request_sha256") or ""))
+                        or (purpose in {"part", "decompose"} and not context.get("source_id"))
+                        or (purpose == "part" and not context.get("scope"))
+                        or (purpose == "decompose" and context.get("scope"))):
+                    raise HTTPException(status_code=400, detail="虚拟形象生成缺少图片用途、来源或请求指纹")
             if self.module_id == "music":
                 wanted_slot = "music" if purpose == "song" else "image"
                 snapshot = context.get("source_snapshot")
@@ -481,7 +492,7 @@ class HypitFlowRunner:
         attempt = self._attempt(run)
         run_id = str(run.get("run_id") or "")
         status = str(attempt.get("status") or "validated")
-        task = self.storage.get_canvas_task(run_id)
+        task = self.storage.get_canvas_task_summary(run_id)
         if task:
             status = str(task.get("status") or status)
             if status in {"queued", "running"} and not self._active_task(run_id):
@@ -758,7 +769,7 @@ class HypitFlowRunner:
                         or bool(old_standard.get("test")) != bool(test)):
                     raise HTTPException(status_code=409, detail="同一操作 ID 已用于不同的输入或参数")
                 self._ensure_same_operation_context(prior, trusted)
-                task = self.storage.get_canvas_task(str(prior.get("run_id") or ""))
+                task = self.storage.get_canvas_task_summary(str(prior.get("run_id") or ""))
                 if task or self._attempt(prior).get("status") != "validated":
                     return self._submission_response(prior, slot, output_node_id)
 
@@ -880,7 +891,7 @@ class HypitFlowRunner:
                             or bool(old_standard.get("test")) != bool(test)):
                         raise HTTPException(status_code=409, detail="同一操作 ID 已用于不同的输入、参数或配置")
                     self._ensure_same_operation_context(prior, trusted)
-                    existing_task = self.storage.get_canvas_task(str(prior.get("run_id") or ""))
+                    existing_task = self.storage.get_canvas_task_summary(str(prior.get("run_id") or ""))
                     if existing_task or self._attempt(prior).get("status") != "validated":
                         return self._submission_response(prior, slot, output_node_id)
 
@@ -925,7 +936,7 @@ class HypitFlowRunner:
                     },
                 )
                 run_id = str(run.get("run_id") or "")
-                existing_task = self.storage.get_canvas_task(run_id)
+                existing_task = self.storage.get_canvas_task_summary(run_id)
                 if existing_task:
                     return self._submission_response(run, slot, output_node_id)
                 attempt_status = str(self._attempt(run).get("status") or "validated")
@@ -1019,13 +1030,17 @@ class HypitFlowRunner:
             if self._active.get(run_id) is task:
                 self._active.pop(run_id, None)
 
+    def _update_task(self, run_id: str, **changes: Any) -> None:
+        # 流程只需写入进度。虚拟形象的状态联动还需要原快照中的拆件用途。
+        self.storage.update_canvas_task(run_id, include_snapshot=self.module_id == "live2d", **changes)
+
     def _save_task_result(self, run_id: str, result: dict[str, Any], *, status: str | None = None, error: str = "") -> None:
         changes: dict[str, Any] = {"result": self._safe_snapshot(result)}
         if status:
             changes["status"] = status
         if error:
             changes["error"] = error
-        self.storage.update_canvas_task(run_id, **changes)
+        self._update_task(run_id, **changes)
 
     def _safe_error(self, value: Any) -> str:
         text = str(value or "执行失败").replace("\x00", " ").strip()
@@ -1046,7 +1061,7 @@ class HypitFlowRunner:
     def _set_step(self, run_id: str, node_id: str, *, status: str, media: list[dict[str, Any]] | None = None,
                   error_category: str = "", error: str = "", provider_task_id: str = "",
                   settled_usage: dict[str, Any] | None = None) -> None:
-        task = self.storage.get_canvas_task(run_id)
+        task = self.storage.get_canvas_task_summary(run_id)
         if not task:
             return
         result = copy.deepcopy(task.get("result") if isinstance(task.get("result"), dict) else {})
@@ -1069,7 +1084,7 @@ class HypitFlowRunner:
         task_status = "running" if status in {"running", "succeeded"} else "recoverable" if status == "recoverable" else None
         self._save_task_result(run_id, result, status=task_status, error=error if status == "recoverable" else "")
         if provider_task_id:
-            self.storage.update_canvas_task(run_id, upstream_task_id=provider_task_id)
+            self._update_task(run_id, upstream_task_id=provider_task_id)
 
     @staticmethod
     def _upstream_values(node_id: str, upstream_ids: Mapping[str, list[str]], collected: Mapping[str, list[dict[str, Any]]],
@@ -1184,7 +1199,7 @@ class HypitFlowRunner:
         collected: dict[str, list[dict[str, Any]]] = {}
         last_error_category = ""
         try:
-            self.storage.update_canvas_task(run_id, status="running")
+            self._update_task(run_id, status="running")
             await self._notify(run_id, "running")
             for node in execution_nodes:
                 node_id = str(node.get("id") or "")
@@ -1227,7 +1242,7 @@ class HypitFlowRunner:
                         run_id, node_id, status="recoverable", error_category="upstream_pending",
                         error=message, provider_task_id=provider_task_id,
                     )
-                    task_record = self.storage.get_canvas_task(run_id) or {}
+                    task_record = self.storage.get_canvas_task_summary(run_id) or {}
                     result = copy.deepcopy(task_record.get("result") if isinstance(task_record.get("result"), dict) else {})
                     for item in result.get("steps") or []:
                         if str(item.get("node_id") or "") == node_id:
@@ -1274,7 +1289,7 @@ class HypitFlowRunner:
                                         for item in media if str(item.get("kind") or item.get("media_type") or "").strip()),
                                        self._preflight_output_kind(node))
                     self._set_private_node_output(node, media, actual_kind)
-                    task_record = self.storage.get_canvas_task(run_id) or {}
+                    task_record = self.storage.get_canvas_task_summary(run_id) or {}
                     result = copy.deepcopy(task_record.get("result") if isinstance(task_record.get("result"), dict) else {})
                     result["result_ids"] = list(dict.fromkeys([*(result.get("result_ids") or []), *ids]))
                     self._save_task_result(run_id, result)
@@ -1299,7 +1314,7 @@ class HypitFlowRunner:
                 last_error_category = "output_unavailable"
                 raise RuntimeError(self._module_message(f"Hypit {slot} 流程没有返回正文或可访问的受管结果"))
 
-            task_record = self.storage.get_canvas_task(run_id) or {}
+            task_record = self.storage.get_canvas_task_summary(run_id) or {}
             result = copy.deepcopy(task_record.get("result") if isinstance(task_record.get("result"), dict) else {})
             result.update({"media": final_media, "output_kind": expected_kind, "error_category": "", "error": ""})
             self._save_task_result(run_id, result, status="succeeded")
@@ -1338,7 +1353,7 @@ class HypitFlowRunner:
                 self._cancel_requested.discard(run_id)
             message = ("已取消当前优化等待；上游服务可能仍在继续。" if explicit_cancel
                        else "服务中断，保留原任务供查询；系统不会自动重新提交。")
-            task_record = self.storage.get_canvas_task(run_id) or {}
+            task_record = self.storage.get_canvas_task_summary(run_id) or {}
             result = copy.deepcopy(task_record.get("result") if isinstance(task_record.get("result"), dict) else {})
             result.update({"error_category": "cancelled" if explicit_cancel else "interrupted", "error": message})
             final_status = "cancelled" if explicit_cancel else "recoverable"
@@ -1352,7 +1367,7 @@ class HypitFlowRunner:
             error = self._safe_error(exc)
             if not last_error_category:
                 last_error_category = "execution_failed"
-            task_record = self.storage.get_canvas_task(run_id) or {}
+            task_record = self.storage.get_canvas_task_summary(run_id) or {}
             result = copy.deepcopy(task_record.get("result") if isinstance(task_record.get("result"), dict) else {})
             result.update({"error_category": last_error_category, "error": error})
             self._save_task_result(run_id, result, status="failed", error=error)
@@ -1388,7 +1403,7 @@ class HypitFlowRunner:
         task = self.storage.get_canvas_task(run_id) or {}
         result = copy.deepcopy(task.get("result") if isinstance(task.get("result"), Mapping) else {})
         result.update({"error_category": "cancelled", "error": message})
-        self.storage.update_canvas_task(run_id, status="cancelled", error=message, result=result)
+        self._update_task(run_id, status="cancelled", error=message, result=result)
         task_snapshot = task.get("private_snapshot") if isinstance(task.get("private_snapshot"), Mapping) else {}
         step_summaries = task_snapshot.get("steps") if isinstance(task_snapshot.get("steps"), list) else []
         self._release_auth_if_terminal(run_id, [item for item in step_summaries if isinstance(item, dict)])
@@ -1404,7 +1419,7 @@ class HypitFlowRunner:
         if not run_id:
             return None
         run = self.storage.get_run(run_id)
-        task = self.storage.get_canvas_task(run_id)
+        task = self.storage.get_canvas_task_summary(run_id)
         if not run or not task or run.get("canvas_id") != self.canvas_id or task.get("canvas_id") != self.canvas_id:
             return None
         snapshot = run.get("capability_snapshot") if isinstance(run.get("capability_snapshot"), Mapping) else {}
@@ -1434,10 +1449,10 @@ class HypitFlowRunner:
         result_ids = list(self._attempt(run).get("result_ids") or task_result.get("result_ids") or [])
         provider_task_id = str(attempt.get("provider_task_id") or task.get("upstream_task_id") or task.get("submit_id") or "")
         error = str(task_result.get("error") or attempt.get("error") or task.get("error") or "")
-        private_snapshot = task.get("private_snapshot") if isinstance(task.get("private_snapshot"), Mapping) else {}
-        trusted_context = private_snapshot.get("trusted_context") if isinstance(private_snapshot.get("trusted_context"), Mapping) else None
-        if not isinstance(trusted_context, Mapping):
-            trusted_context = snapshot.get("trusted_context") if isinstance(snapshot.get("trusted_context"), Mapping) else {}
+        # 提交时同时固定到运行记录。只有旧记录缺此字段才读取完整任务快照。
+        trusted_context = snapshot.get("trusted_context")
+        if self.module_id != "hypit" and not isinstance(trusted_context, Mapping):
+            trusted_context = self._saved_trusted_context(run)
         response = {
             "run_id": run_id,
             "status": status,

@@ -5,6 +5,7 @@ import copy
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -241,7 +242,8 @@ class ArticleFlowRunnerIsolationTests(unittest.IsolatedAsyncioTestCase):
         }])
 
         restarted_runner = self._make_runner()
-        status = restarted_runner.get(submitted["run_id"])
+        with patch.object(self.storage, "get_canvas_task", side_effect=AssertionError("轮询不应加载私有快照")):
+            status = restarted_runner.get(submitted["run_id"])
         self.assertEqual(status["status"], "succeeded")
         self.assertEqual(status["canvas_id"], ARTICLE_SETTINGS_CANVAS_ID)
         self.assertEqual(status["module_id"], "article")

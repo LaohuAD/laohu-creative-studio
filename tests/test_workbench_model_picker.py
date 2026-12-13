@@ -70,7 +70,13 @@ console.log(JSON.stringify({
             start = source.index(function_name)
             end = source.index("\nfunction ", start + len(function_name))
             renderer = source[start:end]
-            self.assertIn("renderCapabilityModelPicker(selection, descriptor)", renderer)
+            if function_name == "function renderApiParams":
+                # Browsing a different image platform must not commit its draft.
+                self.assertIn("renderCapabilityModelPicker(pickerSelection, descriptor, selection)", renderer)
+                self.assertIn("applyCapabilityPickerSelection(settings, descriptor, selection)", renderer)
+            else:
+                self.assertIn("renderCapabilityModelPicker(selection, descriptor)", renderer)
+            self.assertEqual(renderer.count("renderCapabilityModelPicker("), 1)
             self.assertNotIn("renderCapabilityFamilyControl", renderer)
             self.assertNotIn("renderCapabilityVariantControl", renderer)
             self.assertNotIn("renderExecutionPlatformControl", renderer)

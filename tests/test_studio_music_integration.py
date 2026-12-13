@@ -558,7 +558,7 @@ class StudioMusicIntegrationTests(unittest.TestCase):
         module = module_descriptor("music")
         self.assertEqual(module["executor_id"], "music-settings-canvas-execution")
         slots = {slot["id"]: slot for slot in music_slot_descriptors()}
-        self.assertEqual(set(slots), {"music", "image"})
+        self.assertEqual(set(slots), {"text","image","video","voice","audio","music"})
         self.assertEqual(slots["music"]["expected_output"]["media_type"], "audio")
         self.assertEqual(slots["image"]["expected_output"]["media_type"], "image")
         self.assertEqual(slots["music"]["supported_input_roles"], ["prompt", "reference_audio"])

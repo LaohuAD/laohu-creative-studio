@@ -1441,6 +1441,26 @@ class ModelCapabilityTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTes
         self.assertEqual(optional["operation"], "text_to_audio")
         self.assertEqual(required["operation"], "audio_to_audio")
 
+    def test_catalog_classifies_each_site_once_and_reuses_official_profiles_within_build(self):
+        registry = ModelCapabilityRegistry(ROOT)
+        providers = [
+            {"id": "runninghub", "protocol": "runninghub", "rh_region": "global",
+             "rh_regions": {region: {"enabled": True, "image_models": ["fixture-image"]}
+                            for region in ("global", "cn")}},
+            {"id": "ai-money", "protocol": "openai", "video_models": ["flux-3-video-global-draft-enhance"]},
+        ]
+        with patch.object(registry, "runninghub_official_snapshot_profiles",
+                          wraps=registry.runninghub_official_snapshot_profiles) as official, \
+             patch("model_capabilities.normalize_model_classifications", wraps=normalize_model_classifications) as classify:
+            catalog = registry.build_catalog(providers)
+            self.assertEqual(classify.call_count, 3)
+            official.assert_called_once()
+            registry.build_catalog(providers)
+            self.assertEqual(official.call_count, 2)
+        video = next(p for p in catalog["providers"] if p["id"] == "ai-money")["models"][0]
+        self.assertEqual(video["variant_name"].count("全球版"), 1)
+        self.assertEqual(video["variant_name_en"].count("Global"), 1)
+
     def test_runtime_catalog_loads_runninghub_profiles_from_active_region_snapshot(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

@@ -23,15 +23,15 @@ from test_studio_projects import FakeCanvasAdapter, isolated_temp_directory
 class MotionProjectTests(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(isolated_temp_directory()))
-        adapter = FakeCanvasAdapter()
-        self.store = StudioProjectStore(root, adapter)
+        self.adapter = FakeCanvasAdapter()
+        self.store = StudioProjectStore(root, self.adapter)
         self.storage = ProjectStorage(root)
         self.manager = MotionWorkbenches(self.store, self.storage)
         self.store.before_motion_archive = self.manager.archive
         self.library = ProjectMedia(self.storage, self.store, self.manager)
         self.addCleanup(self.manager.close)
         app = FastAPI()
-        app.include_router(create_studio_projects_router(root, adapter, store=self.store))
+        app.include_router(create_studio_projects_router(root, self.adapter, store=self.store))
         app.include_router(create_connection_router(self.store.get))
         app.include_router(create_motion_router(self.manager))
         app.include_router(create_project_media_router(self.library))
@@ -109,6 +109,175 @@ class MotionProjectTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/studio/project-media",params=dict(module="music",project_id=projects[0]["id"])).json()["items"][0]["sha256"], item["sha256"])
         with self.assertRaisesRegex(Exception,"同名项目"):
             self.library.check_delete([item["id"]])
+
+    def _write_canvas_reference_fixture(self, nodes):
+        canvas = self.adapter.items["canvas-old"]
+        canvas["nodes"] = nodes
+        return canvas
+
+    def _canvas_reference_media(self):
+        current = self.storage.store_material_bytes(b"current canvas media", "当前素材.png")
+        local_url = self.storage.store_material_bytes(b"local url canvas media", "本地链接素材.png")
+        result_source = self.storage.root / "历史结果.png"
+        result_source.write_bytes(b"historical canvas result")
+        historical = self.storage.store_result_file(result_source, "历史结果.png")
+        return current, local_url, historical
+
+    def test_canvas_references_preview_and_commit_across_modules(self):
+        current, local_url, historical = self._canvas_reference_media()
+        nodes = [
+            {"id": "canvas-node-current", "displayNumber": 12,
+             "images": [{"material_id": current["id"]}], "resultVersions": [],
+             "prompt": "PRIVATE_CANVAS_PROMPT", "content": "PRIVATE_CANVAS_BODY"},
+            {"id": "canvas-node-history", "displayNumber": 24,
+             "images": [], "resultVersions": [{"id": "history-v1", "images": [{"resultId": historical["id"]}]}]},
+            {"id": "canvas-node-indexed", "displayNumber": 36,
+             "images": [{"material_id": current["id"]}, {"url": local_url["url"]}], "resultVersions": []},
+        ]
+        self._write_canvas_reference_fixture(nodes)
+        selections = [
+            {"node_number": 12},
+            {"node_number": 24, "version_number": 1},
+            {"node_number": 36, "item_number": 2},
+        ]
+        expected = {
+            (12, current["id"]): current["sha256"],
+            (24, historical["id"]): historical["sha256"],
+            (36, local_url["id"]): local_url["sha256"],
+        }
+        targets = [self.project]
+        targets.extend(self.store.create(module, f"跨模块素材-{module}")
+                       for module in ("music", "script", "article", "novel", "hypit"))
+
+        for target in targets:
+            with self.subTest(module=target["module"]):
+                base = f"/api/studio/project-media/{target['module']}/{target['id']}/canvas-references"
+                before = self.client.get("/api/studio/project-media", params={
+                    "module": target["module"], "project_id": target["id"],
+                })
+                before.raise_for_status()
+                self.assertEqual(before.json()["items"], [])
+                pins_before = self.library.links.read_bytes() if self.library.links.exists() else None
+
+                preview = self.client.post(base + "/resolve", json={
+                    "canvas_id": "canvas-old", "selections": selections,
+                })
+                self.assertEqual(preview.status_code, 200, preview.text)
+                preview_body = preview.json()
+                self.assertEqual(len(preview_body["items"]), 3)
+                self.assertTrue(preview_body.get("commit"))
+                encoded_preview = json.dumps(preview_body, ensure_ascii=False)
+                self.assertNotIn("PRIVATE_CANVAS_PROMPT", encoded_preview)
+                self.assertNotIn("PRIVATE_CANVAS_BODY", encoded_preview)
+                self.assertNotIn('"prompt"', encoded_preview)
+                self.assertNotIn('"content"', encoded_preview)
+                pins_after = self.library.links.read_bytes() if self.library.links.exists() else None
+                self.assertEqual(pins_after, pins_before, "resolve 预检不能创建或写入项目素材引用")
+
+                actual = {
+                    (item["node_number"], item["media_id"]): item["sha256"]
+                    for item in preview_body["items"]
+                }
+                self.assertEqual(actual, expected)
+                self.assertEqual(
+                    {(item["node_number"], item["node_id"]) for item in preview_body["items"]},
+                    {(12, "canvas-node-current"), (24, "canvas-node-history"), (36, "canvas-node-indexed")},
+                )
+
+                committed = self.client.put(base, json=preview_body["commit"])
+                self.assertEqual(committed.status_code, 200, committed.text)
+                self.assertTrue(committed.json()["linked"])
+                self.assertEqual(len(committed.json()["items"]), 3)
+
+                readback = self.client.get("/api/studio/project-media", params={
+                    "module": target["module"], "project_id": target["id"],
+                })
+                readback.raise_for_status()
+                linked_rows = readback.json()["items"]
+                self.assertEqual({row["sha256"] for row in linked_rows}, set(expected.values()))
+                for row in linked_rows:
+                    project_link = next(project for project in row["projects"]
+                                        if project["module"] == target["module"]
+                                        and project["project_id"] == target["id"])
+                    self.assertIn("linked", project_link["roles"])
+
+                if target["module"] == "motion":
+                    repeated = self.client.put(base, json=preview_body["commit"])
+                    self.assertEqual(repeated.status_code, 200, repeated.text)
+                    self.assertTrue(repeated.json()["linked"])
+                    after_repeat = self.client.get("/api/studio/project-media", params={
+                        "module": target["module"], "project_id": target["id"],
+                    })
+                    after_repeat.raise_for_status()
+                    self.assertEqual(len(after_repeat.json()["items"]), 3)
+
+    def test_canvas_references_reject_ambiguous_missing_and_invalid_indices(self):
+        first = self.storage.store_material_bytes(b"ambiguous one", "歧义一.png")
+        second = self.storage.store_material_bytes(b"ambiguous two", "歧义二.png")
+        self._write_canvas_reference_fixture([{
+            "id": "canvas-node-ambiguous", "displayNumber": 8,
+            "images": [{"material_id": first["id"]}, {"material_id": second["id"]}],
+            "resultVersions": [{"id": "version-one", "images": [{"material_id": first["id"]}]}],
+        }])
+        base = f"/api/studio/project-media/motion/{self.pid}/canvas-references"
+
+        ambiguous = self.client.post(base + "/resolve", json={
+            "canvas_id": "canvas-old", "selections": [{"node_number": 8}],
+        })
+        self.assertEqual(ambiguous.status_code, 409, ambiguous.text)
+
+        missing = self.client.post(base + "/resolve", json={
+            "canvas_id": "canvas-old", "selections": [{"node_number": 99}],
+        })
+        self.assertEqual(missing.status_code, 404, missing.text)
+
+        for selection in (
+            {"node_number": 8, "item_number": 0},
+            {"node_number": 8, "item_number": 3},
+            {"node_number": 8, "version_number": 0, "item_number": 1},
+            {"node_number": 8, "version_number": 2, "item_number": 1},
+        ):
+            with self.subTest(selection=selection):
+                invalid = self.client.post(base + "/resolve", json={
+                    "canvas_id": "canvas-old", "selections": [selection],
+                })
+                self.assertIn(invalid.status_code, (404, 422), invalid.text)
+        readback = self.client.get("/api/studio/project-media", params={
+            "module": "motion", "project_id": self.pid,
+        })
+        readback.raise_for_status()
+        self.assertEqual(readback.json()["items"], [])
+
+    def test_canvas_references_reject_changed_source_and_target_revision(self):
+        current, local_url, historical = self._canvas_reference_media()
+        source = self._write_canvas_reference_fixture([{
+            "id": "canvas-node-revision", "displayNumber": 12,
+            "images": [{"material_id": current["id"]}],
+            "resultVersions": [{"id": "history-v1", "images": [{"resultId": historical["id"]}]}],
+        }])
+        base = f"/api/studio/project-media/motion/{self.pid}/canvas-references"
+
+        source_preview = self.client.post(base + "/resolve", json={
+            "canvas_id": "canvas-old", "selections": [{"node_number": 12}],
+        })
+        self.assertEqual(source_preview.status_code, 200, source_preview.text)
+        source["nodes"][0]["images"] = [{"url": local_url["url"]}]
+        stale_source = self.client.put(base, json=source_preview.json()["commit"])
+        self.assertEqual(stale_source.status_code, 409, stale_source.text)
+
+        target_preview = self.client.post(base + "/resolve", json={
+            "canvas_id": "canvas-old", "selections": [{"node_number": 12}],
+        })
+        self.assertEqual(target_preview.status_code, 200, target_preview.text)
+        self.store.rename(self.pid, "修订后的动画项目", "motion", self.project["revision"])
+        stale_target = self.client.put(base, json=target_preview.json()["commit"])
+        self.assertEqual(stale_target.status_code, 409, stale_target.text)
+
+        readback = self.client.get("/api/studio/project-media", params={
+            "module": "motion", "project_id": self.pid,
+        })
+        readback.raise_for_status()
+        self.assertEqual(readback.json()["items"], [])
 
     def test_native_upload_and_published_versions_use_one_inode_each(self):
         root = self.store.motion_dir/self.pid

@@ -155,6 +155,12 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
                         "id": "hypit-settings", "canvas": cls.canvas,
                         "url": "/static/smart-canvas.html?id=hypit-settings&mode=hypit-settings",
                     })
+                elif path in {"/api/studio/music/settings-canvas", "/api/studio/live2d/settings-canvas"}:
+                    canvas_id = f"{path.split('/')[3]}-settings"
+                    self._json(200, {
+                        "id": canvas_id, "canvas": {**cls.canvas, "id": canvas_id},
+                        "url": f"/static/smart-canvas.html?id={canvas_id}&mode={canvas_id}",
+                    })
                 elif path == "/api/canvases/hypit-settings":
                     cls.canvas_gets += 1
                     self._json(200, {"canvas": {**cls.canvas, "test_statuses": cls.test_statuses}})
@@ -166,6 +172,8 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
                     cls.canvas_gets += 1
                     article_canvas = {**cls.canvas, "id": "article-settings", "title": "文章文本设置"}
                     self._json(200, {"canvas": {**article_canvas, "test_statuses": {}}})
+                elif path in {"/api/canvases/music-settings", "/api/canvases/live2d-settings"}:
+                    self._json(200, {"canvas": {**cls.canvas, "id": path.rsplit("/", 1)[-1], "test_statuses": {}}})
                 elif path == "/api/canvases/ordinary-fixture":
                     cls.canvas_gets += 1
                     self._json(200, {"canvas": {**cls.canvas, "id": "ordinary-fixture", "test_statuses": {}}})
@@ -256,7 +264,7 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length) or b"{}")
                 cls.write_paths.append(path)
-                if path in {"/api/canvases/hypit-settings", "/api/canvases/script-settings", "/api/canvases/article-settings", "/api/canvases/ordinary-fixture"}:
+                if path in {"/api/canvases/hypit-settings", "/api/canvases/script-settings", "/api/canvases/article-settings", "/api/canvases/music-settings", "/api/canvases/live2d-settings", "/api/canvases/ordinary-fixture"}:
                     cls.canvas_put_attempts += 1
                     previous_nodes = {str(node.get("id") or ""): node for node in cls.canvas.get("nodes", [])
                                       if isinstance(node, dict)}
@@ -517,8 +525,8 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
             raise AssertionError(result["exceptionDetails"])
         return result.get("result", {}).get("value")
 
-    def frame_evaluate(self, expression):
-        return self.evaluate(f"document.getElementById('hypitSettingsCanvasFrame').contentWindow.eval({json.dumps(expression)})")
+    def frame_evaluate(self, expression, frame_id="hypitSettingsCanvasFrame"):
+        return self.evaluate(f"document.getElementById({json.dumps(frame_id)})?.contentWindow.eval({json.dumps(expression)})")
 
     def open_hypit_canvas(self):
         self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.port}/static/api-settings.html"})
@@ -530,7 +538,7 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
         while not self.canvas_gets and time.time() < deadline:
             time.sleep(0.05)
         self.assertEqual(self.canvas_gets, 1, "嵌入画布必须只通过标准 canvas GET 加载专用 ID")
-        self.wait_for(lambda: self.frame_evaluate("canvas?.id===canvasId&&canvasSyncBase?.id===canvasId"),
+        self.wait_for(lambda: self.frame_evaluate("canvas?.id===canvasId&&canvasSyncBase?.id===canvasId&&!hypitOutputDrawerToggle.disabled"),
                       "共享画布标准 GET 尚未完成，不能对静态工具栏提前交互")
         expected_ids = [str(node.get("id", "")) for node in type(self).canvas.get("nodes", []) if node.get("id")]
         if expected_ids:
@@ -866,6 +874,9 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
             core = [item for item in observed["fetches"] if item["url"].split("?", 1)[0] in {"/api/providers", "/api/model-capabilities"}]
             requests = {item["url"].split("?", 1)[0]: item for item in core}
             self.assertEqual(set(requests), {"/api/providers", "/api/model-capabilities"})
+            self.assertEqual(len(core), 2, "页面初始化应复用预读，不能重复请求")
+            self.assertTrue(all(item["request"] < observed["dom"] for item in core))
+            self.assertEqual(requests["/api/model-capabilities"]["url"], "/api/model-capabilities?view=settings")
             self.assertTrue(all(item.get("response", 0) for item in core), "providers 与能力目录都必须完成响应")
             self.assertGreaterEqual(observed["ready"], max(item["response"] for item in core),
                                     "设置编辑区不得早于 providers 和候选能力目录可用")
@@ -1210,15 +1221,111 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
         self.assertNotIn("/api/studio/hypit/models/settings", self.write_paths,
                          "共享画布模式不能再保存旧 Hypit defaults")
 
+    def test_avatar_settings_save_the_image_port_to_their_own_graph(self):
+        self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.port}/static/api-settings.html?section=live2d"})
+        self.wait_for(lambda: self.evaluate("document.readyState==='complete' && !!document.getElementById('live2dSettingsNav')"),
+                      "API 设置未加载")
+        frame = "live2dSettingsCanvasFrame"
+        self.wait_for(lambda: self.frame_evaluate("typeof canvasSyncBase!=='undefined' && canvasSyncBase?.id==='live2d-settings' && !hypitOutputDrawerToggle.disabled", frame),
+                      "虚拟形象的设置图未就绪")
+        self.assertEqual(self.frame_evaluate("settingsCanvasModuleId()", frame), "live2d")
+        self.assertFalse(self.write_paths)
+        self.frame_evaluate("hypitOutputDrawerToggle.click(); true", frame)
+        slots = self.frame_evaluate("[...hypitOutputDrawer.querySelectorAll('[data-hypit-slot]')].filter(b=>b.getClientRects().length&&!b.disabled).map(b=>b.dataset.hypitSlot)", frame)
+        self.assertCountEqual(slots, ["text", "image", "video", "audio", "music", "voice"])
+        self.frame_evaluate("hypitOutputDrawer.querySelector('[data-hypit-slot=image]').click(); true", frame)
+        self.wait_for(lambda: bool(self.canvas_puts), "图片创作端口未保存")
+        self.assertEqual(self.write_paths, ["/api/canvases/live2d-settings"])
+        self.assertEqual(self.canvas_puts[-1]["nodes"][0]["hypitSlot"], "image")
+        self.evaluate("document.getElementById('musicSettingsNav').click()")
+        self.assertTrue(self.evaluate("document.getElementById('live2dSettingsBlock').hidden"))
+
+    def test_music_output_drawer_adds_other_ports_in_the_same_settings_graph(self):
+        self.seed_canvas([
+            {"id":"existing-cover","type":"smart-hypit-output","hypitSlot":"image","outputKind":"image","x":80,"y":40},
+            {"id":"existing-music","type":"smart-hypit-output","hypitSlot":"music","outputKind":"audio","x":80,"y":240},
+        ])
+        self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.port}/static/api-settings.html"})
+        self.wait_for(lambda: self.evaluate("document.readyState==='complete' && !!document.getElementById('musicSettingsNav')"),
+                      "API 设置未加载")
+        self.evaluate("document.getElementById('musicSettingsNav').click()")
+        frame = "musicSettingsCanvasFrame"
+        self.wait_for(lambda: self.frame_evaluate("typeof canvasSyncBase!=='undefined' && canvasSyncBase?.id==='music-settings' && !hypitOutputDrawerToggle.disabled", frame),
+                      "API 设置内嵌音乐图未就绪")
+        self.frame_evaluate("hypitOutputDrawerToggle.click(); true", frame)
+        observed = self.frame_evaluate("""(()=>{const drawer=document.getElementById('hypitOutputDrawer');return {
+            available:[...drawer.querySelectorAll('[data-hypit-slot]')].filter(b=>b.getClientRects().length&&!b.disabled).map(b=>b.dataset.hypitSlot),
+            other:[...drawer.querySelectorAll('[data-hypit-slot]')].filter(b=>b.getClientRects().length&&b.disabled).map(b=>b.dataset.hypitSlot),
+            help:drawer.querySelector('.hypit-output-drawer-head span').textContent,
+            destination:drawer.querySelector('a:not([hidden])')?.getAttribute('href')
+        };})()""", frame)
+        self.assertEqual(observed["available"], ["text","image","video","audio","music","voice"])
+        self.assertEqual(observed["other"], [])
+        self.assertIn("未添加的用途", observed["help"])
+        self.assertIsNone(observed.get("destination"))
+        self.assertFalse(self.canvas_puts)
+        self.frame_evaluate("document.querySelector('#hypitOutputDrawer [data-hypit-slot=video]').click(); true", frame)
+        self.wait_for(lambda: self.frame_evaluate("canvas.id==='music-settings' && selectedNode()?.hypitSlot==='video'", frame),
+                      "应在当前音乐设置图中创建并选中视频端口")
+        self.wait_for(lambda: bool(self.canvas_puts), "没有保存内嵌音乐设置图")
+        self.assertEqual(self.write_paths, ["/api/canvases/music-settings"])
+        saved_slots = {node.get("hypitSlot") for node in self.canvas_puts[-1]["nodes"]}
+        self.assertEqual(saved_slots, {"image", "music", "video"})
+        self.evaluate("""(()=>{
+            const originalOpen=window.open;
+            try {
+                window.open=()=>({location:{replace:url=>{window.musicEditorUrl=url;}}});
+                document.getElementById('musicSettingsNewTab').click();
+            } finally {
+                window.open=originalOpen;
+            }
+        })()""")
+        self.wait_for(lambda: self.evaluate("window.musicEditorUrl && new URL(window.musicEditorUrl).searchParams.get('id')==='music-settings' && !new URL(window.musicEditorUrl).searchParams.has('embedded')"),
+                      "放大编辑应打开同一音乐设置图")
+
+    def test_output_drawer_waits_for_settings_graph(self):
+        script = self.cdp("Page.addScriptToEvaluateOnNewDocument", {"source": """(()=>{
+            const originalFetch=window.fetch.bind(window);
+            window.fetch=(url,...args)=>url==='/api/canvases/hypit-settings'
+                ? new Promise(resolve=>{window.releaseSettingsGraph=()=>resolve(originalFetch(url,...args));})
+                : originalFetch(url,...args);
+        })()"""})
+        self.addCleanup(lambda: self.cdp("Page.removeScriptToEvaluateOnNewDocument", {"identifier":script["identifier"]}))
+        self.cdp("Page.navigate", {"url":f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id=hypit-settings&mode=hypit-settings"})
+        self.wait_for(lambda: self.evaluate("!!window.releaseSettingsGraph && !document.getElementById('hypitCanvasTools').hidden"),
+                      "设置画布没有进入等待读取的阶段")
+        self.assertTrue(self.evaluate("hypitOutputDrawerToggle.disabled"), "设置图尚未载入，不应让添加操作无效地提交")
+        self.evaluate("window.releaseSettingsGraph(); true")
+        self.wait_for(lambda: self.evaluate("!hypitOutputDrawerToggle.disabled && !!canvasSyncBase"),
+                      "画布读取完成后仍不能添加端口")
+
     def test_output_drawer_adds_one_real_output_and_saves_through_shared_canvas_api(self):
         self.open_hypit_canvas()
+        def click_output_control(selector):
+            point = self.evaluate(f"""(()=>{{
+                const frame=document.getElementById('hypitSettingsCanvasFrame');
+                const doc=frame.contentDocument, button=doc.querySelector({json.dumps(selector)});
+                const rect=button.getBoundingClientRect(), bounds=frame.getBoundingClientRect();
+                const x=rect.left+rect.width/2, y=rect.top+rect.height/2;
+                return {{x:bounds.left+x,y:bounds.top+y,hit:button.contains(doc.elementFromPoint(x,y))}};
+            }})()""")
+            self.assertTrue(point["hit"], f"输出端口控件被遮挡：{selector}")
+            for event, buttons in (("mousePressed", 1), ("mouseReleased", 0)):
+                self.cdp("Input.dispatchMouseEvent", {"type":event, "x":point["x"], "y":point["y"],
+                                                      "button":"left", "buttons":buttons, "clickCount":1})
+
+        toggle = "#hypitOutputDrawerToggle"
+        image_option = "#hypitOutputDrawer [data-hypit-slot=image]"
         self.assertEqual(self.frame_evaluate("document.querySelector('#hypitOutputDrawerToggle span')?.textContent.trim()"),
                          "添加输出端口", "输出抽屉入口应使用具体操作名称")
-        self.frame_evaluate("document.getElementById('hypitOutputDrawerToggle').click(); true")
-        self.wait_for(lambda: self.frame_evaluate("!document.getElementById('hypitOutputDrawer').hidden "
-                                                  "&& document.getElementById('hypitOutputDrawerToggle').getAttribute('aria-expanded')==='true'"),
-                      "输出用途抽屉没有完成打开")
-        self.frame_evaluate("document.querySelector('#hypitOutputDrawer [data-hypit-slot=image]').click(); true")
+        self.frame_evaluate("enterZoomPreview(); true")
+        click_output_control(toggle)
+        self.assertTrue(self.frame_evaluate("!hypitOutputDrawer.hidden && !!zoomPreviewState"),
+                        "总览模式下点击工具栏应直接展开输出端口选择")
+        click_output_control(image_option)
+        self.assertTrue(self.frame_evaluate("hypitOutputDrawer.hidden && selectedNode()?.hypitSlot==='image' "
+                                           "&& !!world.querySelector('.hypit-output-node.selected') && !zoomPreviewState"),
+                        "选完用途后应关闭抽屉并选中输出节点")
         self.wait_for(lambda: any(node.get("type") == "smart-hypit-output" and node.get("hypitSlot") == "image"
                                   for node in self.canvas.get("nodes", [])),
                       lambda: "添加用途输出后没有通过标准画布 PUT 自动保存：" + str(
@@ -1233,11 +1340,19 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
         self.assertNotIn("test_statuses", saved, "测试状态是服务端投影，不能写进画布 PUT")
         self.assertEqual(self.write_paths, ["/api/canvases/hypit-settings"])
 
-        self.frame_evaluate("document.querySelector('[data-hypit-slot=image]').click(); true")
-        self.assertTrue(self.frame_evaluate("document.querySelectorAll('.hypit-output-node[data-hypit-slot=image]').length === 1"),
-                        "重复点同一用途应聚焦已有输出，不能新增第二个")
-        self.assertEqual(len([node for node in self.canvas.get("nodes", []) if node.get("type") == "smart-hypit-output" and node.get("hypitSlot") == "image"]), 1)
-        self.assertEqual(len(self.canvas_puts), 1, "重复点已有输出不应再次保存或改写画布")
+        output_id = outputs[0]["id"]
+        click_output_control(toggle)
+        self.assertTrue(self.frame_evaluate("document.querySelector('#hypitOutputDrawer [data-hypit-slot=image]').textContent.includes('已添加')"),
+                        "抽屉应提示该用途已经设置")
+        click_output_control(image_option)
+        self.assertEqual(self.frame_evaluate("[...world.querySelectorAll('.hypit-output-node')].map(node=>node.dataset.id)"),
+                         [output_id], "重复点同一用途应保留原节点")
+        self.assertEqual(self.frame_evaluate("selectedId"), output_id)
+        self.evaluate("""(()=>{const frame=document.getElementById('hypitSettingsCanvasFrame');
+            window.outputTestDocument=frame.contentDocument;frame.contentWindow.location.reload();return true;})()""")
+        self.wait_for(lambda: self.evaluate("document.getElementById('hypitSettingsCanvasFrame').contentDocument!==window.outputTestDocument")
+                      and self.frame_evaluate(f"""!!document.querySelector('.hypit-output-node[data-id='+JSON.stringify({json.dumps(output_id)})+']')"""),
+                      "刷新后未显示已保存的同一输出端口")
 
     def test_hypit_output_port_title_stays_visible_and_real_drag_is_saved(self):
         self.seed_canvas([{
@@ -1366,14 +1481,14 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
         self.assertEqual(observed_zh["titles"], {"text":"文本处理","image":"图片创作","video":"视频创作","audio":"音效","music":"音乐","voice":"配音"})
         self.assertEqual(observed_zh["menu"], ["文本处理", "图片创作", "视频创作", "音效", "音乐", "配音"])
         self.assertEqual(observed_zh["toggle"], "添加输出端口")
-        self.assertIn("只添加", observed_zh["help"])
+        self.assertIn("已全部添加", observed_zh["help"])
         self.frame_evaluate("window.StudioI18n.set('en'); true")
         english = self.frame_evaluate("JSON.stringify({titles:Object.fromEntries([...document.querySelectorAll('.hypit-output-node')].map(node=>[node.dataset.hypitSlot,node.querySelector('.hypit-output-title')?.textContent.trim()])),menu:[...document.querySelectorAll('.hypit-output-drawer-list [data-hypit-slot]')].map(button=>button.querySelector('span')?.textContent.trim()),toggle:document.querySelector('#hypitOutputDrawerToggle span')?.textContent.trim(),drawer:document.querySelector('.hypit-output-drawer-head strong')?.textContent.trim(),help:document.querySelector('.hypit-output-drawer-head span')?.textContent.trim()})")
         observed_en = json.loads(english)
         self.assertEqual(observed_en["titles"], {"text":"Text Processing","image":"Image Creation","video":"Video Creation","audio":"Sound Effects","music":"Music","voice":"Voice-over"})
         self.assertEqual(observed_en["menu"], ["Text Processing", "Image Creation", "Video Creation", "Sound Effects", "Music", "Voice-over"])
         self.assertEqual(observed_en["toggle"], "Add output port")
-        self.assertIn("only", observed_en["help"].lower())
+        self.assertIn("all", observed_en["help"].lower())
         self.frame_evaluate("window.StudioI18n.set('zh'); true")
 
     def test_input_lock_is_a_real_toolbar_toggle_and_persists_on_shared_graph(self):
@@ -1977,6 +2092,68 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
         self.assertTrue(all("测试" not in item["visibleCopy"] + item["body"] + item["title"] + item["label"] for item in state), state)
         self.assertTrue(all(item["label"] for item in state), state)
 
+    def test_whisper_port_shows_the_matching_run_transcript(self):
+        from model_capabilities import ModelCapabilityRegistry
+        from studio_model_selection import compile_catalog_options
+        from studio_module_models import select_options_for_slot
+
+        transcript = '第一行内容\n<script>第二行内容</script>'
+        providers = [{"id": "ai-money", "name": "laohu", "enabled": True, "chat_models": ["whisper-1"]}]
+        catalog = ModelCapabilityRegistry(ROOT).build_catalog(providers)
+        catalog.update(catalog_revision="fixture-revision", options=compile_catalog_options(catalog))
+        type(self).api_providers_payload = providers
+        type(self).model_capabilities_payload = catalog
+        type(self).module_model_options = {"text": select_options_for_slot(
+            catalog["options"], "hypit", "text", settings_canvas=True,
+        )["options"]}
+        self.seed_canvas([
+            {"id": "audio-input", "type": "smart-material", "x": 20, "y": 80,
+             "images": [{"kind": "audio", "url": "/api/materials/recording", "name": "recording.wav"}]},
+            {"id": "whisper", "type": "smart-text-generator", "x": 350, "y": 80,
+             "runSettings": {"engine": "api", "apiKind": "text", "textProvider": "ai-money", "textModel": "whisper-1"}},
+            {"id": "text-output", "type": "smart-hypit-output", "hypitSlot": "text", "outputKind": "text", "x": 710, "y": 80},
+        ], [
+            {"id": "audio-edge", "from": "audio-input", "to": "whisper", "kind": "input"},
+            {"id": "text-edge", "from": "whisper", "to": "text-output", "kind": "input"},
+        ])
+        self.open_hypit_canvas()
+        self.frame_evaluate("document.querySelector('.image-node[data-id=whisper]').click(); true")
+        self.wait_for(lambda: self.frame_evaluate("selectedNode()?.id==='whisper' && !runBtn.disabled && !promptPlainText()"),
+                      lambda: str(self.frame_evaluate("""(()=>{
+                          const node=selectedNode();
+                          const request=textGenerationRequestForNode(node);
+                          const profile=capabilityPickerCatalog().providers.find(p=>p.id==='ai-money')?.models.find(m=>m.model_id==='whisper-1');
+                          const counts=textGenerationCandidateInputCounts(request);
+                          return {selected:node?.id, disabled:runBtn.disabled, issue:activePickerInputIssue(node),
+                                  counts, roles:request.inputRoles, media:request.references, profile,
+                                  allowed:hypitProfileAllowedForCurrentUse(profile,'text_generation'),
+                                  compatible:SmartModelCapabilities.modelSupportsInputs(profile,counts,request.inputRoles),
+                                  enabled:[...configuredCapabilityModelIds('ai-money','text_generation')]};
+                      })()""")))
+        self.assertEqual(self.frame_evaluate("textGenerationRequestForNode(selectedNode()).audios"), ["/api/materials/recording"])
+        self.frame_evaluate("runBtn.click(); true")
+        self.wait_for(lambda: bool(self.agent_command_posts), "运行必须进入共享 run_node 命令")
+        self.assertEqual([(item['action'], item['args']) for item in self.agent_command_posts],
+                         [("run_node", {"node_id": "whisper"})])
+        cls = type(self)
+        self.wait_for(lambda: bool(cls.studio_task_statuses), "运行未建立 Studio 任务")
+        task_id = next(iter(cls.studio_task_statuses))
+        source = next(node for node in cls.canvas['nodes'] if node['id'] == 'whisper')
+        task = next(task for task in source['creationTasks'] if task['id'] == task_id)
+        task.update(runStatus="succeeded", pending=0, isRunPlaceholder=False, runSettings=source['runSettings'],
+                    images=[{"kind": "text", "text": transcript, "url": "/api/results/transcript", "resultId": "transcript"}])
+        cls.test_statuses = {"text-output": {"run_id": task_id, "status": "passed", "test_passed": True,
+                                            "current_recipe_matches": True, "output_kind": "text"}}
+        cls.canvas['revision'] += 1
+        cls.canvas['updated_at'] += 1
+        cls.studio_task_statuses[task_id] = 'succeeded'
+        output_body = "document.querySelector('.hypit-output-node .node-body').textContent.trim()"
+        self.wait_for(lambda: self.frame_evaluate(output_body) == transcript, "端口未显示本次转写正文")
+        self.assertFalse(self.frame_evaluate("Boolean(document.querySelector('.hypit-output-node script'))"))
+        self.frame_evaluate("nodes.find(n=>n.id==='audio-input').images[0].url='/api/materials/new-recording'; render(); true")
+        self.assertEqual(self.frame_evaluate(output_body), "")
+        self.assertEqual(len(self.agent_command_posts), 1)
+
     def test_saved_green_projection_survives_canvas_reload(self):
         self.seed_canvas([
             {"id": "image-run", "type": "smart-image-generator", "x": 100, "y": 100,
@@ -2084,6 +2261,100 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
         audio_edges = [edge for edge in self.canvas["connections"] if edge.get("to") == "audio-output"]
         self.assertEqual(len(audio_edges), 1, "每个用途输出只能保留一个执行来源")
         self.assertEqual(audio_edges[0]["from"], "app-two")
+        self.assertEqual(next(n for n in self.canvas["nodes"] if n["id"] == "audio-output")["inputNodeIds"], ["app-two"])
+        self.assertTrue(self.frame_evaluate("disconnectHypitOutput('audio-output')"))
+        self.assertEqual(self.frame_evaluate("nodes.find(n=>n.id==='audio-output').inputNodeIds"), [])
+
+    def test_field_picker_fits_viewport_and_shared_source_survives_partial_disconnect(self):
+        fields = [{"nodeId": str(i), "fieldName": "image", "label": f"参考图 {i}", "fieldType": "IMAGE", "enabled": True}
+                  for i in range(30)]
+        self.seed_canvas([
+            {"id": "src", "type": "smart-material", "x": 20, "y": 40,
+             "images": [{"kind": "image", "url": "/fixture-image.png", "name": "图片"}]},
+            {"id": "app", "type": "smart-ai-app", "x": 440, "y": 40,
+             "runSettings": {"engine": "runninghub", "rhFields": fields}},
+        ])
+        self.open_hypit_canvas()
+        self.evaluate("""document.getElementById('hypitSettingsCanvasFrame').style.cssText +=
+            ';width:480px!important;height:350px!important;min-height:0!important;min-width:0!important'""")
+        state = self.frame_evaluate("""(()=>{
+            capturePendingUndo();
+            connectInputNodeWithTargetField('src','app',{}, {clientX:innerWidth-2,clientY:innerHeight-1});
+            const picker=document.querySelector('.smart-rh-field-picker'), rect=picker.getBoundingClientRect();
+            document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true,cancelable:true}));
+            const end=document.activeElement;
+            const inside=rect.top>=0 && rect.left>=0 && rect.bottom<=innerHeight && rect.right<=innerWidth
+                && picker.contains(document.elementFromPoint(rect.left+40,rect.top+15));
+            const reachable=end.getBoundingClientRect().bottom<=rect.bottom && picker.scrollTop>0;
+            end.click();
+            return {inside,reachable,field:canvas.connections[0]?.targetFieldKey};
+        })()""")
+        self.assertEqual(state, {"inside": True, "reachable": True, "field": "29::image"})
+        state = self.frame_evaluate("""(()=>{
+            const app=nodes.find(n=>n.id==='app');
+            connectInputNode('src','app',{targetFieldKey:'0::image'});
+            const refs=runningHubSourceRefs(nodes.find(n=>n.id==='src'));
+            const media=rhPrepareMediaBindings({refs},app.runSettings,app.runSettings.rhFields,app);
+            const both=media.boundByField['29::image']===refs[0] && media.boundByField['0::image']===refs[0];
+            const rejected=!connectInputNode('app','src');
+            disconnectConnections('0');
+            return {both,rejected,sources:app.inputNodeIds,fields:canvas.connections.map(e=>e.targetFieldKey),
+                oldBinding:!!app.runSettings.rhInputBindings['29::image']};
+        })()""")
+        self.assertEqual(state, {"both": True, "rejected": True, "sources": ["src"], "fields": ["0::image"], "oldBinding": False})
+
+    def test_field_replacement_rechecks_origin_and_keeps_the_old_wire_on_failure(self):
+        self.seed_canvas([
+            {"id": name, "type": "smart-material", "x": 20, "y": y,
+             "images": [{"kind": "image", "url": f"/{name}.png", "resultId": name}]}
+            for name, y in (("old", 5), ("new", 370))
+        ] + [{"id": "app", "type": "smart-ai-app", "x": 520, "y": 50,
+              "runSettings": {"engine": "runninghub", "rhFields": [
+                  {"nodeId": "7", "fieldName": "image", "fieldType": "IMAGE", "enabled": True}]}}],
+            [{"from": "old", "to": "app", "kind": "input", "targetFieldKey": "7::image"}])
+        self.open_hypit_canvas()
+        result = self.frame_evaluate("""(()=>{
+            const replace=()=>{
+                capturePendingUndo();
+                connectInputNodeWithTargetField('new','app',{sourceResultId:'new'});
+                return document.querySelector('.smart-rh-field-picker button');
+            };
+            const source=nodes.find(n=>n.id==='new');
+            const before=replace();
+            source.images[0].resultId='changed';
+            before.click();
+            const rejected=canvas.connections.map(e=>e.from);
+            source.images[0].resultId='new';
+            replace().click();
+            return {rejected,after:canvas.connections.map(e=>e.from),sources:nodes.find(n=>n.id==='app').inputNodeIds};
+        })()""")
+        self.assertEqual(result, {"rejected": ["old"], "after": ["new"], "sources": ["new"]})
+
+    def test_tool_inputs_respect_selected_results_and_angle_steps(self):
+        self.seed_canvas([
+            {"id": "img", "type": "smart-material", "x": 0, "y": 0, "images": [
+                {"kind": "image", "resultId": key, "url": f"/{key}.png"} for key in ("one", "two")]},
+            {"id": "angle", "type": "smart-angle-control", "x": 350, "y": 0},
+            {"id": "cmp", "type": "smart-image-compare", "x": 880, "y": 0},
+        ])
+        self.open_hypit_canvas()
+        state = self.frame_evaluate("""(()=>{
+            const angle=nodes.find(n=>n.id==='angle'), cmp=nodes.find(n=>n.id==='cmp');
+            addConnection('img','cmp','story');
+            const missing=connectInputNode('img','cmp',{sourceResultId:'gone'});
+            connectInputNode('img','cmp',{sourceResultId:'two',targetFieldKey:'right'});
+            connectInputNode('img','cmp',{sourceResultId:'one'});
+            connectInputNode('img','angle',{sourceResultId:'two'});
+            const extra=connectInputNode('img','angle',{sourceResultId:'one'});
+            const box=document.querySelector('[data-angle-param-number="zoom"]');
+            box.value='3.3'; box.dispatchEvent(new Event('change'));
+            box.value=''; box.dispatchEvent(new Event('change'));
+            const sides=imageCompareInputs(cmp);
+            return {missing,extra,left:sides.left?.resultId,right:sides.right?.resultId,
+                angle:angleControlInputImage(angle)?.resultId,zoom:angle.zoom,range:document.querySelector('[data-angle-param="zoom"]').value};
+        })()""")
+        self.assertEqual(state, {"missing": False, "extra": False, "left": "one", "right": "two",
+                                 "angle": "two", "zoom": 3.5, "range": "3.5"})
 
     def test_hypit_dynamic_app_input_keeps_explicit_field_binding_for_mismatched_media(self):
         self.seed_canvas([
@@ -2150,6 +2421,44 @@ class HypitSettingsCanvasBrowserTests(unittest.TestCase):
             toggle = observed["button"]
             toggle_overlaps = toggle["left"] < composer_rect["right"] and toggle["right"] > composer_rect["left"] and toggle["top"] < composer_rect["bottom"] and toggle["bottom"] > composer_rect["top"]
             self.assertFalse(toggle_overlaps, f"输出端口入口不能被打开的 composer 遮挡：{state}")
+
+    def test_image_picker_searches_family_and_version_without_committing_platform_default(self):
+        from model_capabilities import ModelCapabilityRegistry
+        from studio_model_selection import compile_catalog_options
+
+        models = ["laohu-image-nb-2", "laohu-image-nb-3", "laohu-image-nb-3-lowprice"]
+        providers = [{"id": "ai-money", "name": "laohu", "enabled": True, "image_models": models}]
+        catalog = ModelCapabilityRegistry(ROOT).build_catalog(providers)
+        catalog.update(catalog_revision="fixture-revision", options=compile_catalog_options(catalog))
+        type(self).api_providers_payload = providers
+        type(self).model_capabilities_payload = catalog
+        type(self).module_model_options = {"image": catalog["options"]}
+        self.seed_canvas([{
+            "id": "avatar-image", "type": "smart-image-generator", "x": 100, "y": 100,
+            "runSettings": {"engine": "api", "apiKind": "image", "provider_id": "ai-money",
+                            "model": models[2], "imageFamilyId": "series-image-nano-banana"},
+        }])
+        self.open_hypit_canvas()
+        self.frame_evaluate("document.querySelector('.image-node[data-id=avatar-image]').click(); true")
+        self.wait_for(lambda: self.frame_evaluate("!!document.querySelector('.capability-model-picker-pill')"),
+                      "图片模型菜单未就绪")
+        state = self.frame_evaluate("""(() => {
+            document.querySelector('.capability-model-picker-pill').click();
+            const search = () => document.querySelector('[data-capability-picker-search]');
+            search().value = 'Nano Banana 3';
+            search().dispatchEvent(new Event('input', {bubbles:true}));
+            const visible = stage => Array.from(document.querySelectorAll(
+                '[data-capability-picker-options=' + stage + '] [data-capability-picker-option]:not([hidden])'));
+            visible('family')[0].click();
+            visible('platform')[0].click();
+            return {query:search().value, models:visible('variant').map(row=>row.dataset.capabilityPickerModel),
+                    summary:document.querySelector('.capability-model-picker-pill').title,
+                    saved:nodes.find(n=>n.id==='avatar-image').runSettings.model};
+        })()""")
+        self.assertEqual(state["query"], "Nano Banana 3")
+        self.assertCountEqual(state["models"], models[1:])
+        self.assertEqual(state["saved"], models[2])
+        self.assertIn(models[2], state["summary"])
 
     def test_hypit_image_picker_uses_slot_contract_without_replacing_saved_model(self):
         self.seed_image_model_catalog()

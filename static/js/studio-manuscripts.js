@@ -1853,6 +1853,7 @@
         $('smLanguageButton').textContent=english?'EN':'中';$('smLanguageButton').title=$('smLanguageButton').ariaLabel=L('切换语言','Switch language');
         $('smThemeButton').title=$('smThemeButton').ariaLabel=L('切换明暗模式','Switch appearance');
         $('smDirectoryToggle').title=$('smDirectoryToggle').ariaLabel=L('打开或收起目录','Toggle outline');
+        $('smTextSize').title=$('smTextSize').ariaLabel=L('正文字号（仅影响本机显示）','Text size on this device');
         $('smDirectoryClose').title=$('smDirectoryClose').ariaLabel=L('关闭目录','Close outline');
         $('smEditButton').querySelector('span').textContent=L('编辑正文','Edit text');
         $('smCopyButton').querySelector('span').textContent=L('复制正文','Copy text');
@@ -1895,6 +1896,18 @@
             if(state.outlineMenu&&!event.target.closest('.sm-outline-menu,.sm-outline-menu-toggle'))closeOutlineMenu(false);
         });
         $('smDirectoryToggle').addEventListener('click',toggleDrawer);
+        const textSize=$('smTextSize');
+        const sizeKey='studio.manuscript.textSize';
+        try {
+            const saved=localStorage.getItem(sizeKey);
+            if(Array.from(textSize.options).some(option=>option.value===saved))textSize.value=saved;
+        } catch {}
+        const applySize=()=>$('smReader').style.setProperty('--reading-size',textSize.value+'px');
+        applySize();
+        textSize.addEventListener('change',()=>{
+            applySize();
+            try { localStorage.setItem(sizeKey,textSize.value); } catch {}
+        });
         $('smDirectoryClose').addEventListener('click',closeDrawer);$('smDrawerScrim').addEventListener('click',closeDrawer);
         $('smLoadMoreButton').addEventListener('click',async()=>{if($('smLoadMoreButton').disabled)return;$('smLoadMoreButton').disabled=true;$('smLoadMoreButton').textContent=L('正在读取…','Loading…');await loadView(true);});
         $('smEditButton').addEventListener('click',startEdit);$('smCopyButton').addEventListener('click',copyCurrent);

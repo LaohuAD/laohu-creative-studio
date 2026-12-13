@@ -177,6 +177,9 @@ class StudioBrandBrowserTests(unittest.TestCase):
                 if path == "/api/results":
                     self._json(200, {"counts": {"all": 0, "image": 0, "video": 0, "audio": 0, "text": 0}, "items": []})
                     return
+                if path == "/api/studio/project-media":
+                    self._json(200, {"modules": [], "projects": [], "items": []})
+                    return
                 if path == "/api/shared-folders":
                     self._json(200, {"folders": []})
                     return
@@ -234,7 +237,7 @@ class StudioBrandBrowserTests(unittest.TestCase):
         cls.profile.mkdir(parents=True, exist_ok=True)
         cls.chrome = subprocess.Popen(
             [
-                CHROME, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+                CHROME, "--headless=new", *getattr(cls, "graphics_flags", ("--disable-gpu",)), "--no-first-run", "--no-default-browser-check",
                 "--disable-extensions", "--window-size=1440,1000", "--force-device-scale-factor=1",
                 f"--user-data-dir={cls.profile}",
                 f"--remote-debugging-port={cls.debug_port}", "about:blank",
@@ -653,6 +656,117 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
         if theme_panel_languages is not None:
             report["themePanelLanguages"] = theme_panel_languages
         return report
+
+    def test_minimap_overview_returns_to_original_position(self):
+        self.navigate("canvas", "dark", 1280)
+        self.assertTrue(self.evaluate("""(() => {
+            const button=document.getElementById('mapOverview');
+            const hint=document.getElementById('canvasStartHint');
+            if(!button.disabled || hint.hidden)return false;
+            const shell=document.getElementById('shell');
+            shell.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,clientX:410,clientY:310}));
+            document.querySelector('#createMenu [data-create-type=material]').click();
+            return true;
+        })()"""))
+        self.assertTrue(self.evaluate("""(async () => {
+            const button=document.getElementById('mapOverview');
+            const waitFor=async predicate=>{
+                const deadline=performance.now()+5000;
+                while(performance.now()<deadline){
+                    if(predicate())return true;
+                    await new Promise(resolve=>setTimeout(resolve,20));
+                }
+                return false;
+            };
+            if(!await waitFor(()=>!button.disabled))return false;
+            const world=document.getElementById('world');
+            const initial=world.style.transform;
+            button.click();
+            if(!await waitFor(()=>button.ariaPressed==='true'
+                && document.getElementById('canvasStartHint').hidden
+                && world.style.transform!==initial))return false;
+            button.click();
+            return waitFor(()=>button.ariaPressed==='false' && world.style.transform===initial
+                && document.getElementById('mapPercent').textContent.endsWith('%'));
+        })()"""))
+
+    def test_asset_manager_defers_other_tabs_and_ignores_late_result_response(self):
+        self.navigate("assets", "light", 1440)
+        result = self.evaluate("""(async()=>{
+            const first=performance.getEntriesByType('resource')
+                .filter(e=>e.initiatorType==='fetch').map(e=>new URL(e.name).pathname+new URL(e.name).search);
+            const tab=name=>document.querySelector('[data-tab="'+name+'"]').click();
+            const wait=async()=>{for(let i=0;i<150;i++){
+                if(root.dataset.renderedTab===activeTab) return true;
+                await new Promise(resolve=>setTimeout(resolve,20));
+            } return false;};
+            const original=window.fetch;
+            let complete, calls=0;
+            window.fetch=(url,init)=>{
+                if(url!=='/api/results') return original(url,init);
+                calls++;
+                return new Promise(resolve=>{complete=()=>resolve(new Response(JSON.stringify({items:[
+                    {id:'r1',kind:'text',name:'sample',text:'sample',url:'/api/results/r1'}
+                ]}),{status:200}));});
+            };
+            tab('results');tab('assets');tab('results');tab('prompts');
+            const switched=await wait(), pane=root.querySelector('.content-scroll');
+            complete();
+            await new Promise(resolve=>setTimeout(resolve,60));
+            const preserved=!!pane?.isConnected&&root.dataset.renderedTab==='prompts';
+            tab('results');await wait();
+            const restored=!!root.querySelector('[data-canvas-asset-card=r1]');
+            tab('assets');await wait();
+            root.querySelector('[data-input-scope=temporary]').click();
+            await wait();
+            const temporary=!!root.querySelector('[data-input-scope=temporary].active');
+            root.querySelector('[data-input-scope=asset]').click();
+            await wait();
+            return {first,calls,switched,preserved,restored,temporary,assets:!!root.querySelector('[data-asset-card=safe-image]')};
+        })()""")
+        self.assertEqual(result["first"].count("/api/asset-library"), 1)
+        for path in ("/api/providers", "/api/local-assets", "/api/shared-folders", "/api/prompt-libraries", "/api/results"):
+            self.assertNotIn(path, result["first"])
+        self.assertEqual(result["calls"], 1)
+        for check in ("switched", "preserved", "restored", "temporary", "assets"):
+            self.assertTrue(result[check], result)
+
+    def test_project_media_direct_entry_and_retry_only_read_current_tab(self):
+        url = f"http://127.0.0.1:{self.http_port}/static/asset-manager.html?tab=projects"
+        self.cdp("Page.navigate", {"url": url})
+        self.wait_for_document(url)
+        result = self.evaluate("""(async()=>{
+            const wait=async test=>{
+                for(let i=0;i<120;i++){
+                    if(test())return true;
+                    await new Promise(resolve=>setTimeout(resolve,20));
+                }
+                return false;
+            };
+            const project=await wait(()=>root.querySelector('[data-media-rows]'));
+            const first=performance.getEntriesByType('resource').filter(e=>e.initiatorType==='fetch')
+                .map(e=>new URL(e.name).pathname);
+            const original=window.fetch;
+            let reads=0;
+            window.fetch=(url,init)=>{
+                if(url==='/api/asset-library' && ++reads===1)
+                    return Promise.resolve(new Response('{"detail":"read failed"}',{status:503}));
+                return original(url,init);
+            };
+            document.querySelector('[data-tab=assets]').click();
+            const failed=await wait(()=>statusEl.textContent==='read failed');
+            refreshBtn.click();
+            const restored=await wait(()=>root.querySelector('[data-asset-card=safe-image]'));
+            document.querySelector('[data-tab=workflows]').click();
+            await wait(()=>root.dataset.renderedTab==='workflows');
+            return {project,first,failed,restored,reads,tab:root.dataset.renderedTab};
+        })()""")
+        self.assertTrue(result["project"] and result["failed"] and result["restored"], result)
+        self.assertEqual(result["tab"], "workflows")
+        self.assertEqual(result["first"].count("/api/studio/project-media"), 1)
+        self.assertNotIn("/api/asset-library", result["first"])
+        self.assertNotIn("/api/results", result["first"])
+        self.assertEqual(result["reads"], 2)
 
     def test_prompt_library_keeps_latest_scroll_through_consecutive_selections(self):
         self.navigate("assets", "light", 1440)

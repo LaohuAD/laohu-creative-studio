@@ -2385,7 +2385,22 @@ def _canvas_catalog_file_signature():
     return tuple(signature)
 
 
-def _canvas_catalog_json(management=False):
+def _settings_capabilities(catalog):
+    """Only the fields used for model categories and readiness in API settings."""
+    return {"providers": [
+        {
+            "id": provider.get("id"),
+            "capability_provider_id": provider.get("capability_provider_id"),
+            "models": [
+                {field: model.get(field) for field in ("model_id", "node_type", "readiness", "runnable")}
+                for model in provider.get("models") or []
+            ],
+        }
+        for provider in catalog.get("providers") or []
+    ]}
+
+
+def _canvas_catalog_snapshot(management=False):
     with _canvas_catalog_locks[management]:
         providers = load_api_providers(migrate_legacy_env=not management)
         inputs = json.dumps(providers, ensure_ascii=False, separators=(",", ":")).encode()
@@ -2394,13 +2409,14 @@ def _canvas_catalog_json(management=False):
         if cached and cached[0] == key:
             return cached[1]
         build = _build_model_management_catalog if management else build_model_capability_catalog
-        body = JSONResponse(build(providers)).body
-        _canvas_catalog_cache[management] = key, body
-        return body
+        catalog = build(providers)
+        snapshot = CatalogSnapshot.encode(catalog, None if management else _settings_capabilities(catalog))
+        _canvas_catalog_cache[management] = key, snapshot
+        return snapshot
 
 
 def build_model_management_catalog():
-    return json.loads(_canvas_catalog_json(management=True))
+    return json.loads(_canvas_catalog_snapshot(management=True).body)
 
 
 def _guard_disabled_model_option(
@@ -8836,7 +8852,7 @@ LAOHU_NOVEMBER_IMAGE_PROTOCOL_MODELS = {
     "minimax-h3-image", "qwen-image-2.1-turbo", "laohu-image-g-v2.6-lowprice",
 } | AI_MONEY_IMAGE_UPSCALER_MODELS
 
-from laohu_protocols import DECEMBER_IMAGE_MODELS, DECEMBER_VIDEO_MODELS, HEYGEN_AVATAR_MODELS, MINIMAX_WORKFLOW_MODELS, SEEDANCE_25_MODELS
+from laohu_protocols import DECEMBER_IMAGE_MODELS, DECEMBER_VIDEO_MODELS, HEYGEN_AVATAR_MODELS, MINIMAX_WORKFLOW_MODELS, NANO_BANANA_3_MODELS, NANO_BANANA_3_LAYERS, SEEDANCE_25_MODELS
 
 LAOHU_NOVEMBER_VIDEO_PROTOCOL_MODELS = {
     "minimax-h3-comfyui-max", "kling-v4-flash", "laohu-video-g-omni-1.2-flash-lowprice",
@@ -9147,6 +9163,24 @@ def ai_money_audio_output_urls(raw):
     collect(raw)
     return urls
 
+def ai_money_suno_output_urls(raw):
+    data = raw["data"] if isinstance(raw.get("data"), dict) else raw
+    result = data.get("result")
+    tracks = result.get("music") if isinstance(result, dict) else None
+    if isinstance(tracks, list):
+        # Suno may expose only the first track while the second is still rendering.
+        status = str(data.get("status") or raw.get("status") or "").strip().upper()
+        if status and status not in VIDEO_TASK_SUCCESS_STATUSES:
+            return []
+        urls = ai_money_audio_output_urls([
+            track["audio_url"] for track in tracks
+            if isinstance(track, dict) and isinstance(track.get("audio_url"), str)
+        ])
+        if urls:
+            return urls
+    return ai_money_audio_output_urls(raw)
+
+
 def ai_money_audio_result_text(raw):
     def find(value, depth=0):
         if depth > 8 or value is None:
@@ -9255,7 +9289,8 @@ async def wait_for_ai_money_music_task(client, provider, task_id, model=""):
         raw = audio_platform_receipt(response, "音乐", provider, model, task_id)
         data = raw.get("data") if isinstance(raw, dict) and isinstance(raw.get("data"), dict) else raw
         status = str((data or {}).get("status") or "").strip().lower()
-        if ai_money_audio_output_urls(raw) and status not in {"failed", "failure", "error", "cancelled", "canceled"}:
+        outputs = ai_money_suno_output_urls(raw) if str(model).lower().startswith("suno-") else ai_money_audio_output_urls(raw)
+        if outputs and status not in {"failed", "failure", "error", "cancelled", "canceled"}:
             return raw
         if status in {"completed", "complete", "success", "succeeded"}:
             return raw
@@ -9317,14 +9352,14 @@ async def generate_ai_money_audio(provider, model, prompt, reference_audio_url="
             response.raise_for_status()
             raw = audio_platform_receipt(response, "音乐", provider, model)
             task_id = extract_task_id(raw) or midjourney_task_id(raw)
-            result = raw if ai_money_audio_output_urls(raw) else await wait_for_ai_money_music_task(client, provider, task_id, model) if task_id else raw
+            result = raw if ai_money_suno_output_urls(raw) else await wait_for_ai_money_music_task(client, provider, task_id, model) if task_id else raw
             if action == "create-model":
                 result_data = (result.get("data") or {}).get("result") or result.get("result") or {}
                 if not isinstance(result_data, dict) or not result_data.get("model_id"):
                     raise HTTPException(502, f"Suno 自定义模型任务 {task_id} 未返回 model_id，请检查平台任务状态")
                 result_text = json.dumps(result_data, ensure_ascii=False, indent=2)
                 return {"texts": [{"url": save_comfy_text_output(result_text, prefix="suno_model_", name="Suno 自定义模型"), "kind": "text", "name": "Suno 自定义模型"}], "task_id": task_id, "raw": result}
-            urls = ai_money_audio_output_urls(result)
+            urls = ai_money_suno_output_urls(result)
             if not urls:
                 raise missing_output("音乐", provider, model, task_id, "音频地址")
             local_urls = [await save_remote_audio_to_output(url, prefix="ai_money_suno_") for url in urls]
@@ -9404,7 +9439,13 @@ def ai_money_file_url(payload):
             return found
     return ""
 
-def ai_money_extract_image(payload):
+def ai_money_extract_image(payload, model=""):
+    if model in NANO_BANANA_3_LAYERS:
+        from laohu_protocols import nano_layer_urls
+        urls = nano_layer_urls(payload)
+        if urls:
+            return {"type": "url", "value": urls[0]}
+        raise HTTPException(502, "未取得完整的拆分图层，请核对原任务")
     try:
         return extract_image(payload)
     except HTTPException:
@@ -9495,8 +9536,9 @@ async def generate_ai_money_image(prompt, size, quality, model, reference_images
         else:
             body = prepared
             if references:
-                if model_name == "flux-3.1-image" and any(not url.startswith("https://") for url in references):
-                    raise HTTPException(400, "FLUX 3.1 参考图需为公开 HTTPS 地址")
+                if (model_name == "flux-3.1-image" or model_name in NANO_BANANA_3_MODELS or model_name in NANO_BANANA_3_LAYERS) and any(
+                        not url.startswith("https://") for url in references):
+                    raise HTTPException(400, f"{model_name} 参考图需为公开 HTTPS 地址")
                 body["images"] = references
         response = await client.post(
             f"{base_url}/v1/image/generations",
@@ -9506,14 +9548,14 @@ async def generate_ai_money_image(prompt, size, quality, model, reference_images
         response.raise_for_status()
         raw = response.json()
         try:
-            return ai_money_extract_image(raw), raw
+            return ai_money_extract_image(raw, model_name), raw
         except HTTPException:
             data = raw.get("data") if isinstance(raw, dict) else {}
             task_id = extract_task_id(raw) or (data.get("id") if isinstance(data, dict) else "") or (raw.get("id") if isinstance(raw, dict) else "")
             if not task_id:
                 raise
             result = await wait_for_image_task(client, str(task_id), provider)
-            return ai_money_extract_image(result), result
+            return ai_money_extract_image(result, model_name), result
 
 def ai_money_midjourney_body(prompt, size, image_urls, capability_parameters=None, operation="", mask_url=""):
     parameters = dict(capability_parameters or {})
@@ -10018,8 +10060,8 @@ def material_public_item(item):
     value["filename"] = f"{value['name']}{value['extension']}" if value["extension"] else value["name"]
     value["file"] = value.get("id") or ""
     value["url"] = PROJECT_STORAGE.material_url(value.get("id") or "")
-    path = PROJECT_STORAGE.material_path(value.get("id") or "")
-    if path and value.get("kind") == "image":
+    path = PROJECT_STORAGE.material_path(value.get("id") or "") if value.get("kind") == "image" else None
+    if path:
         try:
             with Image.open(path) as image:
                 value["natural_w"], value["natural_h"] = image.size
@@ -10034,8 +10076,8 @@ def result_public_item(item):
     value = dict(item)
     value["name"] = value.get("display_name") or value.get("original_name") or "生成结果"
     value["url"] = PROJECT_STORAGE.result_url(value.get("id") or "")
-    path = PROJECT_STORAGE.result_path(value.get("id") or "")
-    if path and value.get("kind") == "image":
+    path = PROJECT_STORAGE.result_path(value.get("id") or "") if value.get("kind") == "image" else None
+    if path:
         try:
             with Image.open(path) as image:
                 value["natural_w"], value["natural_h"] = image.size
@@ -16456,8 +16498,10 @@ async def upload_local_assets(files: List[UploadFile] = File(...), folder: str =
         if not content:
             continue
         kind, ext = _local_upload_kind_ext(file.filename, file.content_type)
-        if kind is None:
+        if kind is None and ext != ".glb":
             continue
+        if ext == ".glb" and not content.startswith(b"glTF\x02\0\0\0"):
+            raise HTTPException(422, "无效的 GLB 2.0 文件")
         try:
             record = PROJECT_STORAGE.store_material_bytes(
                 content,
@@ -16545,9 +16589,12 @@ async def import_local_assets_from_urls(payload: LocalAssetUrlImportRequest):
     return {"ok": True, "count": len(uploaded), "files": uploaded, "items": results}
 
 @app.get("/api/local-assets")
-async def list_local_assets():
+def list_local_assets(view: str = ""):
+    if view == "count":
+        # The input navigation needs no media paths, dimensions or folder tree.
+        return {"count": len(PROJECT_STORAGE.list_materials("temporary"))}
     tree, items = temporary_material_tree_and_items()
-    return {"items": items, "tree": tree}
+    return JSONResponse({"items": items, "tree": tree})
 
 @app.post("/api/local-assets/folders")
 async def create_local_asset_folder(payload: LocalAssetFolderRequest, request: Request):
@@ -17676,10 +17723,14 @@ async def jimeng_query_media(payload: JimengQueryMediaRequest):
 
 @app.get("/api/config")
 async def ai_config():
+    return await asyncio.to_thread(_canvas_config_response)
+
+
+def _canvas_config_response():
     preferred_chat_model = next((m for m in CHAT_MODELS if m == "gpt-5.5"), CHAT_MODELS[0] if CHAT_MODELS else CHAT_MODEL)
     providers = canvas_api_providers()
     model_catalog = public_model_catalog(providers)
-    return {
+    return JSONResponse({
         "base_url": AI_BASE_URL,
         "chat_model": preferred_chat_model,
         "image_model": IMAGE_MODEL,
@@ -17689,20 +17740,22 @@ async def ai_config():
         "has_api_key": bool(AI_API_KEY),
         "ms_chat_models": MODELSCOPE_CHAT_MODELS,
         "has_ms_key": bool(modelscope_api_key()),
-    }
+    })
 
 @app.get("/api/models")
 async def ai_models():
     return public_model_catalog()
 
 @app.get("/api/providers")
-async def api_providers():
-    return {"providers": public_api_providers()}
+def api_providers():
+    return JSONResponse({"providers": public_api_providers()})
 
 @app.get("/api/model-capabilities")
-async def model_capabilities():
-    body = await asyncio.to_thread(_canvas_catalog_json)
-    return Response(body, media_type="application/json", headers={"Cache-Control": "no-store"})
+async def model_capabilities(view: str = "", if_none_match: str | None = Header(default=None)):
+    snapshot = await asyncio.to_thread(_canvas_catalog_snapshot)
+    if view == "settings":
+        return Response(snapshot.settings, media_type="application/json", headers={"Cache-Control": "no-store"})
+    return snapshot.response(if_none_match)
 
 @app.get("/api/model-pricing")
 async def model_pricing():
@@ -19370,6 +19423,8 @@ async def build_online_image_result(payload: OnlineImageRequest):
     if is_ai_money_provider(provider) and model in DECEMBER_IMAGE_MODELS and len(image_refs) != len(refs):
         raise HTTPException(400, f"{model} 只接受图片媒体输入")
     count = max(1, min(8, int(payload.n or 1)))
+    if is_ai_money_provider(provider) and model in NANO_BANANA_3_LAYERS and payload.n != 1:
+        raise HTTPException(400, "整图拆分只提交一次，请用图层数指定 3–6 层")
     capability_parameters = {
         key: value for key, value in {
             "resolution": str(payload.resolution or "").strip(),
@@ -19426,10 +19481,17 @@ async def build_online_image_result(payload: OnlineImageRequest):
                 payload.prompt, request_size, payload.quality, model, image_refs, provider["id"],
                 payload.aspect_ratio, payload.resolution, platform_parameters, payload.region,
             )
-        try:
-            image_items = extract_images(raw_item) if isinstance(raw_item, dict) else [image_data]
-        except HTTPException:
-            image_items = [image_data]
+        if model in NANO_BANANA_3_LAYERS and is_ai_money_provider(provider):
+            from laohu_protocols import nano_layer_urls
+            urls = nano_layer_urls(raw_item)
+            if not urls:
+                raise HTTPException(502, "拆分任务未返回完整的 3–6 张图层，请核对原任务结果")
+            image_items = [{"type": "url", "value": url} for url in urls]
+        else:
+            try:
+                image_items = extract_images(raw_item) if isinstance(raw_item, dict) else [image_data]
+            except HTTPException:
+                image_items = [image_data]
         local_urls = []
         local_items = []
         for item in image_items:
@@ -19967,7 +20029,7 @@ async def get_canvas_image_task(task_id: str):
     with CANVAS_TASK_LOCK:
         task = dict(CANVAS_TASKS.get(task_id) or {})
     if not task:
-        task = PROJECT_STORAGE.get_canvas_task(task_id) or {}
+        task = await asyncio.to_thread(PROJECT_STORAGE.get_canvas_task_summary, task_id) or {}
     if not task:
         raise HTTPException(status_code=404, detail="画布任务不存在，可能服务已重启或任务已过期")
     return task
@@ -20003,7 +20065,7 @@ async def get_canvas_comfy_task(task_id: str):
     with CANVAS_TASK_LOCK:
         task = dict(CANVAS_TASKS.get(task_id) or {})
     if not task:
-        task = PROJECT_STORAGE.get_canvas_task(task_id) or {}
+        task = await asyncio.to_thread(PROJECT_STORAGE.get_canvas_task_summary, task_id) or {}
     if not task:
         raise HTTPException(status_code=404, detail="ComfyUI 任务不存在，可能服务已重启或任务已过期")
     return task
@@ -21580,7 +21642,12 @@ async def generate_ai_money_special_text(payload, provider, profile, platform_pa
                 files={"file": (filename, content, mime)},
             )
             response.raise_for_status()
-            raw = response.json()
+            try:
+                raw = response.json()
+            except ValueError as exc:
+                if payload.model != "whisper-1":
+                    raise
+                raise HTTPException(status_code=502, detail="Whisper 转写接口未返回有效的 JSON 结果。") from exc
         elif operation == "structured_decision":
             from laohu_protocols import decision_questions
             try:
@@ -21875,9 +21942,11 @@ from canvas_agent import create_agent_router
 from studio_projects import StudioProjectNotFound, StudioProjectStore, create_studio_projects_router, _guard_local_write
 from studio_manuscripts import StudioManuscriptStore, create_studio_manuscripts_router
 from studio_script_import import StudioScriptImport
+from studio_music_import import StudioMusicImport
 from studio_connection import create_connection_router
 from studio_articles import ArticleGenerationRequest, StudioArticleStore, create_studio_articles_router
 from studio_article_generation import StudioArticleGenerationBridge
+from studio_live2d_generation import StudioLive2DGenerationBridge, create_studio_live2d_generation_router
 from studio_music import MusicGenerationRequest, StudioMusicStore
 from studio_music_generation import StudioMusicGenerationBridge
 from studio_manuscript_generation import (
@@ -21918,6 +21987,7 @@ from studio_hypit_canvas import (
 from studio_canvas_settings import (
     CANVAS_SETTINGS_CANVAS_ID,
     CANVAS_SETTINGS_CANVAS_URL,
+    CatalogSnapshot,
     CanvasSettingsService,
     create_canvas_settings_router,
 )
@@ -21952,11 +22022,16 @@ STUDIO_CANVAS_ADAPTER = {'list': list_canvases, 'get': load_canvas, 'create': ne
 from studio_motion import MotionWorkbenches, create_motion_router
 from studio_motion_library import MotionLibraryService, create_motion_library_router
 from studio_project_media import ProjectMedia, create_project_media_router
+from studio_live2d import Live2DStore, create_live2d_router
+from studio_pet_activity import PetActivity, create_pet_activity_router
 
 STUDIO_PROJECTS = StudioProjectStore(BASE_DIR, STUDIO_CANVAS_ADAPTER)
+STUDIO_LIVE2D = Live2DStore(STUDIO_PROJECTS, PROJECT_STORAGE)
+STUDIO_PET_ACTIVITY = PetActivity()
+PROJECT_STORAGE.on_task_status = STUDIO_PET_ACTIVITY.task_status
 MOTION_WORKBENCHES = MotionWorkbenches(STUDIO_PROJECTS, PROJECT_STORAGE)
 MOTION_LIBRARY = MotionLibraryService(BASE_DIR, MOTION_WORKBENCHES)
-STUDIO_MEDIA = ProjectMedia(PROJECT_STORAGE, STUDIO_PROJECTS, MOTION_WORKBENCHES)
+STUDIO_MEDIA = ProjectMedia(PROJECT_STORAGE, STUDIO_PROJECTS, MOTION_WORKBENCHES, canvas_lock=CANVAS_LOCK)
 PROJECT_STORAGE.check_project_references = STUDIO_MEDIA.check_delete
 STUDIO_PROJECTS.before_motion_archive = MOTION_WORKBENCHES.archive
 STUDIO_MANUSCRIPTS = StudioManuscriptStore(BASE_DIR, STUDIO_PROJECTS)
@@ -22136,7 +22211,7 @@ def studio_hypit_supported_output_slots(node, request):
     if not profile:
         return []
     return [slot for slot in HYPIT_OUTPUT_SLOTS
-            if slot in node_slots and not studio_module_models.hypit_profile_reasons(slot, profile)]
+            if slot in node_slots and not studio_module_models.hypit_profile_reasons(slot, profile, settings_canvas=True)]
 
 
 def studio_hypit_model_profile(node, request):
@@ -22173,7 +22248,7 @@ def studio_hypit_profile_rejection(node, request, slot=""):
     }.get(str(node.get("type") or ""), [])
     reasons = list(dict.fromkeys(
         reason for candidate in slots
-        for reason in studio_module_models.hypit_profile_reasons(candidate, profile)
+        for reason in studio_module_models.hypit_profile_reasons(candidate, profile, settings_canvas=True)
     ))
     return "当前模型不符合 Hypit 用途契约" if reasons else ""
 
@@ -22209,15 +22284,6 @@ def studio_article_supported_output_slots(node, request):
     }.get(kind, [])
 
 
-def studio_music_supported_output_slots(node, request):
-    """音乐配置图只接受歌曲音频或封面图片；动态节点仍按真实结果类型校验。"""
-    node_type = str(node.get("type") or "")
-    if node_type in {"smart-ai-app", "smart-comfy-workflow"}:
-        return ["music", "image"]
-    supported = studio_hypit_supported_output_slots(node, request)
-    return [slot for slot in supported if slot in {"music", "image"}]
-
-
 SCRIPT_SETTINGS_CANVAS_ID = next(
     canvas_id for canvas_id, module_id in SETTINGS_CANVAS_MODULES.items() if module_id == "script"
 )
@@ -22226,27 +22292,22 @@ NOVEL_SETTINGS_CANVAS_ID = next(
 )
 
 
-def studio_manuscript_supported_output_slots(node, request):
-    """剧本/小说设置图复用共享模型候选契约，但只允许文本输出。"""
-    return [slot for slot in studio_article_supported_output_slots(node, request) if slot == "text"]
-
-
 def studio_settings_canvas_supported_output_slots(module_id, node, request):
     registered_slots = MODULE_SETTINGS_CANVAS_OUTPUT_SLOTS.get(str(module_id or ""), ())
     if not registered_slots:
         return []
-    if module_id == "hypit":
+    # 角色拆分可输出多张受管图层，但不能当作生成立绘的模型。
+    node_type = str(node.get("type") or "")
+    if module_id == "live2d" and node_type == "smart-image-generator":
+        profile = studio_hypit_model_profile(node, request)
+        if profile and studio_module_models.avatar_layer_model(profile) and _management_profile_ready(profile):
+            return ["image"]
+    if (module_id == "hypit"
+            or (module_id == "music" and node_type in {"smart-music-generator", "smart-image-generator"})
+            or (module_id == "live2d" and node_type == "smart-image-generator")):
         candidates = studio_hypit_supported_output_slots(node, request)
-    elif module_id in {"article", "motion"}:
-        candidates = studio_article_supported_output_slots(node, request)
-    elif module_id == "music":
-        candidates = studio_music_supported_output_slots(node, request)
-    elif module_id in {"script", "novel"}:
-        candidates = studio_manuscript_supported_output_slots(node, request)
     else:
-        return []
-    # 模块的稳定 identity 是可用用途的单一注册点；模型/节点契约只负责
-    # 从这些用途中筛选当前来源真正支持的输出。
+        candidates = studio_article_supported_output_slots(node, request)
     return [slot for slot in candidates if slot in registered_slots]
 
 
@@ -22264,7 +22325,7 @@ def studio_hypit_task_metadata(canvas, node, request):
                 raise HTTPException(status_code=400, detail=rejection)
         module_name = {
             "hypit": "Hypit", "article": "文章配置图", "music": "音乐配置图",
-            "script": "剧本设置图", "novel": "小说设置图", "motion": "动画设置图",
+            "script": "剧本设置图", "novel": "小说设置图", "motion": "动画设置图", "live2d": "虚拟形象设置图",
         }[module_id]
         raise HTTPException(status_code=400, detail=f"当前生成节点不符合 {module_name} 输出契约，请检查模型设置")
     return {
@@ -22286,7 +22347,7 @@ async def studio_preflight(canvas, node, request, request_id, *, record_run=True
         if not supported_slots:
             module_name = {
                 "hypit": "Hypit", "article": "文章配置图", "music": "音乐配置图",
-                "script": "剧本设置图", "novel": "小说设置图", "motion": "动画设置图",
+                "script": "剧本设置图", "novel": "小说设置图", "motion": "动画设置图", "live2d": "虚拟形象设置图",
             }[module_id]
             raise HTTPException(status_code=400, detail=f"当前生成节点不符合 {module_name} 输出契约，请检查模型设置")
         by_id = {str(item.get("id") or ""): item for item in canvas.get("nodes", []) if isinstance(item, dict)}
@@ -22301,7 +22362,7 @@ async def studio_preflight(canvas, node, request, request_id, *, record_run=True
         if unsupported:
             module_name = {
                 "hypit": "Hypit", "article": "文章配置图", "music": "音乐配置图",
-                "script": "剧本设置图", "novel": "小说设置图", "motion": "动画设置图",
+                "script": "剧本设置图", "novel": "小说设置图", "motion": "动画设置图", "live2d": "虚拟形象设置图",
             }[module_id]
             raise HTTPException(status_code=400, detail=f"当前模型不适用于 {module_name} {unsupported[0]} 输出用途")
     preflight_payload = CanvasPreflightRequest(
@@ -22906,23 +22967,29 @@ HYPIT_SETTINGS_CANVAS_SERVICE = HypitSettingsCanvasService(
     broadcast_canvas_updated=manager.broadcast_canvas_updated,
     now_ms=now_ms,
 )
-MOTION_SETTINGS_CANVAS_SERVICE = HypitSettingsCanvasService(
-    load_canvas=load_canvas,
-    save_canvas=save_canvas,
-    lock=CANVAS_LOCK,
-    load_legacy_settings=lambda: None,
-    backup_legacy_settings=lambda _record: None,
-    migrate_legacy_settings=legacy_hypit_defaults_to_canvas,
-    validate_canvas=validate_hypit_settings_canvas,
-    test_statuses=lambda canvas_id, canvas: studio_hypit_test_statuses(canvas_id, canvas, module_id="motion"),
-    backup_scaffold=None,
-    broadcast_canvas_updated=manager.broadcast_canvas_updated,
-    now_ms=now_ms,
-    canvas_id="motion-settings",
-    module_id="motion",
-    title="动画生成配置",
-    migrate_legacy=False,
-)
+
+
+def _studio_module_settings_service(module_id):
+    return HypitSettingsCanvasService(
+        load_canvas=load_canvas,
+        save_canvas=save_canvas,
+        lock=CANVAS_LOCK,
+        load_legacy_settings=lambda: None,
+        backup_legacy_settings=lambda _record: None,
+        migrate_legacy_settings=legacy_hypit_defaults_to_canvas,
+        validate_canvas=validate_hypit_settings_canvas,
+        test_statuses=lambda canvas_id, canvas: studio_hypit_test_statuses(canvas_id, canvas, module_id=module_id),
+        backup_scaffold=None,
+        broadcast_canvas_updated=manager.broadcast_canvas_updated,
+        now_ms=now_ms,
+        canvas_id=f"{module_id}-settings",
+        module_id=module_id,
+        migrate_legacy=False,
+    )
+
+
+MOTION_SETTINGS_CANVAS_SERVICE = _studio_module_settings_service("motion")
+LIVE2D_SETTINGS_CANVAS_SERVICE = _studio_module_settings_service("live2d")
 ARTICLE_SETTINGS_CANVAS_SERVICE = HypitSettingsCanvasService(
     load_canvas=load_canvas,
     save_canvas=save_canvas,
@@ -23016,6 +23083,7 @@ CANVAS_SETTINGS_SERVICE = CanvasSettingsService(
 SETTINGS_CANVAS_SERVICES = {
     HYPIT_SETTINGS_CANVAS_ID: HYPIT_SETTINGS_CANVAS_SERVICE,
     "motion-settings": MOTION_SETTINGS_CANVAS_SERVICE,
+    "live2d-settings": LIVE2D_SETTINGS_CANVAS_SERVICE,
     ARTICLE_SETTINGS_CANVAS_ID: ARTICLE_SETTINGS_CANVAS_SERVICE,
     MUSIC_SETTINGS_CANVAS_ID: MUSIC_SETTINGS_CANVAS_SERVICE,
     SCRIPT_SETTINGS_CANVAS_ID: SCRIPT_SETTINGS_CANVAS_SERVICE,
@@ -23055,6 +23123,11 @@ app.include_router(create_hypit_settings_canvas_router(
     include_test_routes=False,
 ))
 app.include_router(create_hypit_settings_canvas_router(
+    service=LIVE2D_SETTINGS_CANVAS_SERVICE,
+    base_path="/api/studio/live2d/settings-canvas",
+    include_test_routes=False,
+))
+app.include_router(create_hypit_settings_canvas_router(
     service=ARTICLE_SETTINGS_CANVAS_SERVICE,
     base_path="/api/studio/articles/settings-canvas",
     include_test_routes=False,
@@ -23080,7 +23153,7 @@ app.include_router(create_hypit_settings_canvas_router(
 app.include_router(create_studio_manuscripts_router(STUDIO_MANUSCRIPTS))
 app.include_router(create_canvas_settings_router(
     CANVAS_SETTINGS_SERVICE,
-    get_catalog=build_model_management_catalog,
+    get_catalog=lambda: _canvas_catalog_snapshot(management=True),
     patch_enabled=patch_canvas_model_option_enabled,
 ))
 
@@ -23166,6 +23239,50 @@ def studio_bound_text_model_profile(canvas, node):
                                                operation=selection.get("operation", ""), region=region)
 
 
+async def studio_resume_jimeng(task, request, exc):
+    """Continue the accepted operation. A query failure never starts another generation."""
+    if (not isinstance(exc, JimengPendingError) or request.get("provider_id") != "jimeng"
+            or not exc.submit_id or exc.kind != request.get("kind") or exc.kind not in ("video", "image")):
+        raise exc
+    sid, kind = exc.submit_id, exc.kind
+    info = jimeng_pending_payload(exc)
+    task["upstreamPending"] = info
+    # Persist identity before waiting, including when the server is interrupted.
+    PROJECT_STORAGE.update_canvas_task(task["id"], submit_id=sid, upstream_task_id=sid,
+                                       queue_info=info["queue_info"], message=info["message"])
+    run = (task.get("runRef") or {}).get("run_id")
+    if run:
+        PROJECT_STORAGE.update_run_status(run, "submitted", provider_task_id=sid)
+    errors = 0
+    while True:
+        await asyncio.sleep((15, 2, 5)[errors])
+        try:
+            raw = await jimeng_query_result(sid, kind)
+            if jimeng_submit_id(raw) not in ("", None, sid):
+                return info
+            if jimeng_failure_reason(raw):
+                break
+            urls = await jimeng_store_outputs(raw, kind, allow_query=False)
+        except JimengPendingError as pending:
+            if pending.submit_id != sid:
+                return info
+            errors = 0
+            info = jimeng_pending_payload(pending)
+            task["upstreamPending"] = info
+            continue
+        except Exception as err:
+            errors += 1
+            if errors == 3 or getattr(err, "status_code", None) in (400, 401, 403, 404, 422):
+                return info
+            continue
+        task.pop("upstreamPending", None)
+        PROJECT_STORAGE.update_canvas_task(task["id"], message="", queue_info={})
+        return {kind + "s": urls, "task_id": sid}
+    task.pop("upstreamPending", None)
+    PROJECT_STORAGE.update_canvas_task(task["id"], message="", queue_info={})
+    raise HTTPException(status_code=502, detail=f"即梦生成失败：{jimeng_failure_reason(raw)}")
+
+
 STUDIO_EXECUTION = StudioExecution(load_canvas=load_canvas, save_canvas=save_canvas, lock=CANVAS_LOCK,
                                    storage=PROJECT_STORAGE, preflight=studio_preflight, generate=studio_generate,
                                    collect=studio_collect, notify=studio_notify,
@@ -23173,7 +23290,8 @@ STUDIO_EXECUTION = StudioExecution(load_canvas=load_canvas, save_canvas=save_can
                                    bind_execution_auth=laohu_bind_execution_auth,
                                    execution_auth_scope=laohu_execution_auth_scope,
                                    release_execution_auth=laohu_release_execution_auth,
-                                   model_profile=studio_bound_text_model_profile)
+                                   model_profile=studio_bound_text_model_profile,
+                                   pending_recovery=studio_resume_jimeng)
 
 
 async def studio_app_preflight(canvas, node, request, request_id, *, record_run=True):
@@ -23502,7 +23620,7 @@ async def studio_hypit_preflight_node(canvas, node, request, request_id):
         if target_slot not in supported_slots:
             module_name = {
                 "hypit": "Hypit", "article": "文章配置图", "music": "音乐配置图",
-                "script": "剧本设置图", "novel": "小说设置图", "motion": "动画设置图",
+                "script": "剧本设置图", "novel": "小说设置图", "motion": "动画设置图", "live2d": "虚拟形象设置图",
             }.get(module_id, "设置图")
             raise HTTPException(status_code=400, detail=f"当前模型不适用于 {module_name} {target_slot} 输出用途")
     return resolved
@@ -24183,11 +24301,30 @@ NOVEL_FLOW_RUNNER = HypitFlowRunner(
     release_execution_auth=laohu_release_execution_auth,
 )
 
+LIVE2D_FLOW_RUNNER = HypitFlowRunner(
+    load_canvas=lambda canvas_id: LIVE2D_SETTINGS_CANVAS_SERVICE.ensure_canvas()
+        if canvas_id == LIVE2D_SETTINGS_CANVAS_SERVICE.canvas_id else load_canvas(canvas_id),
+    storage=PROJECT_STORAGE,
+    prepare_node_request=studio_hypit_prepare_node_request,
+    preflight_node=studio_hypit_preflight_node,
+    execute_node=studio_hypit_execute_node,
+    collect_results=studio_hypit_collect_results,
+    notify=lambda canvas_id, run_id, status: manager.broadcast_canvas_updated(
+        canvas_id, int(now_ms()), max(1, int(studio_load_canvas(canvas_id).get("revision") or 1)), ""),
+    lock=CANVAS_LOCK,
+    now_ms=now_ms,
+    canvas_id=LIVE2D_SETTINGS_CANVAS_SERVICE.canvas_id,
+    module_id="live2d",
+    bind_execution_auth=laohu_bind_execution_auth,
+    execution_auth_scope=laohu_execution_auth_scope,
+    release_execution_auth=laohu_release_execution_auth,
+)
+
 LAOHU_ACCOUNT_STATE.set_execution_hooks_ready(all(
     callable(getattr(component, attribute, None))
     for component in (
         STUDIO_EXECUTION, HYPIT_FLOW_RUNNER, ARTICLE_FLOW_RUNNER,
-        MUSIC_FLOW_RUNNER, SCRIPT_FLOW_RUNNER, NOVEL_FLOW_RUNNER,
+        MUSIC_FLOW_RUNNER, SCRIPT_FLOW_RUNNER, NOVEL_FLOW_RUNNER, LIVE2D_FLOW_RUNNER,
     )
     for attribute in ("bind_execution_auth", "execution_auth_scope", "release_execution_auth")
 ))
@@ -24215,6 +24352,16 @@ async def studio_quote_prepared_node(request):
         count=request.get("count", 1) if request["kind"] == "image" else 1,
     ))
     return json.loads(response.body)
+
+
+LIVE2D_GENERATION_BRIDGE = StudioLive2DGenerationBridge(
+    store=STUDIO_LIVE2D, storage=PROJECT_STORAGE, runner=LIVE2D_FLOW_RUNNER,
+    load_canvas=load_canvas_any, quote_node=studio_quote_prepared_node,
+)
+LIVE2D_FLOW_RUNNER.publish_node_result = LIVE2D_GENERATION_BRIDGE.publish_node_result
+app.include_router(create_studio_live2d_generation_router(bridge=LIVE2D_GENERATION_BRIDGE))
+app.include_router(create_live2d_router(STUDIO_LIVE2D))
+app.include_router(create_pet_activity_router(STUDIO_LIVE2D, STUDIO_PET_ACTIVITY))
 
 
 @app.post("/api/studio/articles/{project_id}/generations/estimate", dependencies=[Depends(_guard_local_write)])
@@ -24341,7 +24488,7 @@ def studio_hypit_test_statuses(canvas_id, canvas, *, module_id="hypit"):
             or canvas.get("id") != canvas_id):
         module_name = {
             "hypit": "Hypit", "article": "文章", "music": "音乐",
-            "script": "剧本", "novel": "小说",
+            "script": "剧本", "novel": "小说", "live2d": "虚拟形象",
         }.get(module_id, "模块")
         raise ValueError(f"{module_name} 运行状态只能读取对应保留配置图")
     return project_hypit_execution_statuses(
@@ -24381,7 +24528,7 @@ def studio_hypit_verified_managed_result(result_id):
 
 @app.get('/api/studio/tasks/{task_id}')
 async def studio_task_status(task_id: str):
-    task = PROJECT_STORAGE.get_canvas_task(task_id)
+    task = await asyncio.to_thread(PROJECT_STORAGE.get_canvas_task_summary, task_id)
     if not task:
         raise HTTPException(404, '任务不存在')
     if task.get("kind") == "hypit_settings_flow":
@@ -24399,6 +24546,10 @@ async def studio_task_status(task_id: str):
         if not isinstance(projected, dict):
             raise HTTPException(404, '文章生成任务不存在')
         return projected
+    if task.get("kind") == "live2d_settings_flow":
+        flow = LIVE2D_FLOW_RUNNER.get(task_id)
+        context = (flow or {}).get("trusted_context") or {}
+        return await LIVE2D_GENERATION_BRIDGE.get(str(context.get("project_id") or ""), task_id)
     if task.get("kind") == "music_settings_flow":
         flow = MUSIC_FLOW_RUNNER.get(task_id)
         context = flow.get("trusted_context") if isinstance(flow, dict) else None
@@ -24469,7 +24620,7 @@ def studio_validate_model(
                 raise ValueError("模型目录选项已停用或与当前节点配置不一致")
             selected_operation = str(exact.get("operation") or "").strip()
         try:
-            profile = MODEL_CAPABILITY_REGISTRY.validate_request(
+            profile = MODEL_CAPABILITY_REGISTRY.validate_configuration(
                 active_providers, provider, model, kind, parameters=parameters,
                 operation=selected_operation,
             )
@@ -24519,6 +24670,8 @@ STUDIO_CANVAS = HeadlessCanvas(studio_load_canvas, studio_save_canvas, CANVAS_LO
 STUDIO_SCRIPT_IMPORT = StudioScriptImport(STUDIO_MANUSCRIPTS, STUDIO_CANVAS)
 STUDIO_CANVAS.script_import_handler = STUDIO_SCRIPT_IMPORT.execute
 STUDIO_CANVAS.script_source_status = STUDIO_SCRIPT_IMPORT.check_sources
+STUDIO_MUSIC_IMPORT = StudioMusicImport(STUDIO_MUSIC, STUDIO_CANVAS)
+STUDIO_CANVAS.music_import_handler = STUDIO_MUSIC_IMPORT.execute
 app.include_router(studio_module_models.create_module_models_router(build_model_capability_catalog))
 app.include_router(create_agent_router(BASE_DIR, studio_load_canvas, executor=STUDIO_CANVAS))
 
@@ -24586,9 +24739,7 @@ async def create_canvas(payload: CanvasCreateRequest):
         raise HTTPException(status_code=400, detail="当前只支持新建智能画布")
     return {"canvas": new_canvas(payload.title, payload.icon, payload.kind, payload.project, payload.board_x, payload.board_y)}
 
-@app.get("/api/canvases/{canvas_id}/meta")
-async def get_canvas_meta(canvas_id: str):
-    canvas = await asyncio.to_thread(studio_load_canvas, canvas_id)
+def _canvas_meta_fields(canvas):
     return {
         "id": canvas.get("id"),
         "updated_at": canvas.get("updated_at", 0),
@@ -24597,6 +24748,28 @@ async def get_canvas_meta(canvas_id: str):
         "icon": canvas.get("icon", "layers"),
         "kind": normalize_canvas_kind(canvas.get("kind")),
     }
+
+@functools.lru_cache(maxsize=128)
+def _saved_canvas_meta(canvas_id, path, signature):
+    # 缓存只保留小型元数据。路径与文件签名共同区分目录切换、同名原子替换和外部写入。
+    return _canvas_meta_fields(load_canvas(canvas_id))
+
+
+def _read_canvas_meta(canvas_id):
+    if studio_settings_canvas_service(canvas_id) is not None:
+        return _canvas_meta_fields(studio_load_canvas(canvas_id))
+    with CANVAS_LOCK:
+        path = Path(canvas_path(canvas_id))
+        signature = ProjectStorage._index_signature(path)
+        if signature is None:
+            raise HTTPException(404, "画布不存在")
+        return dict(_saved_canvas_meta(canvas_id, path, signature))
+
+
+@app.get("/api/canvases/{canvas_id}/meta")
+async def get_canvas_meta(canvas_id: str):
+    return await asyncio.to_thread(_read_canvas_meta, canvas_id)
+
 
 @app.post("/api/canvases/{canvas_id}/meta")
 async def update_canvas_meta(canvas_id: str, payload: CanvasMetaUpdate):

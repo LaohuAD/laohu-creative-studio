@@ -29,6 +29,7 @@ from studio_modules import PROJECT_MODULE_IDS, RESERVED_SETTINGS_CANVAS_IDS
 
 
 PROJECT_MODULES = PROJECT_MODULE_IDS
+_DIRECT_EDITOR_MODULES = frozenset({"hypit", "motion", "live2d"})
 PROJECT_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 PROJECT_RECORD_VERSION = 1
 MAX_PROJECT_NAME_LENGTH = 120
@@ -301,8 +302,8 @@ class StudioProjectStore:
             raise
         if not isinstance(raw, dict):
             raise DataFileError(f"项目记录 {path.name} 格式损坏，原文件已保留，请从备份恢复。")
-        if module == "motion" and raw.get("module") in PROJECT_MODULE_IDS - {"motion"}:
-            raise StudioProjectNotFound("该项目不属于动画制作模块")
+        if module in {"motion", "live2d"} and raw.get("module") in PROJECT_MODULE_IDS - {module}:
+            raise StudioProjectNotFound("该项目不属于虚拟形象模块" if module == "live2d" else "该项目不属于动画制作模块")
         if raw.get("id") != project_id or raw.get("module") != module:
             raise DataFileError(f"项目记录 {path.name} 与文件名不匹配，原文件已保留，请从备份恢复。")
         version = raw.get("version", 1)
@@ -315,7 +316,33 @@ class StudioProjectStore:
         revision = raw.get("revision", 1)
         if not isinstance(revision, int) or revision < 1:
             raise DataFileError(f"项目记录 {path.name} 的修订号不合法，原文件已保留，请从备份恢复。")
+        if module == "live2d":
+            self._validate_live2d_record(raw)
         return raw
+
+    @staticmethod
+    def _validate_live2d_record(record: Mapping[str, Any]) -> None:
+        content = record.get("live2d")
+        if (record.get("module") != "live2d" or not isinstance(content, Mapping)
+                or content.get("schema_version") != 1 or not isinstance(content.get("layers"), list)
+                or any(not isinstance(layer, Mapping) for layer in content["layers"])):
+            raise StudioProjectStoreError("虚拟形象记录格式无效或版本不受支持，原文件已保留。")
+
+    def read_live2d_record(self, project_id: str) -> dict[str, Any]:
+        with self.lock:
+            record = self._read_native_record(_clean_project_id(project_id), "live2d")
+            assert record is not None
+            return record
+
+    def write_live2d_record(self, record: Mapping[str, Any]) -> dict[str, Any]:
+        """调用方在共享锁内核对修订号后，原子更新当前角色。"""
+        project_id = _clean_project_id(record.get("id"))
+        self._validate_live2d_record(record)
+        with self.lock:
+            self._read_native_record(project_id, "live2d")
+            value = dict(record)
+            write_json(self._hypit_record_path(project_id), value)
+            return value
 
     def _read_article_record(self, project_id: str, *, missing_ok: bool = False) -> Optional[dict[str, Any]]:
         if project_id in RESERVED_SETTINGS_CANVAS_IDS:
@@ -469,7 +496,7 @@ class StudioProjectStore:
     @staticmethod
     def _native_public(record: Mapping[str, Any]) -> dict[str, Any]:
         project_id = _clean_project_id(record.get("id"))
-        return _public_project(
+        project = _public_project(
             module=record["module"],
             project_id=project_id,
             name=record.get("name", "未命名项目"),
@@ -477,6 +504,21 @@ class StudioProjectStore:
             url=f"/static/{record['module']}.html?id={quote(project_id, safe='')}",
             revision=_revision(record),
         )
+        if record["module"] == "live2d":
+            avatar = record["live2d"]
+            pet = avatar.get("pet") or {}
+            layers = avatar["layers"]
+            project["avatar"] = {
+                "source_id": avatar.get("source_id"),
+                "layers": len(layers),
+                "assembling": bool(avatar.get("assembling")),
+                "poster_id": pet.get("poster_id"),
+                "pet_layers": len((pet.get("rig") or {}).get("layers", [])),
+                "pet_model": bool(pet.get("model_id")),
+                "shared_rig": ("pet" not in avatar and len(layers) >= 2 and not avatar.get("assembling")
+                               and any(layer.get("role") == "head_base" for layer in layers)),
+            }
+        return project
 
     @staticmethod
     def _article_public(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -653,7 +695,7 @@ class StudioProjectStore:
                 if self.studio_dir.exists():
                     for path in sorted(self.studio_dir.glob("*.json")):
                         record = self._record_module(path)
-                        if record in {"hypit", "motion"} and normalized in (None, record):
+                        if record in _DIRECT_EDITOR_MODULES and normalized in (None, record):
                             output.append(self._native_public(self._read_native_record(path.stem, record) or {}))
                         elif record == "article" and normalized in (None, "article"):
                             output.append(self._article_public(self._read_article_record(path.stem) or {}))
@@ -675,7 +717,7 @@ class StudioProjectStore:
                 if item is None:
                     raise StudioProjectNotFound("项目不存在")
                 return self._canvas_public(item)
-            if normalized in {"hypit", "motion"}:
+            if normalized in _DIRECT_EDITOR_MODULES:
                 record = self._read_native_record(project_id, normalized)
                 return self._native_public(record or {})
             if normalized == "article":
@@ -716,6 +758,19 @@ class StudioProjectStore:
                         and not child.name.startswith(".") and not child.is_symlink() and child.is_file()
                     )}
                 return {"project": project, "fact": fact}
+            elif module == "live2d":
+                record = self.read_live2d_record(project_id)
+                avatar = record["live2d"]
+                return {"project": self._native_public(record), "fact": {
+                    "source_id": avatar.get("source_id"),
+                    **({"reference_ids": {role: ref["media_id"] for role, ref in avatar["references"].items()}}
+                       if avatar.get("references") else {}),
+                    **({"pet": {"model_id": avatar["pet"].get("model_id"),
+                                "poster_id": avatar["pet"].get("poster_id"),
+                                "layers": len(avatar["pet"].get("rig", {}).get("layers", []))}} if "pet" in avatar else {}),
+                    "layers": len(avatar["layers"]),
+                    "layer_names": [layer.get("name", "") for layer in avatar["layers"]],
+                }}
             elif module == "article":
                 record = self._read_article_record(project_id)
                 project = self._article_public(record)
@@ -792,6 +847,8 @@ class StudioProjectStore:
                     "selected_cover_variant_id": None,
                     "selected_audio_variant_id": None,
                 }
+            if normalized == "live2d":
+                record["live2d"] = {"schema_version": 1, "source_id": None, "layers": []}
             if normalized == "script":
                 record["script"] = {"schema_version": 1, "state": "draft", "draft_sha256": "", "episodes": []}
             if normalized == "novel":
@@ -808,7 +865,7 @@ class StudioProjectStore:
                     except OSError:
                         pass
                 raise
-            if normalized in {"hypit", "motion"}:
+            if normalized in _DIRECT_EDITOR_MODULES:
                 return self._native_public(record)
             if normalized == "article":
                 return self._article_public(record)
@@ -843,7 +900,7 @@ class StudioProjectStore:
                     raise StudioProjectStoreError("画布重命名后无法重新读取画布")
                 return self._canvas_public(updated)
 
-            if normalized in {"hypit", "motion"}:
+            if normalized in _DIRECT_EDITOR_MODULES:
                 record = self._read_native_record(project_id, normalized)
             elif normalized == "article":
                 record = self._read_article_record(project_id)
@@ -857,7 +914,7 @@ class StudioProjectStore:
             record["updated_at"] = now_ms()
             record["revision"] = _revision(record) + 1
             write_json(self._hypit_record_path(project_id), record)
-            if normalized in {"hypit", "motion"}:
+            if normalized in _DIRECT_EDITOR_MODULES:
                 return self._native_public(record)
             if normalized == "article":
                 return self._article_public(record)
@@ -886,7 +943,7 @@ class StudioProjectStore:
                 )
                 return self._canvas_public(current)
 
-            if normalized in {"hypit", "motion"}:
+            if normalized in _DIRECT_EDITOR_MODULES:
                 record = self._read_native_record(project_id, normalized)
             elif normalized == "article":
                 record = self._read_article_record(project_id)
@@ -920,7 +977,7 @@ class StudioProjectStore:
                 if not any(archive.iterdir()):
                     archive.rmdir()
                 raise
-            if normalized in {"hypit", "motion"}:
+            if normalized in _DIRECT_EDITOR_MODULES:
                 return self._native_public(record)
             if normalized == "article":
                 return self._article_public(record)
@@ -954,6 +1011,8 @@ class StudioProjectStore:
             raw = read_json(source)
             if not isinstance(raw, dict) or raw.get("id") != project_id or raw.get("module") != normalized:
                 raise DataFileError("归档项目身份校验失败，原归档已保留。")
+            if normalized == "live2d":
+                self._validate_live2d_record(raw)
             if normalized in {"script", "novel"}:
                 expected_hashes = set()
                 def collect(value: Any, key: str = "") -> None:
@@ -988,10 +1047,8 @@ class StudioProjectStore:
                     if destination.exists():
                         shutil.rmtree(destination)
                     raise
-            elif normalized in {"script", "novel"}:
-                # A restored manuscript keeps its durable operation receipts, but
-                # must advance the project revision so stale tabs cannot write
-                # over the restored state (the ABA case).
+            elif normalized in {"script", "novel", "live2d"}:
+                # 归档恢复后推进修订号，防止旧页面覆盖恢复后的作品。
                 raw["revision"] = _revision(raw) + 1
                 raw["updated_at"] = now_ms()
                 write_json(self._hypit_record_path(project_id), raw)
@@ -1000,7 +1057,7 @@ class StudioProjectStore:
             match["restored_at"] = now_ms()
             index["updated_at"] = now_ms()
             write_json(self.recycle_index, index)
-            if normalized in {"hypit", "motion"}:
+            if normalized in _DIRECT_EDITOR_MODULES:
                 return self._native_public(raw)
             if normalized == "article":
                 return self._article_public(raw)

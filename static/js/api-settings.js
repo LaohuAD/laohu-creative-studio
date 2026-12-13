@@ -71,16 +71,22 @@ const scriptSettingsResetButton = document.getElementById('scriptSettingsReset')
 const scriptSettingsNewTabButton = document.getElementById('scriptSettingsNewTab');
 const novelSettingsBlock = document.getElementById('novelSettingsBlock');
 const motionSettingsBlock = document.getElementById('motionSettingsBlock');
+const live2dSettingsBlock = document.getElementById('live2dSettingsBlock');
 const novelSettingsNav = document.getElementById('novelSettingsNav');
 const motionSettingsNav = document.getElementById('motionSettingsNav');
+const live2dSettingsNav = document.getElementById('live2dSettingsNav');
 const novelSettingsStatus = document.getElementById('novelSettingsStatus');
 const motionSettingsStatus = document.getElementById('motionSettingsStatus');
+const live2dSettingsStatus = document.getElementById('live2dSettingsStatus');
 const novelSettingsFrame = document.getElementById('novelSettingsCanvasFrame');
 const motionSettingsFrame = document.getElementById('motionSettingsCanvasFrame');
+const live2dSettingsFrame = document.getElementById('live2dSettingsCanvasFrame');
 const novelSettingsResetButton = document.getElementById('novelSettingsReset');
 const motionSettingsResetButton = document.getElementById('motionSettingsReset');
+const live2dSettingsResetButton = document.getElementById('live2dSettingsReset');
 const novelSettingsNewTabButton = document.getElementById('novelSettingsNewTab');
 const motionSettingsNewTabButton = document.getElementById('motionSettingsNewTab');
+const live2dSettingsNewTabButton = document.getElementById('live2dSettingsNewTab');
 const canvasSettingsStatus = document.getElementById('canvasSettingsStatus');
 const canvasSettingsFrame = document.getElementById('canvasSettingsCanvasFrame');
 const canvasSettingsResetButton = document.getElementById('canvasSettingsReset');
@@ -209,6 +215,7 @@ const MUSIC_SETTINGS_CANVAS_ID = 'music-settings';
 const SCRIPT_SETTINGS_CANVAS_ID = 'script-settings';
 const NOVEL_SETTINGS_CANVAS_ID = 'novel-settings';
 const MOTION_SETTINGS_CANVAS_ID = 'motion-settings';
+const LIVE2D_SETTINGS_CANVAS_ID = 'live2d-settings';
 const CANVAS_SETTINGS_CANVAS_ID = 'canvas-settings';
 let articleSettingsResetting = false;
 let articleSettingsStatusState = null;
@@ -218,6 +225,7 @@ const textOptimizationSettingsState = {
     script: {resetting:false,status:null},
     novel: {resetting:false,status:null},
     motion: {resetting:false,status:null},
+    live2d: {resetting:false,status:null},
 };
 let canvasSettingsResetting = false;
 let canvasSettingsStatusState = null;
@@ -274,19 +282,23 @@ const novelSettingsCanvasController = window.StudioSettingsCanvasController.crea
     onReady: () => setTextOptimizationSettingsStatus('novel',''),
     onError: error => setTextOptimizationSettingsStatus('novel', () => textOptimizationSettingsText('novel','canvasLoadError',{message:error?.message||error}), 'error', true),
 });
-const motionSettingsCanvasController = window.StudioSettingsCanvasController.create({
-    id: MOTION_SETTINGS_CANVAS_ID,
-    mode: 'motion-settings',
-    endpoint: '/api/studio/motion/settings-canvas',
-    frame: motionSettingsFrame,
-    invalidUrlMessage: () => textOptimizationSettingsText('motion','canvasRetry'),
-    invalidPayloadMessage: () => textOptimizationSettingsText('motion','canvasRetry'),
-    timeoutMessage: () => textOptimizationSettingsText('motion','canvasFrameTimeout'),
-    frameErrorMessage: () => textOptimizationSettingsText('motion','canvasFrameError'),
-    onLoading: () => setTextOptimizationSettingsStatus('motion', () => textOptimizationSettingsText('motion','canvasLoading')),
-    onReady: () => setTextOptimizationSettingsStatus('motion',''),
-    onError: error => setTextOptimizationSettingsStatus('motion', () => textOptimizationSettingsText('motion','canvasLoadError',{message:error?.message||error}), 'error', true),
-});
+function createModuleSettingsController(module, id, frame) {
+    const message = key => textOptimizationSettingsText(module, key);
+    return window.StudioSettingsCanvasController.create({
+        id, mode: id, frame,
+        endpoint: `/api/studio/${module}/settings-canvas`,
+        invalidUrlMessage: () => message('canvasRetry'),
+        invalidPayloadMessage: () => message('canvasRetry'),
+        timeoutMessage: () => message('canvasFrameTimeout'),
+        frameErrorMessage: () => message('canvasFrameError'),
+        onLoading: () => setTextOptimizationSettingsStatus(module, () => message('canvasLoading')),
+        onReady: () => setTextOptimizationSettingsStatus(module, ''),
+        onError: error => setTextOptimizationSettingsStatus(module,
+            () => textOptimizationSettingsText(module, 'canvasLoadError', {message: error?.message || error}), 'error', true),
+    });
+}
+const motionSettingsCanvasController = createModuleSettingsController('motion', MOTION_SETTINGS_CANVAS_ID, motionSettingsFrame);
+const live2dSettingsCanvasController = createModuleSettingsController('live2d', LIVE2D_SETTINGS_CANVAS_ID, live2dSettingsFrame);
 const canvasSettingsCanvasController = window.StudioSettingsCanvasController.create({
     id: CANVAS_SETTINGS_CANVAS_ID,
     mode: 'canvas-settings',
@@ -302,7 +314,7 @@ const canvasSettingsCanvasController = window.StudioSettingsCanvasController.cre
 });
 
 function deactivateSettingsCanvasControllers(except = null) {
-    [articleSettingsCanvasController, musicSettingsCanvasController, scriptSettingsCanvasController, novelSettingsCanvasController, motionSettingsCanvasController, canvasSettingsCanvasController]
+    [articleSettingsCanvasController, musicSettingsCanvasController, scriptSettingsCanvasController, novelSettingsCanvasController, motionSettingsCanvasController, live2dSettingsCanvasController, canvasSettingsCanvasController]
         .filter(controller => controller !== except)
         .forEach(controller => controller.deactivate());
     if (except !== 'hypit') window.deactivateHypitSettingsCanvasController?.();
@@ -326,6 +338,9 @@ function closeHypitSettingsForApiNavigation(){
     }
     if(layout?.classList?.contains('motion-settings-mode')) {
         window.closeMotionSettings?.({deferEditor:true});
+    }
+    if(layout?.classList?.contains('live2d-settings-mode')) {
+        window.closeLive2dSettings?.({deferEditor:true});
     }
     if(!layout?.classList?.contains('hypit-settings-mode')) return;
     if(typeof window.closeHypitSettings !== 'function') return;
@@ -519,6 +534,10 @@ function syncComfyUiNavigation(){
     localComfyuiNav?.setAttribute('aria-current', local ? 'page' : 'false');
     runningHubComfyuiNav?.setAttribute('aria-current', runninghub ? 'page' : 'false');
     if(comfyuiLocalSection) comfyuiLocalSection.hidden = !local;
+    if(local){
+        const frame = comfyuiLocalSection?.querySelector('.comfyui-settings-embed');
+        if(frame?.dataset.src && !frame.hasAttribute('src')) frame.src = frame.dataset.src;
+    }
     if(runninghubConfigBlock) runninghubConfigBlock.hidden = !runninghub;
 }
 function setComfyUiSection(section='local'){
@@ -758,6 +777,17 @@ const TEXT_OPTIMIZATION_SETTINGS_MODULES={
     script:{endpoint:'/api/studio/scripts/settings-canvas',resetEndpoint:'/api/studio/scripts/settings-canvas/reset',id:SCRIPT_SETTINGS_CANVAS_ID,controller:scriptSettingsCanvasController,block:scriptSettingsBlock,nav:scriptSettingsNav,frame:scriptSettingsFrame,reset:scriptSettingsResetButton,newTab:scriptSettingsNewTabButton},
     novel:{endpoint:'/api/studio/novels/settings-canvas',resetEndpoint:'/api/studio/novels/settings-canvas/reset',id:NOVEL_SETTINGS_CANVAS_ID,controller:novelSettingsCanvasController,block:novelSettingsBlock,nav:novelSettingsNav,frame:novelSettingsFrame,reset:novelSettingsResetButton,newTab:novelSettingsNewTabButton},
     motion:{endpoint:'/api/studio/motion/settings-canvas',resetEndpoint:'/api/studio/motion/settings-canvas/reset',id:MOTION_SETTINGS_CANVAS_ID,controller:motionSettingsCanvasController,block:motionSettingsBlock,nav:motionSettingsNav,frame:motionSettingsFrame,reset:motionSettingsResetButton,newTab:motionSettingsNewTabButton},
+    live2d: {
+        endpoint: '/api/studio/live2d/settings-canvas',
+        resetEndpoint: '/api/studio/live2d/settings-canvas/reset',
+        id: LIVE2D_SETTINGS_CANVAS_ID,
+        controller: live2dSettingsCanvasController,
+        block: live2dSettingsBlock,
+        nav: live2dSettingsNav,
+        frame: live2dSettingsFrame,
+        reset: live2dSettingsResetButton,
+        newTab: live2dSettingsNewTabButton,
+    },
 };
 function loadTextOptimizationSettingsCanvas(module,options={}){
     const config=TEXT_OPTIMIZATION_SETTINGS_MODULES[module];
@@ -811,24 +841,31 @@ function closeTextOptimizationSettings(module){
 window.openScriptSettings=()=>openTextOptimizationSettings('script');window.closeScriptSettings=()=>closeTextOptimizationSettings('script');
 window.openNovelSettings=()=>openTextOptimizationSettings('novel');window.closeNovelSettings=()=>closeTextOptimizationSettings('novel');
 window.openMotionSettings=()=>openTextOptimizationSettings('motion');window.closeMotionSettings=()=>closeTextOptimizationSettings('motion');
+window.openLive2dSettings = () => openTextOptimizationSettings('live2d');
+window.closeLive2dSettings = () => closeTextOptimizationSettings('live2d');
 window.openScriptSettingsCanvasEditor=()=>openTextOptimizationSettingsEditor('script');window.openNovelSettingsCanvasEditor=()=>openTextOptimizationSettingsEditor('novel');
 window.resetScriptSettingsCanvas=()=>resetTextOptimizationSettingsCanvas('script');window.resetNovelSettingsCanvas=()=>resetTextOptimizationSettingsCanvas('novel');
 scriptSettingsResetButton?.addEventListener('click',()=>{void resetTextOptimizationSettingsCanvas('script');});
 novelSettingsResetButton?.addEventListener('click',()=>{void resetTextOptimizationSettingsCanvas('novel');});
 motionSettingsResetButton?.addEventListener('click',()=>{void resetTextOptimizationSettingsCanvas('motion');});
+live2dSettingsResetButton?.addEventListener('click',()=>{void resetTextOptimizationSettingsCanvas('live2d');});
 scriptSettingsNewTabButton?.addEventListener('click',()=>openTextOptimizationSettingsEditor('script'));
 novelSettingsNewTabButton?.addEventListener('click',()=>openTextOptimizationSettingsEditor('novel'));
 motionSettingsNewTabButton?.addEventListener('click',()=>openTextOptimizationSettingsEditor('motion'));
+live2dSettingsNewTabButton?.addEventListener('click',()=>openTextOptimizationSettingsEditor('live2d'));
 scriptSettingsFrame?.addEventListener('load',()=>syncTextOptimizationSettingsContext('script'));
 novelSettingsFrame?.addEventListener('load',()=>syncTextOptimizationSettingsContext('novel'));
 motionSettingsFrame?.addEventListener('load',()=>syncTextOptimizationSettingsContext('motion'));
+live2dSettingsFrame?.addEventListener('load',()=>syncTextOptimizationSettingsContext('live2d'));
 scriptSettingsStatus?.addEventListener('click',event=>{if(event.target.closest('#scriptSettingsRetry'))void loadTextOptimizationSettingsCanvas('script',{force:true});});
 novelSettingsStatus?.addEventListener('click',event=>{if(event.target.closest('#novelSettingsRetry'))void loadTextOptimizationSettingsCanvas('novel',{force:true});});
 motionSettingsStatus?.addEventListener('click',event=>{if(event.target.closest('#motionSettingsRetry'))void loadTextOptimizationSettingsCanvas('motion',{force:true});});
+live2dSettingsStatus?.addEventListener('click',event=>{if(event.target.closest('#live2dSettingsRetry'))void loadTextOptimizationSettingsCanvas('live2d',{force:true});});
 window.addEventListener('studio-lang-change',()=>{
     if(scriptSettingsBlock&&!scriptSettingsBlock.hidden){rerenderTextOptimizationSettingsStatus('script');syncTextOptimizationSettingsContext('script');}
     if(novelSettingsBlock&&!novelSettingsBlock.hidden){rerenderTextOptimizationSettingsStatus('novel');syncTextOptimizationSettingsContext('novel');}
     if(motionSettingsBlock&&!motionSettingsBlock.hidden){rerenderTextOptimizationSettingsStatus('motion');syncTextOptimizationSettingsContext('motion');}
+    if(live2dSettingsBlock&&!live2dSettingsBlock.hidden){rerenderTextOptimizationSettingsStatus('live2d');syncTextOptimizationSettingsContext('live2d');}
 });
 function canvasSettingsText(key, values={}){
     const english=window.StudioI18n?.lang?.()==='en';
@@ -1192,7 +1229,15 @@ function applyLockedRecommendedProtocol(item){
     return true;
 }
 
-function refreshIcons(){ if(window.lucide) lucide.createIcons(); }
+let iconRefreshQueued = false;
+function refreshIcons(){
+    if(!window.lucide || iconRefreshQueued) return;
+    iconRefreshQueued = true;
+    queueMicrotask(() => {
+        iconRefreshQueued = false;
+        lucide.createIcons();
+    });
+}
 function tr(key){
     const translated = window.StudioI18n ? window.StudioI18n.t(key) : key;
     if(translated !== key) return translated;
@@ -3612,7 +3657,7 @@ function renderRhEntryThumbnail(kind, entry){
     const src = thumbnail || candidates[0] || '';
     if(!src) return `<i data-lucide="${icon}" class="w-5 h-5"></i>`;
     const fallbacks = thumbnail ? candidates : candidates.slice(1);
-    return `<img src="${escapeAttr(src)}" alt="" data-rh-thumb-fallbacks="${escapeAttr(fallbacks.join('|'))}" onerror="fallbackRhEntryThumbnail(this,'${icon}')">`;
+    return `<img loading="lazy" decoding="async" src="${escapeAttr(src)}" alt="" data-rh-thumb-fallbacks="${escapeAttr(fallbacks.join('|'))}" onerror="fallbackRhEntryThumbnail(this,'${icon}')">`;
 }
 function fallbackRhEntryThumbnail(img, icon){
     const fallbacks = String(img?.dataset?.rhThumbFallbacks || '').split('|').filter(Boolean);
@@ -5611,6 +5656,17 @@ function modelCapabilityStatus(item, kind, model){
         : 'api.modelNeedsProfileHint';
     return {readiness, label:tr(textKey), title:tr(titleKey)};
 }
+// These two icons repeat hundreds of times. Build their SVG once, outside
+// Lucide's data-lucide scan, so unrelated UI updates leave the rows alone.
+const modelRowIcons = new Map();
+function modelRowIcon(name, classes){
+    if(!window.lucide?.createElement || !lucide.icons?.[name]) return '';
+    if(!modelRowIcons.has(name)){
+        const icon = lucide.createElement(lucide.icons[name], {class:'lucide ' + classes, 'aria-hidden':'true'});
+        modelRowIcons.set(name, icon.outerHTML);
+    }
+    return modelRowIcons.get(name);
+}
 function renderModels(kind){
     const item = provider();
     const list = kind === 'image' ? imageModelList : kind === 'video' ? videoModelList : kind === 'audio' ? audioModelList : kind === 'music' ? musicModelList : chatModelList;
@@ -5628,7 +5684,7 @@ function renderModels(kind){
             : '';
         const capabilityStatus = modelCapabilityStatus(item, kind, model);
         const preflightButton = capabilityStatus.readiness === 'ready' && String(model || '').trim()
-            ? `<button class="model-preflight-btn" type="button" onclick="preflightModel('${kind}', ${index})" title="${escapeAttr(tr('api.preflightModelHint'))}"><i data-lucide="shield-check" class="w-3.5 h-3.5"></i><span>${escapeHtml(tr('api.preflightModel'))}</span></button>`
+            ? `<button class="model-preflight-btn" type="button" onclick="preflightModel('${kind}', ${index})" title="${escapeAttr(tr('api.preflightModelHint'))}">${modelRowIcon('ShieldCheck', 'w-3.5 h-3.5')}<span>${escapeHtml(tr('api.preflightModel'))}</span></button>`
             : '';
         return `
             <div class="model-row${showProtocol ? ' has-protocol' : ''}${preflightButton ? ' has-preflight' : ''}">
@@ -5642,7 +5698,7 @@ function renderModels(kind){
                 </div>
                 ${modelProtocolSelectHtml(kind, index, model, item)}
                 ${preflightButton}
-                <button class="icon-btn" type="button" onclick="removeModel('${kind}', ${index})" title="${escapeAttr(tr('common.delete'))}"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                <button class="icon-btn" type="button" onclick="removeModel('${kind}', ${index})" title="${escapeAttr(tr('common.delete'))}">${modelRowIcon('Trash2', 'w-4 h-4')}</button>
             </div>
         `;
     }).join('');
@@ -6001,11 +6057,14 @@ function removeModel(kind, index){
     if(kind === 'image') renderMsLoras();
     void scheduleProviderAutosave({providerId:item.id, immediate:true, sync:false});
 }
+function readSettingsCapabilities(request = fetch('/api/model-capabilities?view=settings')){
+    return request.then(response => response?.ok ? response.json() : null).catch(() => null);
+}
 async function refreshLaohuProviderAfterAccountStatus(){
     if(selectedId !== 'ai-money') return false;
     const providerId = selectedId;
     const providerRequest = fetch('/api/providers').then(response => readApiResponse(response, tr('api.loadFailed') || '加载平台失败'));
-    const capabilityRequest = fetch('/api/model-capabilities').then(response => response.ok ? response.json() : null).catch(() => null);
+    const capabilityRequest = readSettingsCapabilities();
     const [providerResult, capabilityResult] = await Promise.allSettled([providerRequest, capabilityRequest]);
     if(selectedId !== providerId) return false;
     if(providerResult.status !== 'fulfilled') return false;
@@ -6028,10 +6087,12 @@ async function loadProviders(){
     setApiSettingsStartupState('loading');
     setStatus(tr('api.loading'));
     try {
-        const capabilityRequest = fetch('/api/model-capabilities')
-            .then(response => response.ok ? response.json() : null)
-            .catch(() => null);
-        const data = await fetch('/api/providers').then(r => readApiResponse(r, tr('api.loadFailed') || '加载平台失败'));
+        const initial = window.apiSettingsInitialReads;
+        delete window.apiSettingsInitialReads;
+        const capabilityRequest = readSettingsCapabilities(initial?.capabilities);
+        const response = await (initial?.providers || fetch('/api/providers'));
+        if(!response) throw new Error(tr('api.loadFailed'));
+        const data = await readApiResponse(response, tr('api.loadFailed') || '加载平台失败');
         providers = data.providers || [];
         const capabilityData = await capabilityRequest;
         if(capabilityData?.providers) modelCapabilityCatalog = capabilityData;
@@ -6044,7 +6105,6 @@ async function loadProviders(){
             return;
         }
         selectedId = sortedProviders()[0]?.id || '';
-        renderEditor();
         closeRecommendApi();
         setStatus('');
         setApiSettingsStartupState('ready');
@@ -6250,8 +6310,6 @@ window.addEventListener('message', event => {
     if(event.origin !== location.origin || event.source !== window.parent) return;
     if(event.data?.type === 'studio-lang' && window.StudioI18n) {
         window.StudioI18n.set(event.data.lang);
-        if(recommendInlineOpen) renderRecommendApi();
-        else renderEditor();
     }
 });
 rhWorkflowEditorOverlay?.addEventListener('mousedown', event => {
@@ -6299,11 +6357,15 @@ function startApiSettings(){
     if(apiSettingsStarted) return apiSettingsStartupPromise || Promise.resolve();
     apiSettingsStarted = true;
     if(window.StudioTheme) window.StudioTheme.applyPreference(window.StudioTheme.getPreference());
-    if(window.StudioI18n) window.StudioI18n.apply();
     window.LaohuAccount?.setProviderRefreshCallback(refreshLaohuProviderAfterAccountStatus);
     document.title = tr('api.title');
     syncRecommendView();
     apiSettingsStartupPromise = loadProviders();
+    if (new URLSearchParams(location.search).get('section') === 'live2d') {
+        apiSettingsStartupPromise.then(() => {
+            if (settingsContent?.dataset.apiStartup !== 'error') window.openLive2dSettings();
+        });
+    }
     // 平台名输入时实时预览生成的 ID
     if(nameInput) nameInput.addEventListener('input', () => {
         updateIdPreview();

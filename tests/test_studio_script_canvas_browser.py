@@ -108,6 +108,9 @@ class StudioScriptCanvasBrowserTests(unittest.TestCase):
                 request = json.loads(self.rfile.read(length) or b"{}")
                 with cls.canvas_lock:
                     current = cls.state["canvas"]
+                    if self.headers.get("X-Canvas-Fixture") != cls.state["test_id"]:
+                        self._json(409, {"detail": "request from a prior test"})
+                        return
                     if int(request.get("base_revision", 0) or 0) != int(current["revision"]):
                         self._json(409, {"detail": "fixture revision conflict"})
                         return
@@ -175,9 +178,24 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
             raise unittest.SkipTest("未能建立隔离浏览器 CDP 会话")
         cls.cdp("Page.enable")
         cls.cdp("Runtime.enable")
+        cls.cdp("Network.enable")
+        cls.initial_canvas = copy.deepcopy(cls.state["canvas"])
         cls.cdp("Page.addScriptToEvaluateOnNewDocument", {"source": """(() => {
           window.__scriptCanvasBrowserErrors=[];
           window.__scriptCanvasReadyForTest=false;
+          window.waitForCanvasPaint=async (expected, ready=()=>true)=>{
+            const deadline=performance.now()+5000;
+            while(performance.now()<deadline){
+              const matrix=new DOMMatrix(getComputedStyle(world).transform);
+              // CSS matrix serialization rounds large offsets to six significant digits.
+              if(Math.abs(matrix.a-expected.scale)<.00001 &&
+                 Math.abs(matrix.e-expected.x)<.51 && Math.abs(matrix.f-expected.y)<.51 && ready())return;
+              await new Promise(requestAnimationFrame);
+            }
+            throw new Error('Canvas layout did not catch up to its viewport: '+JSON.stringify({
+              expected,transform:getComputedStyle(world).transform,inline:world.style.transform
+            }));
+          };
           addEventListener('error', event=>window.__scriptCanvasBrowserErrors.push(String(event.message||'')));
           addEventListener('unhandledrejection', event=>window.__scriptCanvasBrowserErrors.push(String(event.reason?.stack||event.reason||'')));
           addEventListener('canvas-ready',()=>{window.__scriptCanvasReadyForTest=true;},{once:true});
@@ -232,7 +250,22 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
             raise AssertionError(f"浏览器用例脚本异常：{result['exceptionDetails']}")
         return result.get("result", {}).get("value")
 
-    def wait_for_canvas_ready_sync(self, timeout=20, quiet_ms=250):
+    def setUp(self):
+        test_id = uuid.uuid4().hex
+        self.cdp("Page.navigate", {"url": "about:blank"})
+        self.assertTrue(self.evaluate("""(async()=>{
+            const deadline=performance.now()+5000;
+            while(location.href!=='about:blank' && performance.now()<deadline)
+                await new Promise(resolve=>setTimeout(resolve,20));
+            return location.href==='about:blank';
+        })()"""))
+        with self.canvas_lock:
+            self.state.update(test_id=test_id, canvas=copy.deepcopy(self.initial_canvas),
+                              writes=[], import_posts=0, import_workflow={})
+        self.cdp("Network.setExtraHTTPHeaders", {"headers": {"X-Canvas-Fixture": test_id}})
+        self.cdp("Page.bringToFront")
+
+    def wait_for_canvas_ready_sync(self, timeout=20, quiet_ms=500):
         expected_id = json.dumps(CANVAS_ID)
         return self.evaluate(f"""(async()=>{{
           const deadline=Date.now()+{int(timeout * 1000)};
@@ -241,7 +274,9 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
             try{{
               last={{
                 ready:window.__scriptCanvasReadyForTest===true,
-                documentReady:document.readyState==='complete',
+                documentReady:document.readyState==='complete' && document.fonts.status==='loaded'
+                  && document.visibilityState==='visible' && shell.clientHeight>0
+                  && getComputedStyle(world).transform!=='none',
                 canvasId:canvas?.id||'',baseId:canvasSyncBase?.id||'',
                 revision:Number(canvas?.revision||0),baseRevision:Number(canvasSyncBase?.revision||0),
                 inFlight:Boolean(canvasSyncInFlight),queued:Boolean(canvasSyncSaveQueued),
@@ -274,6 +309,542 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                 return True
             time.sleep(0.05)
         return False
+
+    def test_canvas_shortcuts_and_history_branches(self):
+        with self.canvas_lock:
+            original = copy.deepcopy(self.state["canvas"])
+        try:
+            self.cdp("Page.navigate", {"url":f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id={CANVAS_ID}"})
+            self.assertTrue(self.wait_for_canvas_ready_sync()["ok"])
+            self.evaluate("""(()=>{
+                nodes=[0,1].map(i=>({id:'n'+i,type:'smart-material',images:[],x:120+i*420,y:210}));
+                canvas.connections=[{from:'n0',to:'n1',kind:'story'}];
+                render();
+                smartShortcutToggle.click();
+            })()""")
+
+            def key(name, modifiers=0):
+                for phase in ("rawKeyDown","keyUp"):
+                    self.cdp("Input.dispatchKeyEvent", {"type":phase,"key":name,"modifiers":modifiers})
+
+            ctrl, cmd, shift = 2, 4, 8
+            key("a", cmd)
+            self.assertEqual(self.evaluate("selectedNodeIds()"), ["n0","n1"])
+            key("Escape")
+            key("g", ctrl)
+            self.assertEqual(self.evaluate("selectedNode().items"), ["n0","n1"])
+            key("G", cmd | shift)
+            self.assertEqual(self.evaluate("nodes.length"), 2)
+            key("z", cmd)
+            key("z", ctrl)
+            self.assertEqual(self.evaluate("nodes.length"), 2)
+            key("Z", ctrl | shift)
+            self.assertEqual(self.evaluate("nodes.length"), 3)
+            key("Z", cmd | shift)
+            self.assertEqual(self.evaluate("nodes.length"), 2)
+            key("c", cmd)
+            key("v", cmd)
+            self.assertEqual(self.evaluate("[nodes.length,canvas.connections.length]"), [4,2])
+            key("z", cmd)
+            key("z")
+            self.assertTrue(self.evaluate("!!zoomPreviewState"))
+            key("z")
+            key("a")
+            self.assertTrue(self.evaluate("assetLibraryOpen"))
+            key("a")
+            self.assertFalse(self.evaluate("assetLibraryOpen"))
+            key("Z", cmd | shift)
+            self.assertEqual(self.evaluate("[nodes.length,canvas.connections.length]"), [4,2])
+            key("z", cmd)
+            key("g", cmd)
+            key("Z", cmd | shift)
+            self.assertEqual(self.evaluate("nodes.length"), 3)
+            key("z", cmd)
+            self.evaluate("nodes[0].title='新的编辑';true")
+            key("Z", ctrl | shift)
+            self.assertEqual(self.evaluate("[nodes.length,nodes[0].title]"), [2,"新的编辑"])
+            self.assertTrue(self.evaluate("""(()=>{
+                for(const options of [{isComposing:true},{keyCode:229}]){
+                    shell.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true,...options}));
+                }
+                return nodes.length===2 && selectedNodeIds().length===2;
+            })()"""))
+            self.evaluate("window.mediaCopyCount=0;copySelectedMediaToSystemClipboard=()=>window.mediaCopyCount++;true")
+            key("C", shift)
+            key("C", ctrl | shift)
+            key("C", cmd | shift)
+            self.assertEqual(self.evaluate("window.mediaCopyCount"), 3)
+            self.assertEqual(self.evaluate("window.__scriptCanvasBrowserErrors"), [])
+        finally:
+            self.cdp("Page.navigate", {"url":"about:blank"})
+            with self.canvas_lock:
+                self.state["canvas"] = original
+
+    def test_empty_upload_area_distinguishes_click_pan_and_alt_drag(self):
+        with self.canvas_lock:
+            original = copy.deepcopy(self.state["canvas"])
+        try:
+            self.cdp("Page.navigate", {"url":f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id={CANVAS_ID}"})
+            self.assertTrue(self.wait_for_canvas_ready_sync()["ok"])
+            x,y = self.evaluate("""(()=>{
+                nodes=[{id:'m',type:'smart-material',x:120,y:250,w:220,h:150,images:[]}];
+                window.picks=0; pickMediaForSmartNode=()=>window.picks++;
+                render();
+                const r=world.querySelector('.node-drop').getBoundingClientRect();
+                return [r.left+r.width/2,r.top+r.height/2];
+            })()""")
+
+            def drag(x,y,dx,dy,modifiers=0):
+                for phase,a,b,buttons in (("mousePressed",x,y,1),("mouseMoved",x+dx,y+dy,1),("mouseReleased",x+dx,y+dy,0)):
+                    self.cdp("Input.dispatchMouseEvent",{"type":phase,"button":"left","buttons":buttons,
+                             "x":a,"y":b,"clickCount":1,"modifiers":modifiers})
+
+            drag(x,y,0,0)
+            self.assertEqual(self.evaluate("[window.picks,nodes.length,undoStack.length]"),[1,1,0])
+            self.cdp("Input.dispatchKeyEvent",{"type":"rawKeyDown","key":" ","code":"Space"})
+            drag(x,y,12,26)
+            self.cdp("Input.dispatchKeyEvent",{"type":"keyUp","key":" ","code":"Space"})
+            self.assertEqual(self.evaluate("[window.picks,viewport.x,viewport.y,nodes[0].x]"),[1,12,26,120])
+            drag(x+12,y+26,180,276,1)
+            self.assertEqual(self.evaluate("[window.picks,nodes.length,nodes[1]?.x,nodes[1]?.y,undoStack.length]"),[1,2,300,526,1])
+            self.assertEqual(self.evaluate("performUndo();nodes.length"),1)
+            self.assertEqual(self.evaluate("performRedo();nodes.length"),2)
+        finally:
+            self.cdp("Page.navigate", {"url":"about:blank"})
+            with self.canvas_lock:
+                self.state["canvas"] = original
+
+    def test_large_canvas_gestures_reuse_nodes_paths_and_minimap(self):
+        with self.canvas_lock:
+            original = copy.deepcopy(self.state["canvas"])
+        try:
+            self.cdp("Page.navigate", {"url":f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id={CANVAS_ID}"})
+            self.assertTrue(self.wait_for_canvas_ready_sync()["ok"])
+            result = self.evaluate("""(async()=>{
+                const frame=()=>new Promise(requestAnimationFrame);
+                nodes=Array.from({length:250},(_,i)=>({id:'n'+i,type:'smart-material',
+                    x:120+(i%20)*350,y:140+Math.floor(i/20)*280,w:220,h:150,images:[],displayNumber:i+1}));
+                canvas.nodes=nodes;
+                canvas.connections=nodes.slice(1).map((n,i)=>({from:'n'+i,to:n.id,kind:'input'}));
+                render(); await frame(); await waitForCanvasPaint({...viewport});
+                const el=world.querySelector('.image-node[data-id="n1"]');
+                const line=world.querySelector('.conn-line[data-conn-index="0"]');
+                const oldPath=line.getAttribute('d');
+                const other=world.querySelector('.conn-line[data-conn-index="2"]');
+                const otherPath=other.getAttribute('d');
+                const dot=minimapContent.querySelector('.minimap-node');
+                const mapView=minimapViewport;
+                const initialLeft=mapView.style.left;
+                const mouse=(target,type,x,y)=>target.dispatchEvent(new MouseEvent(type,
+                    {bubbles:true,cancelable:true,clientX:x,clientY:y,button:0,buttons:type==='mouseup'?0:1}));
+                mouse(shell,'mousedown',40,200);
+                mouse(window,'mousemove',80,212);
+                mouse(window,'mouseup',80,212);
+                await frame();
+                const panned=mapView.style.left!==initialLeft;
+                clearTimeout(saveTimer);
+                saveTimer=null;
+                shell.dispatchEvent(new WheelEvent('wheel',{deltaY:100,bubbles:true,cancelable:true,clientX:500,clientY:240}));
+                await frame();
+                await waitForCanvasPaint({...viewport});
+                const start=el.getBoundingClientRect();
+                mouse(el,'mousedown',start.x+10,start.y+10);
+                for(let i=1;i<=5;i++){
+                    mouse(window,'mousemove',start.x+10+i*5,start.y+10+i*3);
+                    await frame();
+                }
+                mouse(window,'mouseup',start.x+35,start.y+25);
+                await frame();
+                const moveX=()=>el.getBoundingClientRect().x-start.x;
+                const moveY=()=>el.getBoundingClientRect().y-start.y;
+                for(let deadline=performance.now()+5000;performance.now()<deadline &&
+                    (Math.abs(moveX()-25)>=.2 || Math.abs(moveY()-15)>=.2);) await frame();
+                const last=el.getBoundingClientRect();
+                const end=line.getPointAtLength(line.getTotalLength());
+                const hit=world.querySelector('.conn-hit[data-conn-index="0"]');
+                const rect=nodeRect(nodes[1]);
+                return {panned,zoomed:viewport.scale<1,stable:[el,line,other,dot,mapView].every(e=>e.isConnected),
+                    moved:Math.abs(last.x-start.x-25)<0.2 && Math.abs(last.y-start.y-15)<0.2,
+                    attached:Math.hypot(end.x-rect.x,end.y-rect.y-rect.height/2)<0.1,
+                    updated:line.getAttribute('d')!==oldPath && hit.getAttribute('d')===line.getAttribute('d'),
+                    untouched:other.getAttribute('d')===otherPath};
+            })()""")
+            self.assertTrue(all(result.values()),result)
+            self.assertEqual(self.evaluate("window.__scriptCanvasBrowserErrors"), [])
+        finally:
+            self.cdp("Page.navigate", {"url":"about:blank"})
+            with self.canvas_lock:
+                self.state["canvas"] = original
+
+    def test_zoomed_pan_coalesces_moves_and_saves_after_the_last_drag(self):
+        with self.canvas_lock:
+            original = copy.deepcopy(self.state["canvas"])
+            initial_writes = len(self.state["writes"])
+        try:
+            self.cdp("Page.navigate", {"url":f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id={CANVAS_ID}"})
+            self.assertTrue(self.wait_for_canvas_ready_sync()["ok"])
+            result = self.evaluate("""(async()=>{
+                const frame=()=>new Promise(requestAnimationFrame);
+                nodes=Array.from({length:120},(_,i)=>({id:'pan'+i,displayNumber:i+1,
+                    type:'smart-material',x:200,y:i*850,w:320,h:194,images:[{kind:'text',text:'第 '+i+' 格'}]}));
+                canvas.nodes=nodes;
+                canvas.connections=nodes.slice(1).map(n=>({from:'pan0',to:n.id,kind:'input'}));
+                viewport={x:800,y:-10000,scale:2};
+                render(); applyViewport(); await waitForCanvasPaint({...viewport});
+                const row=canvasNodeElements.get('pan6'), text=row.querySelector('.media-text-preview');
+                const snapshot=canvasSyncCurrentSnapshot();
+                snapshot.nodes[6].images[0].text='snapshot only';
+                snapshot.connections[0].from='snapshot only';
+                const isolated=nodes[6].images[0].text==='第 6 格' && canvas.connections[0].from==='pan0';
+                let transforms=0,markers=0;
+                const observer=new MutationObserver(records=>{
+                    for(const r of records){
+                        if(r.target===world) transforms++;
+                        if(r.target.classList.contains('minimap-node')) markers++;
+                    }
+                });
+                observer.observe(shell,{subtree:true,attributes:true,attributeFilter:['style']});
+                const mouse=(el,type,x,y)=>el.dispatchEvent(new MouseEvent(type,
+                    {bubbles:true,cancelable:true,clientX:x,clientY:y,button:0,buttons:type==='mouseup'?0:1}));
+                let drift=0;
+                const revision=canvas.revision;
+                for(let round=0;round<2;round++){
+                    setSpaceCanvasPanReady(round===1);
+                    mouse(round?text:shell,'mousedown',100,200);
+                    for(let i=1;i<=6;i++){
+                        for(let j=1;j<=5;j++){
+                            const delta=(i-1)*5+j;
+                            mouse(!round && j===5?text:window,'mousemove',100+2*delta,200+delta);
+                        }
+                        await frame();
+                        const expected={x:800+round*60+i*10,y:-10000+round*30+i*5,scale:2};
+                        const written=new DOMMatrix(world.style.transform);
+                        drift=Math.max(drift,Math.abs(written.e-expected.x),Math.abs(written.f-expected.y));
+                        await waitForCanvasPaint(expected);
+                    }
+                    if(round) await new Promise(resolve=>setTimeout(resolve,600));
+                    mouse(window,'mouseup',160,230);
+                    mouse(shell,'click',160,230);
+                    await frame();
+                }
+                setSpaceCanvasPanReady(false);
+                observer.disconnect();
+                return {transforms,markers,drift,isolated,stable:row.isConnected && !panState,
+                    deferred:!canvasSyncInFlight && revision===canvas.revision};
+            })()""")
+            self.assertTrue(result["stable"] and result["deferred"] and result["isolated"],result)
+            self.assertEqual((result["transforms"],result["markers"],result["drift"]),(12,0,0),result)
+            deadline=time.monotonic()+4
+            while time.monotonic()<deadline:
+                with self.canvas_lock:
+                    if len(self.state["writes"])>initial_writes:
+                        break
+                time.sleep(.05)
+            with self.canvas_lock:
+                self.assertEqual(len(self.state["writes"]),initial_writes+1)
+                self.assertEqual(self.state["canvas"]["viewport"],{"x":920,"y":-9940,"scale":2})
+                self.assertEqual(len(self.state["canvas"]["nodes"]),120)
+            self.assertEqual(self.evaluate("window.__scriptCanvasBrowserErrors"), [])
+        finally:
+            self.cdp("Page.navigate", {"url":"about:blank"})
+            with self.canvas_lock:
+                self.state["canvas"] = original
+                del self.state["writes"][initial_writes:]
+
+    def test_dense_zoom_coalesces_wheel_events_and_keeps_moving_anchor(self):
+        with self.canvas_lock:
+            original = copy.deepcopy(self.state["canvas"])
+            initial_writes = len(self.state["writes"])
+        try:
+            self.cdp("Page.navigate", {"url":f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id={CANVAS_ID}"})
+            self.assertTrue(self.wait_for_canvas_ready_sync()["ok"])
+            result = self.evaluate("""(async()=>{
+                const frame=()=>new Promise(requestAnimationFrame);
+                nodes=Array.from({length:250},(_,i)=>({id:'n'+i,type:'smart-material',
+                    x:120+(i%20)*350,y:140+Math.floor(i/20)*280,w:220,h:150,images:[],displayNumber:i+1}));
+                canvas.nodes=nodes;
+                canvas.connections=nodes.slice(1).map((n,i)=>({from:'n'+i,to:n.id,kind:'input'}));
+                viewport={scale:.18,x:20,y:70};
+                selectedId='n88'; selectedIds=[];
+                render(); applyViewport(); await waitForCanvasPaint({...viewport});
+                const head=canvasNodeElements.get('n88').querySelector('.node-head');
+                const passive=canvasNodeElements.get('n89').querySelector('.node-head');
+                const dot=minimapContent.querySelector('.minimap-node');
+                const shellRect=shell.getBoundingClientRect();
+                const expected={...viewport};
+                let paints=0,rewrites=0,drift=0,lateReads=0;
+                let previousTransform=world.style.transform;
+                const deferredTimers=new Map();
+                // Reading the viewport after writing the transform forces layout
+                // of the media tree in the same animation frame.
+                for(const el of [shell,minimapContent]){
+                    for(const key of ['clientWidth','clientHeight']){
+                        const read=Object.getOwnPropertyDescriptor(Element.prototype,key).get;
+                        Object.defineProperty(el,key,{configurable:true,get(){
+                            if(world.style.transform!==previousTransform) lateReads++;
+                            return read.call(this);
+                        }});
+                    }
+                }
+                const obs=new MutationObserver(records=>{
+                    for(const r of records){
+                        if(r.target===world) paints++;
+                        if(r.target===passive || r.target===dot) rewrites++;
+                    }
+                });
+                for(const el of [world,passive,dot]) obs.observe(el,{attributes:true,attributeFilter:['style']});
+                for(let i=0;i<8;i++){
+                    for(let j=0;j<8;j++){
+                        const deltaY=i<6?20:-20, clientX=500+10*j, clientY=350+5*i;
+                        const k=Math.exp(-deltaY*.001);
+                        expected.x=expected.x*k+(clientX-shellRect.left)*(1-k);
+                        expected.y=expected.y*k+(clientY-shellRect.top)*(1-k);
+                        expected.scale*=k;
+                        const setTimer=window.setTimeout;
+                        // The synthetic wheel stream stays active while each render is inspected.
+                        window.setTimeout=(callback,ms,...args)=>{
+                            if(ms!==120)return setTimer(callback,ms,...args);
+                            const timerId=setTimer(callback,30000,...args);
+                            deferredTimers.set(timerId,()=>callback(...args));
+                            return timerId;
+                        };
+                        try{
+                            shell.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,
+                                clientX,clientY,deltaY,ctrlKey:true}));
+                        }finally{window.setTimeout=setTimer;}
+                    }
+                    await frame();
+                    previousTransform=world.style.transform;
+                    const m=new DOMMatrix(previousTransform);
+                    drift=Math.max(drift,Math.abs(m.e-expected.x),Math.abs(m.f-expected.y),
+                        Math.abs(m.a-expected.scale)*1000);
+                    await waitForCanvasPaint(expected);
+                    const headingScale=new DOMMatrix(head.style.transform).a;
+                    drift=Math.max(drift,Math.abs(headingScale*expected.scale-1)*24);
+                }
+                obs.disconnect();
+                for(const el of [shell,minimapContent]){
+                    delete el.clientWidth;
+                    delete el.clientHeight;
+                }
+                const markerStyle=()=>new DOMMatrix(getComputedStyle(minimapMarkerLayer).transform);
+                const markerPositionMatches=()=>{
+                    const targetMarkerStyle=new DOMMatrix(minimapMarkerLayer.style.transform);
+                    const m=markerStyle();
+                    return Math.abs(m.a-targetMarkerStyle.a)<.00001 &&
+                        Math.abs(m.e-targetMarkerStyle.e)<.01 && Math.abs(m.f-targetMarkerStyle.f)<.01;
+                };
+                await waitForCanvasPaint(expected,markerPositionMatches);
+                const live=dot.getBoundingClientRect();
+                deferredTimers.get(wheelZoomTimer)();
+                await frame();
+                await waitForCanvasPaint(expected,markerPositionMatches);
+                await frame(); await frame();
+                const settled=dot.getBoundingClientRect();
+                return {expected,paints,rewrites,drift,lateReads,mapDrift:Math.hypot(live.x-settled.x,live.y-settled.y),
+                    labelFits:passive.getBoundingClientRect().width<=passive.parentElement.getBoundingClientRect().width+1,
+                    dotConnected:dot.isConnected, headingConnected:head.isConnected, gestureEnded:!wheelZoomTimer};
+            })()""")
+            self.assertEqual((result["paints"],result["rewrites"]), (8,0),result)
+            self.assertEqual(result["lateReads"],0,result)
+            self.assertLess(result["drift"],0.1,result)
+            self.assertLess(result["mapDrift"],0.1,result)
+            self.assertTrue(result["labelFits"], result)
+            self.assertTrue(result["dotConnected"] and result["headingConnected"] and result["gestureEnded"], result)
+            deadline = time.monotonic()+5
+            while time.monotonic()<deadline:
+                with self.canvas_lock:
+                    if abs(self.state["canvas"]["viewport"]["scale"]-result["expected"]["scale"])<1e-7:
+                        break
+                time.sleep(.05)
+            with self.canvas_lock:
+                for key,value in result["expected"].items():
+                    self.assertAlmostEqual(self.state["canvas"]["viewport"][key],value)
+            self.assertEqual(self.evaluate("window.__scriptCanvasBrowserErrors"), [])
+        finally:
+            self.cdp("Page.navigate", {"url":"about:blank"})
+            with self.canvas_lock:
+                self.state["canvas"] = original
+                del self.state["writes"][initial_writes:]
+
+    def test_long_canvas_shift_focus_survives_jitter_and_preserves_nodes(self):
+        with self.canvas_lock:
+            original = copy.deepcopy(self.state["canvas"])
+            initial_writes = len(self.state["writes"])
+        try:
+            self.cdp("Page.navigate", {"url":f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id={CANVAS_ID}"})
+            self.assertTrue(self.wait_for_canvas_ready_sync()["ok"])
+            self.evaluate("""(async()=>{
+                nodes=Array.from({length:90},(_,i)=>({id:'row'+i,displayNumber:i+1,type:'smart-material',
+                    x:600,y:i*850,w:320,h:194,images:[{kind:'text',text:'长画布节点 '+i}]}));
+                canvas.nodes=nodes;
+                canvas.connections=nodes.slice(1).map(n=>({from:'row0',to:n.id,kind:'input'}));
+                viewport={x:0,y:100-6*850*.32,scale:.32};
+                render(); applyViewport(); await waitForCanvasPaint({...viewport});
+                window.row=canvasNodeElements.get('row6');
+                window.focusCalls=0; window.snapshots=0;
+                const focus=focusSmartNodeInViewport, snapshot=snapshotForUndo;
+                focusSmartNodeInViewport=(...args)=>{focusCalls++;return focus(...args)};
+                snapshotForUndo=()=>{snapshots++;return snapshot()};
+            })()""")
+            for jitter in (2,0):
+                # Expire the previous wheel save exactly between the two clicks.
+                self.evaluate("""(()=>{
+                    const timer=window.setTimeout;
+                    window.setTimeout=fn=>{window.expireSave=fn;return 0};
+                    try{scheduleViewportSave()}finally{window.setTimeout=timer}
+                })()""")
+                x,y = self.evaluate("(()=>{const r=row.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()")
+                for count in (1,2):
+                    for phase,dx in (("mousePressed",0),("mouseMoved",jitter),("mouseReleased",jitter)):
+                        if phase=="mouseMoved" and not jitter:
+                            continue
+                        self.cdp("Input.dispatchMouseEvent", {"type":phase,"x":x+dx,"y":y,"button":"left",
+                            "buttons":0 if phase=="mouseReleased" else 1,"clickCount":count,"modifiers":8})
+                    if count==1:
+                        first_click = self.evaluate("""(()=>{
+                            const candidate=shiftNodeClickCandidate;
+                            // CDP round trips on slow runners can exceed the user's double-click window.
+                            // Fire the pending save at the instant of the first release.
+                            if(candidate)candidate.at=Date.now();
+                            expireSave();
+                            return {pending:!!candidate, saving:canvasSyncInFlight, mounted:row.isConnected};
+                        })()""")
+                        self.assertEqual(first_click, {"pending": True, "saving": False, "mounted": True})
+                result=self.evaluate("""(async()=>{
+                    for(let deadline=performance.now()+5000;focusMotion && performance.now()<deadline;)
+                        await new Promise(requestAnimationFrame);
+                    await waitForCanvasPaint({...viewport});
+                    const r=row.getBoundingClientRect();
+                    return {calls:focusCalls,snapshots,menu:createMenu.classList.contains('open'),
+                        mounted:row.isConnected,scale:viewport.scale,center:Math.abs(r.x+r.width/2-shell.clientWidth/2),
+                        edges:canvas.connections.length,drag:!!portDragState};
+                })()""")
+                self.assertEqual((result["calls"],result["snapshots"]),(1,0),result)
+                self.assertTrue(result["mounted"] and not result["menu"] and not result["drag"],result)
+                self.assertGreater(result["scale"],1,result)
+                self.assertLess(result["center"],1,result)
+                self.assertEqual(result["edges"],89)
+                self.evaluate("""(async()=>{
+                    focusCalls=0; viewport={x:0,y:100-6*850*.32,scale:.32};
+                    applyViewport();
+                    await waitForCanvasPaint({...viewport});
+                })()""")
+            self.assertEqual(self.evaluate("window.__scriptCanvasBrowserErrors"), [])
+        finally:
+            self.cdp("Page.navigate", {"url":"about:blank"})
+            with self.canvas_lock:
+                self.state["canvas"] = original
+                del self.state["writes"][initial_writes:]
+
+    def test_long_canvas_overview_and_focus_keep_visible_content(self):
+        with self.canvas_lock:
+            original = copy.deepcopy(self.state["canvas"])
+            initial_writes = len(self.state["writes"])
+        self.cdp("Page.navigate", {"url":f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id={CANVAS_ID}"})
+        self.assertTrue(self.wait_for_canvas_ready_sync()["ok"])
+        try:
+            result=self.evaluate("""(async()=>{
+                const frame=()=>new Promise(requestAnimationFrame);
+                nodes=[0,75000].map((y,i)=>({id:'n'+i,type:'smart-material',x:120,y,w:320,h:194,
+                    images:[{kind:'image',name:'sample.png',url:'/static/images/logo.png',natural_w:150,natural_h:150}]}));
+                nodes.push({id:'group',type:'smart-group',x:80,y:5000,w:1352,h:274,items:[]});
+                canvas.connections=[{from:'n0',to:'n1',kind:'input'}];
+                render(); applyViewport(); await frame();
+                const first=canvasNodeElements.get('n0'),last=canvasNodeElements.get('n1');
+                const img=last.querySelector('img');
+                await img.decode();
+                await frame();
+                toast('测试提示',{action:'logs'});
+                enterZoomPreview();
+                await waitForCanvasPaint({...viewport},()=>world.classList.contains('extended-canvas')
+                    && getComputedStyle(world).backfaceVisibility==='visible');
+                const notice=document.getElementById('toast'), button=notice.querySelector('button');
+                const transparent=getComputedStyle(notice).pointerEvents==='none' && getComputedStyle(button).pointerEvents==='auto';
+                const group=canvasNodeElements.get('group');
+                const barFits=group.querySelector('.smart-group-drag-bar').getBoundingClientRect().height<=group.getBoundingClientRect().height;
+                const fits=first.getBoundingClientRect().top>=0 && last.getBoundingClientRect().bottom<=shell.clientHeight;
+                const frames=[];
+                if(viewportFrame)cancelAnimationFrame(viewportFrame);
+                viewportFrame=0;
+                const nativeFrame=window.requestAnimationFrame;
+                let drawFocusFrame;
+                window.requestAnimationFrame=callback=>{
+                    if(callback!==drawViewportFrame)return nativeFrame(callback);
+                    drawFocusFrame=callback;
+                    return -1;
+                };
+                try{
+                    focusSmartNodeInViewport('n1');
+                    const start=focusMotion.at;
+                    for(let i=1;i<=6;i++){
+                        drawFocusFrame(start+i*40);
+                        await waitForCanvasPaint({...viewport},()=>getComputedStyle(world).willChange==='auto');
+                        const style=getComputedStyle(world);
+                        frames.push({flat:style.willChange==='auto' && style.backfaceVisibility==='visible'
+                            && !world.getAnimations().length && !world.style.transform.includes('translate3d'),
+                            visible:img.isConnected && img.naturalWidth>0 && last.getBoundingClientRect().height>0,
+                            synced:Math.abs(new DOMMatrix(style.transform).a-viewport.scale)<.001});
+                    }
+                }finally{
+                    window.requestAnimationFrame=nativeFrame;
+                    viewportFrame=0;
+                }
+                shell.dispatchEvent(new WheelEvent('wheel',{deltaY:80,bubbles:true,cancelable:true,clientX:400,clientY:300}));
+                await frame();const stopped=viewport.scale;
+                await new Promise(r=>setTimeout(r,320));
+                return {fits,frames,transparent,barFits,interrupted:stopped===viewport.scale,overview:!!zoomPreviewState};
+            })()""")
+            self.assertTrue(result["transparent"] and result["barFits"],result)
+            self.assertTrue(result["fits"] and not result["overview"] and result["interrupted"],result)
+            self.assertTrue(all(all(frame.values()) for frame in result["frames"]),result)
+            self.assertEqual(self.evaluate("window.__scriptCanvasBrowserErrors"), [])
+        finally:
+            self.cdp("Page.navigate", {"url":"about:blank"})
+            with self.canvas_lock:
+                self.state["canvas"] = original
+                del self.state["writes"][initial_writes:]
+
+    def test_shift_drag_threshold_preserves_input_and_story_connections(self):
+        with self.canvas_lock:
+            original = copy.deepcopy(self.state["canvas"])
+            initial_writes = len(self.state["writes"])
+        try:
+            self.cdp("Page.navigate", {"url":f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id={CANVAS_ID}"})
+            self.assertTrue(self.wait_for_canvas_ready_sync()["ok"])
+            self.evaluate("""(()=>{
+                nodes=[{id:'a',type:'smart-material',x:100,y:250,w:320,h:194,images:[{kind:'text',text:'示例'}]},
+                    {id:'b',type:'smart-image-generator',x:640,y:250,w:320,h:194,images:[]}];
+                selectedId=''; selectedIds=[]; canvas.nodes=nodes; canvas.connections=[];
+                viewport={x:0,y:0,scale:1}; render(); applyViewport();
+            })()""")
+            for button,buttons,kind in (("left",1,"input"),("right",2,"story")):
+                for phase,x in (("mousePressed",180),("mouseMoved",182),("mouseMoved",700),("mouseReleased",700)):
+                    self.cdp("Input.dispatchMouseEvent", {"type":phase,"x":x,"y":320,"button":button,
+                        "buttons":0 if phase=="mouseReleased" else buttons,"clickCount":1,"modifiers":8})
+                    if phase=="mouseMoved":
+                        self.assertEqual(self.evaluate("!!pendingUndoSnapshot && !!world.querySelector('.port-drag-temp')"),x==700)
+                self.assertEqual(self.evaluate("canvas.connections.map(c=>[c.from,c.to,c.kind])"),[["a","b",kind]])
+                if kind=="input":
+                    # Starting a possible pan must not intercept the second click on a wire.
+                    x,y=self.evaluate("""(()=>{
+                        const path=world.querySelector('.conn-hit');
+                        const p=path.getPointAtLength(path.getTotalLength()*.3);
+                        return [p.x,p.y];
+                    })()""")
+                    for count in (1,2):
+                        for phase,pressed in (("mousePressed",1),("mouseReleased",0)):
+                            self.cdp("Input.dispatchMouseEvent", {"type":phase,"x":x,"y":y,
+                                "button":"left","buttons":pressed,"clickCount":count})
+                    self.assertEqual(self.evaluate("[canvas.connections.length,createMenu.classList.contains('open')]"),[0,False])
+                    self.assertEqual(self.evaluate("performUndo();canvas.connections.length"),1)
+                self.assertEqual(self.evaluate("performUndo();canvas.connections.length"),0)
+            self.assertEqual(self.evaluate("window.__scriptCanvasBrowserErrors"), [])
+        finally:
+            self.cdp("Page.navigate", {"url":"about:blank"})
+            with self.canvas_lock:
+                self.state["canvas"] = original
+                del self.state["writes"][initial_writes:]
 
     def test_group_title_drag_and_background_pan(self):
         group = {"id":"group", "type":"smart-group", "title":"人物资产", "x":200, "y":150,
@@ -478,7 +1049,8 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
         })()""")
         self.assertTrue(created and created["saved"], created)
         with self.canvas_lock:
-            self.assertEqual(len(self.state["writes"]), 1)
+            self.assertEqual(len(self.state["writes"]), 1,
+                             [write["base_revision"] for write in self.state["writes"]])
             expected_imports = json.loads(created["payload"])
             expected_imports.setdefault("advisorySnapshots", {})
             self.assertEqual(self.state["writes"][0]["script_imports"], expected_imports)

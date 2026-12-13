@@ -6,7 +6,7 @@
     if(!page) return;
 
     const params = new URLSearchParams(location.search);
-    const supportedModules = ['canvas','hypit','motion','article','music','script','novel'];
+    const supportedModules = ['canvas','hypit','motion','live2d','article','music','script','novel'];
     const requestedModule = String(params.has('module') ? params.get('module') : (document.body?.dataset?.studioModule || 'canvas')).trim().toLowerCase();
     const moduleIsValid = supportedModules.includes(requestedModule);
     const module = moduleIsValid ? requestedModule : null;
@@ -28,6 +28,10 @@
         motion: {
             zh: { title:'动画制作', description:'每个项目都有独立的动画工作台。导入录屏、画面和声音，检查片段与成片。', listTitle:'动画制作', empty:'还没有动画项目', emptyHint:'点“新建项目”为作品命名，然后打开工作台或让 Agent 接入。', newName:'新动画项目', prepared:'准备创作技能', module:'动画制作' },
             en: { title:'Animation', description:'Each project has its own animation workbench for footage, artwork, sound and review.', listTitle:'Animation', empty:'No animation projects yet', emptyHint:'Create a project, then open its workbench or connect your Agent.', newName:'New animation', prepared:'Prepare creative skills', module:'Animation' }
+        },
+        live2d: {
+            zh: { title:'虚拟形象', description:'一个项目对应一个角色。告诉 Agent 你想要的形象，打开项目即可表演。', listTitle:'虚拟形象', empty:'还没有虚拟形象', emptyHint:'点“新建项目”，用角色名为项目命名。', newName:'新角色', prepared:'准备创作技能', module:'虚拟形象' },
+            en: { title:'Virtual Avatar', description:'One character per project. Describe your avatar to your Agent, then open the project to perform.', listTitle:'Virtual Avatar', empty:'No avatars yet', emptyHint:'Choose New project and enter your character’s name.', newName:'New character', prepared:'Prepare creative skills', module:'Virtual Avatar' }
         },
         article: {
             zh: { title:'文章创作', description:'在同一项目中创作公众号文章和口播稿子。', listTitle:'文章创作', empty:'还没有文章项目', emptyHint:'点“新建项目”为文章命名。创建后，在项目卡片上点“Agent 接入”获取写稿用的指令。', newName:'新文章项目', prepared:'准备创作技能', module:'文章', templateTitle:'排版示例', templateDescription:'了解正文的结构、色彩与排版；封面和标题在文章页单独管理。示例不等于已为当前文章生成排版。', templateLoading:'正在读取版式示例…', templateFailed:'版式示例读取失败', templateEmpty:'暂时没有可用的版式示例', templateRetry:'重试读取示例', templatePreview:'当前示例预览', templateExample:'示例', templateDirectory:'正文版式', templateUnavailable:'预览暂不可用' },
@@ -238,43 +242,60 @@
         });
     }
 
-    function cardMarkup(project){
+    function avatarSummary(avatar){
+        const forms = [];
+        if(avatar.assembling) forms.push(L('主播分层中', 'Presenter in progress'));
+        else if(avatar.layers) forms.push(L(`主播 ${avatar.layers} 层`, `Presenter · ${avatar.layers} layers`));
+        else if(avatar.source_id) forms.push(L('主播静态立绘', 'Presenter artwork'));
+
+        if(avatar.pet_layers) forms.push(L(`桌宠 ${avatar.pet_layers} 层`, `Companion · ${avatar.pet_layers} layers`));
+        else if(avatar.pet_model) forms.push(L('3D 桌宠', '3D companion'));
+        else if(avatar.poster_id) forms.push(L('桌宠静态立绘', 'Companion artwork'));
+        else if(avatar.shared_rig) forms.push(L('桌宠共用主播图层', 'Shared companion rig'));
+        return forms.join(' · ') || L('尚无角色', 'No avatar yet');
+    }
+
+    function cardMarkup(project, index){
         const isHypit = project.module === 'hypit';
         const isArticle = module === 'article' || project.module === 'article';
         const isMusic = project.module === 'music';
         const isScript = project.module === 'script';
         const isNovel = project.module === 'novel';
         const selected = focusedProjectId && focusedProjectId === project.id ? ' selected' : '';
-        const icon = module === 'motion' ? 'film' : isHypit ? 'flask-conical' : isArticle ? 'notebook-pen' : isMusic ? 'music-2' : isScript ? 'scroll-text' : isNovel ? 'book-open' : 'layers-3';
+        const icon = module === 'live2d' ? 'scan-face' : module === 'motion' ? 'film' : isHypit ? 'flask-conical' : isArticle ? 'notebook-pen' : isMusic ? 'music-2' : isScript ? 'scroll-text' : isNovel ? 'book-open' : 'layers-3';
         const exports = project.module !== 'canvas' ? '' : `
                 <button class="studio-card-utility" type="button" data-card-action="export-json" data-project-id="${escapeHtml(project.id)}">${escapeHtml(copy().exportJson)}</button>
                 <button class="studio-card-utility" type="button" data-card-action="export-zip" data-project-id="${escapeHtml(project.id)}">${escapeHtml(copy().exportZip)}</button>
             `;
-        const utility = `<div class="studio-card-utilities">${exports}
-            <button class="studio-card-utility" type="button" data-card-action="media" data-project-id="${escapeHtml(project.id)}">${isEnglish()?'Project media':'项目素材'}</button>
-        </div>`;
         return `<article class="studio-project-card${selected}" data-project-id="${escapeHtml(project.id)}">
             <div class="studio-project-card-head">
             <div class="studio-project-card-icon${isHypit ? ' hypit' : isArticle ? ' article' : isMusic ? ' music' : ''}" data-module-label="${escapeHtml(moduleText().listTitle)}"><i data-lucide="${icon}" aria-hidden="true"></i></div>
                 <div class="studio-project-card-head-copy">
                     <h3 class="studio-project-card-title">${escapeHtml(project.name || '')}</h3>
+                    ${project.module === 'live2d' && project.avatar ? `<div class="avatar-summary">${escapeHtml(avatarSummary(project.avatar))}</div>` : ''}
                     ${articleCategoryFilters && isDailyAutoArticle(project) ? `<span class="article-category-badge">${articleCategoryLabel('daily')}</span>` : ''}
                 </div>
             </div>
             <div class="studio-project-card-meta"><i data-lucide="clock-3" aria-hidden="true"></i><span>${escapeHtml(copy().updated)} ${escapeHtml(formatTime(project.updated_at))}</span></div>
             <div class="studio-project-card-actions">
                 <button class="studio-card-action open" type="button" data-card-action="open" data-project-id="${escapeHtml(project.id)}" title="${escapeHtml(copy().open)}"><i data-lucide="external-link" aria-hidden="true"></i><span>${escapeHtml(copy().open)}</span></button>
-                <button class="studio-card-action" type="button" data-card-action="rename" data-project-id="${escapeHtml(project.id)}" title="${escapeHtml(copy().rename)}"><i data-lucide="pencil" aria-hidden="true"></i><span>${escapeHtml(copy().rename)}</span></button>
                 <button class="studio-card-action" type="button" data-card-action="connect" data-project-id="${escapeHtml(project.id)}" title="${escapeHtml(copy().connect)}"><i data-lucide="plug-zap" aria-hidden="true"></i><span>${escapeHtml(copy().connect)}</span></button>
+                <button type="button" class="studio-card-action shelf-more" popovertarget="actions-${index}" aria-label="${L('更多操作','More actions')}"><i data-lucide="ellipsis" aria-hidden="true"></i></button>
+            </div>
+            <div popover="auto" class="shelf-actions" id="actions-${index}" role="group" aria-labelledby="name-${index}">
+                <strong id="name-${index}">${escapeHtml(project.name || '')}</strong>
+                <button class="studio-card-action" type="button" data-card-action="rename" data-project-id="${escapeHtml(project.id)}" title="${escapeHtml(copy().rename)}"><i data-lucide="pencil" aria-hidden="true"></i><span>${escapeHtml(copy().rename)}</span></button>
+            <button class="studio-card-utility" type="button" data-card-action="media" data-project-id="${escapeHtml(project.id)}">${isEnglish()?'Project media':'项目素材'}</button>
+                ${exports}
                 <button class="studio-card-action danger" type="button" data-card-action="delete" data-project-id="${escapeHtml(project.id)}" title="${escapeHtml(copy().remove)}"><i data-lucide="trash-2" aria-hidden="true"></i><span>${escapeHtml(copy().remove)}</span></button>
             </div>
-            ${utility}
         </article>`;
     }
 
     function renderProjects(){
         const grid = document.getElementById('studioProjectGrid');
         if(!grid) return;
+        syncGuide();
         if(state.loading) return;
         if(state.loadError){ setState('error', copy().loadFailed, state.loadError); return; }
         let visible = filteredProjects();
@@ -508,20 +529,67 @@
         } catch(e){ return false; }
     }
 
+    let guideExpanded;
+    const density = document.createElement('button');
+    density.type = 'button';
+    density.className = 'studio-secondary-button shelf-density';
+    const gridView = document.getElementById('studioProjectGrid');
+    const densityKey = 'studio.project.compact';
+    const setDensity = compact => {
+        gridView.classList.toggle('compact', compact);
+        density.setAttribute('aria-pressed', String(compact));
+        density.title = density.getAttribute('aria-label') || '';
+        density.innerHTML = `<i data-lucide="${compact ? 'layout-grid' : 'list'}" aria-hidden="true"></i>`;
+    };
+    density.addEventListener('click', () => {
+        const compact = !gridView.classList.contains('compact');
+        setDensity(compact);
+        refreshIcons();
+        try { localStorage.setItem(densityKey, String(compact)); } catch {}
+    });
+    window.addEventListener('storage', event => {
+        if(event.key !== densityKey) return;
+        setDensity(event.newValue === 'true');
+        refreshIcons();
+    });
+    const guideButton = document.createElement('button');
+    guideButton.type = 'button';
+    guideButton.className = 'studio-secondary-button shelf-guide';
+    guideButton.setAttribute('aria-controls', 'studioProjectGuide');
+
+    function syncGuide(){
+        const guide = document.getElementById('studioProjectGuide');
+        if(!guide) return;
+        const expanded = guideExpanded ?? (!state.loading && !state.loadError && !state.projects.length);
+        guide.hidden = !expanded;
+        guideButton.setAttribute('aria-expanded', String(expanded));
+        guideButton.textContent = expanded ? L('收起指南','Hide guide') : L('使用指南','Guide');
+    }
+
+    guideButton.addEventListener('click', () => {
+        guideExpanded = guideButton.getAttribute('aria-expanded') !== 'true';
+        syncGuide();
+    });
+
     function renderGuide(){
+        document.querySelector('.studio-project-toolbar-heading')?.append(guideButton, density);
+        density.setAttribute('aria-label', L('紧凑列表','Compact list'));
+        let compact = gridView.classList.contains('compact');
+        try { compact = localStorage.getItem(densityKey) === 'true'; } catch {}
+        setDensity(compact);
         let guide = document.getElementById('studioProjectGuide');
         if(!guide){guide=document.createElement('section');guide.id='studioProjectGuide';guide.className='studio-project-guide';document.querySelector('.studio-project-toolbar').after(guide);}
         const create = [
             L('新建项目', 'Create a project'),
-            L('点“新建项目”，输入名称，再点“创建项目”。项目卡片会出现在下方列表。', 'Choose New project, enter a name, then select Create project. Its card appears in the list below.')
+            L('点“新建项目”，输入作品名，再点“创建项目”。', 'Choose New project, enter a name and select Create project.')
         ];
         const prepare = [
             L('准备创作技能（可选）', 'Prepare creative skills (optional)'),
-            L('想检查创作技能时，点“准备创作技能”，将弹窗里的指令复制到外部 Agent 对话中发送。如有更新，由你决定是否安装。', 'To check your creative skills, choose Prepare creative skills. Copy the instructions and send them in your external Agent chat. You decide whether to install an available update.')
+            L('点“准备创作技能”，复制指令发给外部 Agent，按需安装或更新。', 'Choose Prepare creative skills and send the instructions to your Agent. You decide what to install or update.')
         ];
         const connect = [
             module === 'canvas' ? L('请 Agent 协助（可选）', 'Work with an Agent (optional)') : L('让 Agent 读取项目', 'Connect your Agent to the project'),
-            L('在项目卡片上点“Agent 接入”，再点“复制指令”。把指令发到外部 Agent 的对话里，它会回复项目名称、ID 和实际读到的内容。确认项目无误后，告诉它要做什么。', 'On the project card, choose Connect Agent, then Copy instructions. Send them in your external Agent chat. Check the project name, ID and details in its reply, then tell it what you want to do.')
+            L('点“Agent 接入”复制指令，连同创作要求发给外部 Agent。它会先核对作品，再按要求处理。', 'Choose Connect Agent. Send the copied instructions and your request together. The Agent checks the project before starting.')
         ];
         const openProject = {
             canvas: [L('打开画布，连接节点', 'Open the canvas and connect nodes'), L('点项目卡片上的“打开项目”。双击画布空白处添加素材或生成节点，把素材连到生成节点后即可配置并运行。', 'Choose Open project on the card. Double-click a blank area to add an asset or a generation node. Connect the asset to the generation node, then configure and run it.')],
@@ -529,11 +597,16 @@
             article: [L('预览并复制文章', 'Preview and copy the article'), L('点“打开项目”，在左栏选择要用的标题、封面和正文版本。检查排版后，点“复制正文”即可粘贴到公众号编辑器。', 'Choose Open project. In the left panel, select the title, cover and body versions you want. Review the layout, then choose Copy article and paste it into the WeChat editor.')],
             music: [L('查看歌词，试听歌曲', 'Read the lyrics and listen'), L('点“打开项目”查看歌词和乐谱。已有音频时，在“音频结果”中点播放图标可试听。点版本卡片会把它设为当前版本。', 'Choose Open project to read the lyrics and score. When audio is available, use the play icon in Audio results to listen. Selecting a version makes it the current one.')],
             script: [L('按场阅读和编辑剧本', 'Read and edit a scene'), L('点“打开项目”，从目录选择一集阅读。要修改某段台词或动作描写，选中对应的场或分段，再编辑正文。', 'Choose Open project and select an episode in the directory to read it. To revise dialogue or action, select the scene or segment and edit its text.')],
+            live2d: [L('打开可动角色', 'Open a rigged avatar'), L('先看卡片上的图层数。“静态立绘”需要 Agent 绑定动作。打开可动项目，切到“主播”用“手动”试表情和动作，或切到“桌宠”点空白处让它跑过去。', 'Check the layer counts on the card. Still artwork needs rigging by your Agent. In a rigged project, choose Presenter → Manual to try gestures or switch to Companion and click the stage to run.')],
             motion: [L('打开动画工作台', 'Open the animation workbench'), L('点“打开项目”进入这部作品的原生工作台。可以导入素材，查看 Agent 加入的制作简报、关键帧和预览。', 'Choose Open project to import media and review the brief, keyframes and previews added by your Agent.')],
             novel: [L('阅读章节，查阅设定', 'Read chapters and look up story details'), L('点“打开项目”，从目录选择章节阅读正文。想确认人物在某个故事阶段的设定，可打开“设定库”，选择人物条目和相应版本。', 'Choose Open project and select a chapter in the directory. To check a character’s details at a particular point in the story, open Settings, select the character entry and choose the relevant version.')]
         };
-        const steps = module === 'canvas'
-            ? [create, openProject.canvas, connect, prepare]
+        const directAvatar = [
+            L('把图片或想法发给 Agent', 'Send artwork or describe your character'),
+            L('有图时说“把这张图做成能说话、能挥手的角色”。也可以说“设计一位蓝衣讲解员，画好后拆件并保存到本项目”。生成和拆件使用“API 设置 → 虚拟形象”的图片创作端口，每个部件分别计费。', 'Try “Turn this image into a talking avatar that can wave” or “Design a host in a blue jacket, then rig and save it here.” The image output in API Settings → Virtual Avatar runs once per generated part.')
+        ];
+        const steps = module === 'live2d' ? [create, connect, directAvatar, openProject[module]] : module === 'canvas'
+            ? [create, openProject[module], connect, prepare]
             : [create, prepare, connect, openProject[module]];
         guide.innerHTML=steps.map(([title,body],i)=>`<div><b>${i+1}</b><section><strong>${escapeHtml(title)}</strong><p>${escapeHtml(body)}</p></section></div>`).join('');
     }
@@ -564,7 +637,10 @@
             if(response?.project_id !== project.id || response.module !== module || typeof response.text !== 'string' || !response.text.trim()){
                 throw new Error(L('未取得这个项目的接入指令。请刷新项目列表后重试。','Could not verify the instructions for this project. Refresh the project list and try again.'));
             }
-            await showInstructions(L('接入：','Connect: ')+(response.project?.name || project.name), L('点“复制指令”，粘贴到外部 Agent 对话中发送。可以同时写明任务。Agent 核对项目后会直接执行，并回复结果。','Choose Copy instructions and send them in your external Agent chat. Include your task in the same message. The Agent verifies the project, completes the task and reports back.'), response.text);
+            const introduction = module === 'live2d'
+                ? L('复制指令发给外部 Agent，可以同时附图并说“把这张图做成我的虚拟形象，拆好眼口和双臂，试一下挥手”。已有角色可以说“把左手抬高一点，保留其他动作”或“把这个 GLB 设为同一角色的桌宠，接入我的工作状态”。', 'Send these instructions to your external Agent with an image and ask “Rig the face and arms, then test the wave.” For an existing avatar try “Raise the left arm a little” or “Use this GLB as my companion and connect my work status.”')
+                : L('点“复制指令”，粘贴到外部 Agent 对话中发送。可以同时写明任务。Agent 核对项目后会直接执行，并回复结果。','Choose Copy instructions and send them in your external Agent chat. Include your task in the same message. The Agent verifies the project, completes the task and reports back.');
+            await showInstructions(L('接入：','Connect: ')+(response.project?.name || project.name), introduction, response.text);
         } catch(error){ if(request === instructionRequest) await dialogAlert(error?.message || copy().operationFailed, {type:'warning'}); }
     }
 
@@ -675,13 +751,24 @@
 
     function projectById(id){ return state.projects.find(project => String(project.id) === String(id)); }
 
+    let dismissedMenu = false;
+    page.addEventListener('pointerdown', event => {
+        dismissedMenu = !!page.querySelector('.shelf-actions:popover-open') && !event.target.closest('[popover]');
+    });
     page.addEventListener('click', event => {
         const templateOption = event.target.closest('.article-template-option');
         if(templateOption && page.contains(templateOption)){
             selectArticleTemplate(templateOption.dataset.templateId);
             return;
         }
+        const card = event.target.closest('.studio-project-card');
+        if(card && !event.target.closest('button, a, [popover]') && !window.getSelection()?.toString() && !dismissedMenu){
+
+            card.querySelector('[data-card-action="open"]')?.click();
+            return;
+        }
         const action = event.target.closest('[data-card-action]');
+        action?.closest('[popover]')?.hidePopover();
         if(action){
             const project = projectById(action.dataset.projectId);
             if(!project) return;

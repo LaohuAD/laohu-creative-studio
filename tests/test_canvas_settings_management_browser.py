@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -67,7 +68,17 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
 
             def _json(self, status, payload):
                 body = json.dumps(payload).encode("utf-8")
+                state = type(self).owner.state
+                path = urlsplit(self.path).path
+                tag = None
+                if "catalog_reads" in state and path in ("/api/model-capabilities", "/api/studio/canvas/model-management-catalog"):
+                    tag = '"' + hashlib.sha256(body).hexdigest() + '"'
+                    if self.headers.get("If-None-Match") == tag:
+                        status, body = 304, b""
+                    state["catalog_reads"].append((path, status))
                 self.send_response(status)
+                if tag:
+                    self.send_header("ETag", tag)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
@@ -520,6 +531,9 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
         self.assertTrue(type(self).server.wait_for_api_idle(timeout=5),
                         "前一用例仍有 API fixture handler 未结束，不能重置共享状态；"
                         f"active={type(self).server.active_api_paths()}")
+        self.cdp("Storage.clearDataForOrigin", {
+            "origin": f"http://127.0.0.1:{type(self).port}", "storageTypes": "local_storage",
+        })
         type(self).reset_state()
 
     def wait_for(self, expression, message, timeout=12):
@@ -773,6 +787,10 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
                 key("z", 4)
                 self.assertEqual(evaluate("canvas.connections.length"), 1)
                 self.assertEqual(evaluate("nodes.length"), 2)
+                key("Z", 4 | 8)
+                self.assertEqual(evaluate("[nodes.length,canvas.connections.length]"), [0,0])
+                key("z", 2)
+                self.assertEqual(evaluate("[nodes.length,canvas.connections.length]"), [2,1])
                 evaluate("document.getElementById('shortcut-test-field').focus()")
                 key("a", 2)
                 key("Backspace")
@@ -799,7 +817,7 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
 
     def test_canvas_toolbar_alignment_and_default_output_port(self):
         self.open_settings_canvas()
-        self.wait_for("document.getElementById('canvasSettingsCanvasFrame').contentWindow.eval('!!canvas')",
+        self.wait_for("document.getElementById('canvasSettingsCanvasFrame').contentWindow.eval('!!canvas && !hypitOutputDrawerToggle.disabled')",
                       "管理画布未就绪")
         geometry = """(()=>{
             const title = document.getElementById('smartTitle').getBoundingClientRect();
@@ -829,7 +847,7 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
         check_default_button()
         self.frame_eval("hypitOutputDrawerToggle.click(); hypitOutputDrawer.querySelector('[data-hypit-slot=image]').click(); true")
         self.assertEqual(self.frame_eval("nodes.filter(isHypitOutputNode).map(n=>n.hypitSlot)"), ["image"])
-        self.frame_eval("hypitOutputDrawer.querySelector('[data-hypit-slot=image]').click(); true")
+        self.frame_eval("hypitOutputDrawerToggle.click(); hypitOutputDrawer.querySelector('[data-hypit-slot=image]').click(); true")
         self.assertEqual(self.frame_eval("nodes.filter(isHypitOutputNode).length"), 1)
         self.assertTrue(self.frame_eval("""(async()=>{
             const node = createExecutionNode(0, 0, SMART_NODE_TYPES.imageGenerator);
@@ -1405,6 +1423,24 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
         self.assertEqual(state["activeSearch"], state["baselineActiveSearch"], state)
         self.assertTrue(state["pinned"], state)
         self.assertGreater(state["expectedScrollTop"], 0, state)
+
+    def test_catalog_revalidation_reuses_unchanged_data_and_detects_profile_edits(self):
+        state = type(self).state
+        state["catalog_reads"] = []
+        self.open_settings_canvas()
+        self.frame_eval("loadConfig()")
+        state["catalog_reads"].clear()
+        same = self.frame_eval("loadConfig()")
+        self.assertFalse(same["catalogChanged"] or same["managementCatalogChanged"])
+        paths = ["/api/model-capabilities", "/api/studio/canvas/model-management-catalog"]
+        self.assertCountEqual(state["catalog_reads"], [(path,304) for path in paths])
+        state["catalog_reads"].clear()
+        # A label can change without changing the option IDs or selection revision.
+        state["options"][0]["display_mode"] = "updated mode"
+        changed = self.frame_eval("loadConfig()")
+        self.assertTrue(changed["catalogChanged"] and changed["managementCatalogChanged"])
+        self.assertCountEqual(state["catalog_reads"], [(path,200) for path in paths])
+        self.assertEqual(self.frame_eval("modelCapabilityCatalog.providers[0].models[0].display_mode"), "updated mode")
 
     def test_management_directory_starts_while_formal_catalog_is_pending(self):
         gate = threading.Event()

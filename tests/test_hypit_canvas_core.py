@@ -541,6 +541,41 @@ class HypitCanvasCoreTests(unittest.TestCase):
         self.assertEqual(nodes["locked"]["images"][0]["text"], "固定脚本")
         self.assertEqual(nodes["editable"]["images"][0]["text"], "本次提示")
 
+    def test_direct_prompt_accepts_editor_blank_lines_but_preserves_bindings_and_templates(self):
+        node = {"id": "writer", "type": "smart-text-generator", "promptDraftText": "默认"}
+        canvas = {
+            "id": "article-settings", "nodes": [
+                node, {"id": "output", "type": "smart-hypit-output", "hypitSlot": "text"},
+            ],
+            "connections": [{"from": "writer", "to": "output", "kind": "input"}],
+        }
+        for explicit in (False, True):
+            request = {"prompt": "本次正文"}
+            if explicit:
+                request["prompt_target_node_id"] = "writer"
+
+            def prepare():
+                return prepare_hypit_task_canvas(
+                    canvas, "text", request, "output", canvas_id="article-settings", module_id="article",
+                )["canvas"]["nodes"][0]
+
+            for markup in ("<br>", " <div><BR /></div><p>&nbsp;&#160;&#xA0;</p> "):
+                node["promptDraftHtml"] = markup
+                with self.subTest(explicit=explicit, markup=markup):
+                    result = prepare()
+                    self.assertEqual(result["promptDraftText"], "本次正文")
+                    self.assertEqual(result["promptDraftHtml"], "")
+                    self.assertEqual(node["promptDraftHtml"], markup)
+                    self.assertEqual(node["promptDraftText"], "默认")
+            for markup, binding in (("<p>正文</p>", {}), ('<span data-node-id="ref"></span>', {}),
+                                    ('<div data-kind="text"><br></div>', {}), ("<br>", {"kind": "text"})):
+                node.update(promptDraftHtml=markup, creationInputBinding=binding)
+                with self.subTest(explicit=explicit, markup=markup), self.assertRaisesRegex(
+                    ValueError, "没有可接收提示词|已有模板/引用",
+                ):
+                    prepare()
+            node.pop("creationInputBinding")
+
     def test_legacy_prompt_fallback_preserves_html_template_and_custom_graph_is_not_overwritten(self):
         legacy = {
             "id": "hypit-settings", "nodes": [

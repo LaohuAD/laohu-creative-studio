@@ -211,6 +211,36 @@ class SlotBindingValidationTests(unittest.TestCase):
             node_type="text_generation", output_contract="text,min=1,max=1", readiness="needs_profile"))
         self.assertIn("PROFILE_UNCONFIRMED", [item["code"] for item in result["reasons"]])
 
+    def test_avatar_image_port_accepts_generation_and_supported_layer_models(self):
+        from model_capabilities import ModelCapabilityRegistry
+        from studio_model_selection import compile_catalog_options
+
+        models = ["laohu-image-nb-3", "laohu-image-nb-3-lowprice",
+                  "laohu-image-nb-3-layer-decomposition", "laohu-image-nb-3-layer-decomposition-lowprice"]
+        catalog = ModelCapabilityRegistry(ROOT).build_catalog([
+            {"id": "ai-money", "enabled": True, "image_models": models},
+        ])
+        options = compile_catalog_options(catalog)
+        options.append(option(operation="layer_decomposition"))
+        selected = smm.select_options_for_slot(options, "live2d", "image", settings_canvas=True)
+        self.assertEqual({item["catalog_model_id"] for item in selected["options"]}, set(models))
+
+    def test_whisper_is_offered_for_the_hypit_settings_canvas(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        whisper = option(node_type="text_generation", operation="transcription", catalog_model_id="whisper-1",
+                         connection_id="ai-money", output_contract="text,min=1,max=1",
+                         inputs={"reference_audio": {"media_type": "audio", "min": 1, "max": 1}})
+        other = {**whisper, "option_id": "opt-other", "catalog_model_id": "mai-transcribe-2.5"}
+        app = FastAPI()
+        app.include_router(smm.create_module_models_router(lambda: {"options": [whisper, other]}))
+        with TestClient(app, client=("127.0.0.1", 50000)) as client:
+            response = client.get("/api/studio/model-options", params={"module_id": "hypit", "slot_id": "text"})
+        response.raise_for_status()
+        self.assertEqual(response.json()["options"], [whisper])
+        self.assertFalse(smm.validate_slot_binding("hypit", "text", whisper)["valid"])
+
     def test_operation_allowlist_is_enforced_when_declared(self):
         slot = dict(smm.slot_descriptor("hypit", "image"))
         slot["allowed_operations"] = ["text_to_image"]

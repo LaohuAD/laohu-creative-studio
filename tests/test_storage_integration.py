@@ -504,6 +504,18 @@ class StorageIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response["item"]["name"], "新名称.png")
         self.assertEqual(response["item"]["url"], self.storage.result_url(result["id"]))
 
+    async def test_temporary_count_matches_visible_records_without_opening_media(self):
+        first = self.storage.store_material_bytes(b"one", "one.png", scope="temporary")
+        self.storage.store_material_bytes(b"two", "two.png", scope="temporary")
+        self.storage.add_material_scope(first["id"], "asset")
+        client = TestClient(main.app)
+        with patch.object(main, "material_public_item", side_effect=AssertionError("no file reads for count")):
+            response = client.get("/api/local-assets?view=count")
+            self.assertEqual(response.json(), {"count": 1})
+        full = client.get("/api/local-assets").json()
+        self.assertEqual(len(full["items"]), 1)
+        self.assertEqual(full["tree"]["count"], 1)
+
     async def test_material_route_reads_file_from_index(self):
         item = self.storage.store_material_bytes(b"image", "人物.png")
 
@@ -757,6 +769,81 @@ class StorageIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(loaded["connections"], connections)
         ai_app = next(node for node in loaded["nodes"] if node["id"] == "ai-app")
         self.assertEqual(ai_app["inputNodeIds"], ["material-b", "result-group", "material-a"])
+
+    async def test_saved_canvas_number_drives_music_cover_avatar_and_motion_without_generation(self):
+        from fastapi import FastAPI
+        from PIL import Image
+        from studio_connection import create_connection_router
+        from studio_project_media import ProjectMedia, create_project_media_router
+        from studio_motion import MotionWorkbenches, create_motion_router
+        from studio_live2d import Live2DStore, create_live2d_router
+        from studio_music import StudioMusicStore
+
+        projects = StudioProjectStore(self.root, main.STUDIO_CANVAS_ADAPTER)
+        motion = MotionWorkbenches(projects, self.storage)
+        self.addCleanup(motion.close)
+        library = ProjectMedia(self.storage, projects, motion, canvas_lock=main.CANVAS_LOCK)
+        app = FastAPI()
+        app.include_router(create_project_media_router(library))
+        app.include_router(create_connection_router(projects.get, projects.connection_snapshot))
+        app.include_router(create_motion_router(motion))
+        app.include_router(create_live2d_router(Live2DStore(projects, self.storage)))
+        app.include_router(StudioMusicStore(projects, main.studio_article_resolve_media).router())
+        client = self.enterContext(TestClient(app, client=("127.0.0.1", 32100)))
+        image = io.BytesIO()
+        Image.new("RGB", (96, 128)).save(image, format="PNG")
+        original = self.storage.store_material_bytes(image.getvalue(), "原图.png")
+        canvas = main.new_canvas("来源")
+        canvas["nodes"] = [{"id": "a", "type": "smart-material", "displayNumber": 12,
+                            "images": [{"kind": "image", "materialId": original["id"], "url": original["url"]}]}]
+        main.save_canvas(canvas)
+
+        def resolve(module):
+            pid = projects.create(module, "同名作品")["id"]
+            ctx = client.get(f"/api/studio/projects/{pid}/agent-context?module={module}").json()
+            path = ctx["routes"]["resolve_canvas_media"].removeprefix("POST ")
+            preview = client.post(path, json={"canvas_id": canvas["id"], "selections": [{"node_number": 12}]})
+            preview.raise_for_status()
+            self.assertEqual(preview.json()["revision"], ctx["project"]["revision"])
+            return pid, preview.json()["items"][0], ctx["project"]["revision"]
+
+        song, item, revision = resolve("music")
+        url = f"/api/studio/music/{song}"
+        saved = client.put(url, json={"expected_revision": revision, "cover_refs": [item["reference"]]}).json()
+        cover = next(row["id"] for row in saved["cover_variants"] if row["asset_id"] == original["id"])
+        client.put(url, json={"expected_revision": saved["revision"], "selected_cover_variant_id": cover}).raise_for_status()
+        self.assertEqual(client.get(url).json()["selected_cover_variant_id"], cover)
+        avatar, item, revision = resolve("live2d")
+        url = f"/api/studio/live2d/{avatar}"
+        client.put(url, json={"expected_revision": revision, "source_id": item["media_id"]}).raise_for_status()
+        self.assertEqual(client.get(url).json()["live2d"]["source_id"], original["id"])
+        film, item, _ = resolve("motion")
+        imported = client.post(f"/api/studio/motion/projects/{film}/inputs", json=item["reference"])
+        imported.raise_for_status()
+        self.assertTrue((projects.motion_dir / film / imported.json()["file"]).samefile(self.storage.material_path(original["id"])))
+        self.assertFalse(library.links.exists())
+        self.assertEqual(self.storage.list_runs(), [])
+
+    async def test_meta_poll_reuses_unchanged_file_and_observes_external_replace_and_delete(self):
+        path = self.canvas_dir / "poll.json"
+        data = {"id": "poll", "kind": "smart", "revision": 1, "title": "标题甲"}
+        path.write_text(json.dumps(data))
+        def load(canvas_id):
+            return json.loads(path.read_text())
+        with patch.object(main, "load_canvas", side_effect=load) as reader:
+            first = await main.get_canvas_meta("poll")
+            first["title"] = "调用方修改"
+            self.assertEqual((await main.get_canvas_meta("poll"))["title"], "标题甲")
+            self.assertEqual(reader.call_count, 1)
+            replacement = path.with_suffix(".tmp")
+            replacement.write_text(json.dumps(dict(data, title="标题乙", revision=2)))
+            replacement.replace(path)
+            self.assertEqual((await main.get_canvas_meta("poll"))["revision"], 2)
+            self.assertEqual(reader.call_count, 2)
+            path.unlink()
+            with self.assertRaises(HTTPException) as caught:
+                await main.get_canvas_meta("poll")
+            self.assertEqual(caught.exception.status_code, 404)
 
     async def test_new_canvas_starts_at_revision_one_and_successful_save_increments_once(self):
         canvas = main.new_canvas("版本画布", kind="smart")

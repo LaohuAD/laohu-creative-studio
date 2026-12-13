@@ -1,0 +1,71 @@
+{
+  "head": {
+    "title": ["头部 3D 姿态与四角合成", "Head 3D Pose & Corners"],
+    "items": {
+      "angleX": ["角度 X (左右转)", "Angle X (Yaw)", -30, 30],
+      "angleY": ["角度 Y (上下抬)", "Angle Y (Pitch)", -30, 30],
+      "angleZ": ["角度 Z (歪头轴)", "Angle Z (Roll)", -30, 30]
+    }
+  },
+  "eyes": {
+    "title": ["眼部与视线", "Eyes & Gaze"],
+    "items": {
+      "eyeLOpen": ["左眼开合", "Left Eye Open", 0, 1.25],
+      "eyeROpen": ["右眼开合", "Right Eye Open", 0, 1.25],
+      "eyeBallX": ["视线水平 X", "Gaze X", -1, 1],
+      "eyeBallY": ["视线垂直 Y", "Gaze Y", -1, 1],
+      "eyeLSmile": ["左眼笑弧", "Left Eye Smile", 0, 1],
+      "eyeRSmile": ["右眼笑弧", "Right Eye Smile", 0, 1]
+    }
+  },
+  "face": {
+    "title": ["眉眼微表情与口型", "Brows, Mouth & Cheeks"],
+    "items": {
+      "mouthOpenY": ["张口幅度", "Mouth Open", 0, 1],
+      "mouthForm": ["嘴角微笑", "Mouth Form", -1, 1],
+      "browLY": ["左眉高度", "Left Brow Y", -1, 1],
+      "browRY": ["右眉高度", "Right Brow Y", -1, 1],
+      "cheekPuff": ["鼓腮变形", "Cheek Puff", 0, 1],
+      "cheekBlush": ["脸颊红晕", "Cheek Blush", 0, 1]
+    }
+  },
+  "advanced": {
+    "title": ["精细眉角与元音口型", "Advanced Brows & Vowels"],
+    "items": {
+      "browLAngle": ["左眉倾角", "Left Brow Angle", -1, 1],
+      "browRAngle": ["右眉倾角", "Right Brow Angle", -1, 1],
+      "mouthFunnel": ["O 型圆嘴", "Mouth Funnel (O)", 0, 1],
+      "mouthPucker": ["U 型嘟嘴", "Mouth Pucker (U)", 0, 1],
+      "eyeSparkle": ["瞳孔星芒高光", "Eye Sparkle", 0, 1],
+      "browLForm": ["左眉弧度", "Left brow shape", -1, 1],
+      "browRForm": ["右眉弧度", "Right brow shape", -1, 1],
+      "mouthX": ["嘴部左右", "Mouth shift", -1, 1]
+    }
+  },
+  "body": {
+    "title": ["身体、双臂与呼吸", "Body, Arms & Breathing"],
+    "items": {
+      "bodyAngleX": ["身体左右摆", "Body Yaw X", -15, 15],
+      "bodyAngleY": ["身体前后仰", "Body Pitch Y", -10, 10],
+      "bodyAngleZ": ["身体倾角", "Body Roll Z", -12, 12],
+      "bodyPosY": ["上下浮动 (Y)", "Vertical Float Y", -1, 1],
+      "armL": ["左臂摆动", "Left Arm Sway", -1, 1],
+      "armR": ["右臂摆动", "Right Arm Sway", -1, 1],
+      "breath": ["胸廓呼吸", "Breathing", 0, 1],
+      "elbowL": ["左肘弯曲", "Left elbow", -1, 1],
+      "elbowR": ["右肘弯曲", "Right elbow", -1, 1],
+      "wristL": ["左腕转动", "Left wrist", -1, 1],
+      "wristR": ["右腕转动", "Right wrist", -1, 1]
+    }
+  },
+  "physics": {
+    "title": ["物理参数", "Physics"],
+    "items": {
+      "physicsStrength": ["物理惯性强度", "Physics strength", 0, 2],
+      "hairStiffness": ["发丝回弹刚度", "Hair stiffness", 0.4, 1.8],
+      "airDamping": ["空气阻尼", "Air damping", 0.4, 1.5],
+      "eyeJellyStrength": ["瞳孔回弹", "Eye recoil", 0, 2],
+      "wind": ["风力", "Wind", 0, 2]
+    }
+  }
+}

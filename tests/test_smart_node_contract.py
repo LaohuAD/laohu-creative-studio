@@ -691,7 +691,9 @@ const input=()=>({files:[{kind:'audio'}],dataset:{rhFieldUpload:'2::audio',rhFie
         video = source[source.index("function renderApiVideoParams"):source.index("function renderApiAudioParams")]
         audio = source[source.index("function renderApiAudioParams"):source.index("function renderVolcengineParams")]
 
-        self.assertIn("renderCapabilityModelPicker(selection, descriptor)", image)
+        self.assertIn("renderCapabilityModelPicker(pickerSelection, descriptor, selection)", image)
+        self.assertIn("applyCapabilityPickerSelection(settings, descriptor, selection)", image)
+        self.assertNotIn("applyCapabilityPickerSelection(settings, descriptor, pickerSelection)", image)
         self.assertIn("renderCapabilityModelPicker(selection, descriptor)", video)
         self.assertIn("renderCapabilityModelPicker(selection, descriptor)", audio)
         self.assertIn("region: data.region || ''", source)
@@ -1262,7 +1264,7 @@ console.log(JSON.stringify(c.createTextGenerationRequest(
   [
     {kind:'image',url:'/assets/a.png'},
     {kind:'video',url:'/assets/b.mp4'},
-    {kind:'audio',url:'/assets/c.mp3'}
+    {kind:'audio',url:'/assets/c.mp3',role:'image_1'}
   ]
 )));
 """
@@ -1277,8 +1279,8 @@ console.log(JSON.stringify(c.createTextGenerationRequest(
     def test_canvas_preflight_request_keeps_runtime_payload_and_minimal_graph(self):
         script = """
 const c=require('./static/js/smart-node-contract.js');
-const source={id:'material-1',type:c.NODE_TYPES.material};
-const target={id:'generator-1',type:c.NODE_TYPES.imageGenerator};
+const source={id:'material-1',type:c.NODE_TYPES.material,images:[{url:'unused-original'}]};
+const target={id:'generator-1',type:c.NODE_TYPES.imageGenerator,resultVersions:[{id:'unused-version'}],creationTasks:[{}]};
 const request=c.createCanvasPreflightRequest({
   node:target,
   canvasId:'canvas-1',
@@ -1318,6 +1320,7 @@ console.log(JSON.stringify(request));
         self.assertEqual(data["input_metadata"]["reference"][0]["width"], 512)
         self.assertEqual(data["parameters"], {"resolution": "1k", "aspect_ratio": "1:1"})
         self.assertEqual([node["id"] for node in data["nodes"]], ["material-1", "generator-1"])
+        self.assertTrue(all(set(node) == {"id", "type"} for node in data["nodes"]))
         self.assertEqual([connection["id"] for connection in data["connections"]], ["input-1"])
 
     def test_canvas_preflight_collects_input_metadata_before_submission(self):
@@ -1571,11 +1574,13 @@ console.log(JSON.stringify(request));
     def test_canvas_pan_uses_a_composited_transform_without_rerendering_nodes(self):
         source = (ROOT / "static/js/smart-canvas.js").read_text(encoding="utf-8")
         viewport = source[source.index("function applyViewport"):source.index("function screenToWorld")]
-        mousemove = source[source.index("window.onmousemove"):source.index("window.onmouseup")]
-        pan = mousemove[mousemove.index("if(panState)"):mousemove.index("if(!dragState)")]
+        pan = source[source.index("function moveCanvasPan"):source.index("function endCanvasPan")]
 
         self.assertIn("translate3d", viewport)
         self.assertIn("applyViewport()", pan)
+        self.assertIn("if(!panState) applyViewportTransform()", viewport)
+        self.assertIn("const moving=viewportGestureActive()", viewport)
+        self.assertIn("panState || smartMinimapDrag || wheelZoomTimer || focusMotion", viewport)
         self.assertNotIn("render()", pan)
 
     def test_space_left_drag_temporarily_pans_over_every_canvas_control_without_clicking_it(self):
@@ -1594,7 +1599,7 @@ console.log(JSON.stringify(request));
         self.assertIn("isSpacePanKeyDown", behavior)
         self.assertIn("event.preventDefault()", behavior)
         self.assertIn("event.stopImmediatePropagation", behavior)
-        self.assertIn("spacePan:true", behavior)
+        self.assertIn("startCanvasPan(event,true)", behavior)
         self.assertIn("function moveSpaceCanvasPan", behavior)
         self.assertIn("function finishSpaceCanvasPan", behavior)
         self.assertIn("function suppressSpaceCanvasPanClick", behavior)
@@ -2096,6 +2101,24 @@ console.log(JSON.stringify(c.migrateLegacyCanvas(nodes,[]).nodes));
         migrated = run_node(script)
 
         self.assertEqual([node["type"] for node in migrated], ["smart-prompt", "smart-loop", "smart-group", "smart-minimax"])
+
+    def test_input_cycles_pinned_versions_and_legacy_compare_sides(self):
+        data = run_node("""
+const c=require('./static/js/smart-node-contract.js');
+const graph=[{from:'a',to:'b',kind:'input'},{from:'b',to:'c',kind:'flow'},{from:'c',to:'a',kind:'story'}];
+const link={from:'new',to:'app',kind:'input',sourceVersionId:'legacy:old',sourceMediaKey:'node:old:0',targetFieldKey:'7::image'};
+const refs=[{nodeId:'new',imageIndex:0,inputSourceVersionId:'legacy:old',kind:'image',url:'/old'}];
+const sides=c.imageCompareSlots([{from:'skip',to:'cmp',kind:'story'},{from:'legacy',to:'cmp'},
+    {from:'explicit',to:'cmp',targetFieldKey:'left'}],'cmp');
+console.log(JSON.stringify({
+  cycle:c.wouldCreateInputCycle(graph,'c','a'),ok:c.wouldCreateInputCycle(graph,'a','c'),
+  left:sides.left.from,right:sides.right.from,
+  binding:c.runningHubBindingsFromConnections('app',[{nodeId:'7',fieldName:'image',fieldType:'IMAGE'}],refs,[link]),
+  stale:c.matchesConnectionMedia({...link,sourceVersionId:'legacy:other'},refs[0])
+}));
+""")
+        self.assertEqual(data, {"cycle": True, "ok": False, "left": "explicit", "right": "legacy",
+                                "binding": {"7::image": "node:new:0"}, "stale": False})
 
     def test_image_compare_tool_assigns_stable_left_and_right_inputs(self):
         script = """
@@ -2832,10 +2855,12 @@ console.log(JSON.stringify([smartLogDiagnostic(log,'canvas_1'), smartLogDiagnost
         self.assertIn("const nodeEl = event.target?.closest?.('.image-node')", source)
         self.assertIn("nodeEl?.querySelectorAll('.node-head,.smart-node-floating-menu,.smart-popover", focus)
         self.assertIn("[data-smart-node-id=", focus)
-        self.assertIn("const targetScale = Math.max(0.35", focus)
-        self.assertIn("cubic-bezier(.22,1,.36,1)", css)
+        self.assertIn("const targetScale = safeScale(fitScale)", focus)
+        self.assertIn("requestAnimationFrame(drawViewportFrame)", focus)
+        self.assertNotIn("smart-focus-transition", css)
+        self.assertIn("scheduleViewportSave()", source[source.index("function drawViewportFrame"):source.index("function screenToWorld")])
         self.assertIn('data-i18n="smart.shortcutFocusNode"', html)
-        self.assertIn('"smart.shortcutFocusNode": { zh: "聚焦并放大任意画布节点", en: "Center and enlarge any canvas node" }', i18n)
+        self.assertIn('"smart.shortcutFocusNode": { zh: "聚焦节点并适配窗口，滚轮可随时接管缩放", en: "Fit a node in view. Scroll to take over zooming." }', i18n)
         shift_drag = html.index('鼠标位于节点上时拖出连线')
         shift_focus = html.index('data-i18n="smart.shortcutFocusNode"')
         plain_double_click = html.index('预览素材、聚焦执行节点或在空白处打开快捷菜单')
@@ -2918,6 +2943,7 @@ console.log(JSON.stringify([smartLogDiagnostic(log,'canvas_1'), smartLogDiagnost
         self.assertIn("video[data-inline-video-active=\"1\"]", source)
         self.assertIn("smartVideoPlayerHtml", source)
         self.assertIn(".media-video-card.is-playing.is-control-suppressed .smart-video-play", css)
+        self.assertIn(".shell.panning .world video[data-inline-video-active]::-webkit-media-controls", css)
         self.assertIn(".media-video-card.is-playing:not(.is-control-suppressed):hover .smart-video-play", css)
         self.assertIn(".smart-video-play.is-playing::before", css)
         self.assertIn(":not(.smart-video-play)", polish)
@@ -3044,7 +3070,7 @@ console.log(JSON.stringify({
         self.assertIn("let shiftNodeClickCandidate = null", source)
         self.assertIn("let lastShiftConnectionDragAt = 0", source)
         self.assertIn("previous.nodeId === hit.nodeId", handler)
-        self.assertIn("Date.now() - previous.at <= 420", handler)
+        self.assertIn("Date.now() - previous.at <= SHIFT_DOUBLE_CLICK_MS", handler)
         self.assertIn("portDragState.shiftNodeClick = event.button===0", handler)
         self.assertIn("portDragState.shiftNodeDoubleClick = Boolean(isDoubleClick)", handler)
         self.assertIn("drag.shiftNodeDoubleClick && !drag.moved", finish)
@@ -3508,7 +3534,7 @@ console.log(JSON.stringify(c.reconcileRunningHubInputBindings(fields,refs,{
         self.assertNotIn("classList.toggle('composer-side'", position)
         self.assertIn("classList.remove('composer-side'", position)
         self.assertIn("--ai-app-param-list-max-height", position)
-        self.assertIn("shell.clientHeight - bottom", position)
+        self.assertIn("(size?.height ?? shell.clientHeight) - bottom", position)
 
     def test_runninghub_connection_bindings_keep_each_media_item_and_field_stable(self):
         script = """
@@ -3749,7 +3775,8 @@ console.log(JSON.stringify({explicit,resolved}));
             ("function renderApiAudioParams", "function renderVolcengineParams"),
         ):
             renderer = source[source.index(renderer_name):source.index(next_name)]
-            self.assertIn("renderCapabilityModelPicker(selection, descriptor)", renderer)
+            args = "pickerSelection, descriptor, selection" if renderer_name == "function renderApiParams" else "selection, descriptor"
+            self.assertIn(f"renderCapabilityModelPicker({args})", renderer)
             self.assertNotIn("renderCapabilityVariantControl", renderer)
         video_renderer = source[
             source.index("function renderApiVideoParams"):
@@ -3986,7 +4013,8 @@ console.log(JSON.stringify({
         self.assertIn("lineImagesFor(node)", pruning)
         self.assertIn("token.remove()", pruning)
         self.assertIn("pruneDisconnectedMentionTokensForAllNodes()", disconnect)
-        self.assertIn("pruneDisconnectedMentionTokensForAllNodes()", erase)
+        self.assertIn("removeCanvasConnections(new Set(indices))", disconnect)
+        self.assertIn("removeCanvasConnections(new Set(connectionEraseState.indices", erase)
         composer_update = source[
             source.index("function updateComposer"):
             source.index("function inputThumbLabel")

@@ -13,17 +13,31 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from canvas_core.json_store import DataFileError
+from studio_music_mv import (
+    TIMED_LYRIC_MAX_ROWS,
+    attach_music_mv_routes,
+    build_mv_import_snapshot,
+    mv_summary,
+    update_variant_timed_lyrics,
+)
 from studio_projects import StudioProjectConflict, StudioProjectNotFound, StudioProjectStore, _clean_project_id, _guard_local_write
 
 
 MAX_TEXT_BYTES = 2 * 1024 * 1024
 ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 SCORE_FORMATS = {"abc", "musicxml", "midi"}
-TIMED_LYRIC_MAX_ROWS = 5000
+OPTIONAL_SOURCE_FIELDS = ("controlled_lyrics", "exclude_prompt")
+BASE_SOURCE_FIELDS = ("title", "lyrics", "style_prompt", "notes", "cover_prompt")
+TEXT_FIELDS = BASE_SOURCE_FIELDS + OPTIONAL_SOURCE_FIELDS
+
+
+def _source_text(music: Mapping[str, Any]) -> dict[str, str]:
+    return {key: str(music.get(key) or "") for key in TEXT_FIELDS
+            if key not in OPTIONAL_SOURCE_FIELDS or music.get(key)}
 
 
 def music_source_sha256(music: Mapping[str, Any]) -> str:
-    source = {key: str(music.get(key) or "") for key in ("title", "lyrics", "style_prompt", "notes", "cover_prompt")}
+    source = _source_text(music)
     if "selected_score_ref_id" in music:
         source["selected_score_ref_id"] = music["selected_score_ref_id"]
     source["score_refs"] = copy.deepcopy(music.get("score_refs") or [])
@@ -46,6 +60,7 @@ class MusicReferenceInput(BaseModel):
 
 class TimedLyricInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    id: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,160}$")
     start: float = Field(ge=0, le=86400)
     end: Optional[float] = Field(default=None, ge=0, le=86400)
     text: str = Field(min_length=1, max_length=2000)
@@ -70,7 +85,9 @@ class MusicPutRequest(BaseModel):
     selected_score_ref_id: Optional[str] = None
     title: Optional[str] = None
     lyrics: Optional[str] = None
+    controlled_lyrics: Optional[str] = None
     style_prompt: Optional[str] = None
+    exclude_prompt: Optional[str] = None
     notes: Optional[str] = None
     cover_prompt: Optional[str] = None
     title_candidates: Optional[dict[str, TitleCandidateInput]] = None
@@ -174,7 +191,11 @@ class StudioMusicStore:
         project_id = _clean_project_id(project_id)
         with self.project_store.lock:
             record = self.project_store.read_music_record(project_id)
-            music = copy.deepcopy(self._music(record))
+            raw_music = self._music(record)
+            music = copy.deepcopy({key: value for key, value in raw_music.items() if key != "mv"})
+            for key in OPTIONAL_SOURCE_FIELDS:
+                music[key] = str(music.get(key) or "")
+            music["mv_summary"] = mv_summary(raw_music)
             music["revision"] = max(1, int(record.get("revision") or 1))
             music["updated_at"] = int(record.get("updated_at") or 0)
             music["project_id"] = project_id
@@ -191,15 +212,15 @@ class StudioMusicStore:
     @staticmethod
     def _field_versions(music):
         # Legacy full snapshots remain untouched. Project only real per-field changes.
-        fields = ("title", "lyrics", "style_prompt", "notes")
+        result = {field: [] for field in TEXT_FIELDS}
         if isinstance(music.get("field_versions"), dict):
-            return copy.deepcopy(music["field_versions"])
-        result = {field: [] for field in fields}
+            result.update(copy.deepcopy(music["field_versions"]))
+            return result
         snapshots = list(music.get("source_versions") or []) + [music]
         if music.get("title_candidates"):
             snapshots = list(music["title_candidates"].values()) + snapshots
         for snapshot in snapshots:
-            for field in fields:
+            for field in TEXT_FIELDS:
                 value = snapshot.get(field)
                 if not isinstance(value, str) or not value.strip():
                     continue
@@ -212,7 +233,7 @@ class StudioMusicStore:
         return result
 
     def restore(self, project_id, field, version_id, expected_revision):
-        if field not in {"title", "lyrics", "style_prompt", "notes"}:
+        if field not in TEXT_FIELDS:
             raise HTTPException(400, "未知音乐内容类型")
         with self.project_store.lock:
             current = self.get(project_id)
@@ -233,7 +254,7 @@ class StudioMusicStore:
 
     @staticmethod
     def _snapshot(music: Mapping[str, Any], *, source_hash: str = "", accepted_revision: int = 0) -> dict[str, Any]:
-        value = {key: str(music.get(key) or "") for key in ("title", "lyrics", "style_prompt", "notes", "cover_prompt")}
+        value = _source_text(music)
         if "selected_score_ref_id" in music:
             value["selected_score_ref_id"] = music["selected_score_ref_id"]
         value["reference_audio_refs"] = copy.deepcopy(music.get("reference_audio_refs") or [])
@@ -390,11 +411,11 @@ class StudioMusicStore:
             music = copy.deepcopy(self._music(record))
             fields = payload.model_fields_set
             music["field_versions"] = self._field_versions(music)
-            if payload.archive_fields is not None and any(f not in {"title", "lyrics", "style_prompt", "notes", "scores"} for f in payload.archive_fields):
+            if payload.archive_fields is not None and any(f not in (*TEXT_FIELDS, "scores") for f in payload.archive_fields):
                 raise HTTPException(400, "未知归档字段")
             if "title" in fields and "selected_title_candidate_id" not in fields:
                 music["selected_title_candidate_id"] = None
-            for key in ("title", "lyrics", "style_prompt", "notes", "cover_prompt"):
+            for key in TEXT_FIELDS:
                 if key in fields:
                     value = getattr(payload, key)
                     value = str(value or "")
@@ -468,7 +489,7 @@ class StudioMusicStore:
                     variant = by_id.get(variant_id)
                     if variant is None:
                         raise HTTPException(400, f"歌曲版本不存在：{variant_id}")
-                    serialized = [row.model_dump() for row in rows]
+                    serialized = [row.model_dump(exclude={"id"} if row.id is None else None) for row in rows]
                     if len(serialized) > TIMED_LYRIC_MAX_ROWS:
                         raise HTTPException(413, "歌词时间轴项目过多")
                     prior_start = -1.0
@@ -476,7 +497,7 @@ class StudioMusicStore:
                         if row["start"] < prior_start or (row["end"] is not None and row["end"] < row["start"]):
                             raise HTTPException(400, "歌词时间轴必须按开始时间递增，结束时间不能早于开始时间")
                         prior_start = row["start"]
-                    variant["timed_lyrics"] = serialized
+                    update_variant_timed_lyrics(music, variant, serialized)
 
             if "selected_score_ref_id" in fields:
                 selected = payload.selected_score_ref_id
@@ -512,7 +533,7 @@ class StudioMusicStore:
                     music["selected_score_ref_id"] = added["id"]
                     del music["score_drafts"][ref_id]
             if payload.archive:
-                for field in ("title", "lyrics", "style_prompt", "notes"):
+                for field in TEXT_FIELDS:
                     if field not in archive_fields and not (field == "title" and "selected_title_candidate_id" in fields):
                         continue
                     value = str(music.get(field) or "")
@@ -609,6 +630,9 @@ class StudioMusicStore:
             record["updated_at"] = int(time.time() * 1000)
             self.project_store.write_music_record(record)
 
+    def build_mv_import_snapshot(self, project_id: str, args: Mapping[str, Any]) -> dict[str, Any]:
+        return build_mv_import_snapshot(self, project_id, args)
+
     def router(self, *, submit_generation: Callable[..., Any] | None = None,
                get_generation: Callable[..., Any] | None = None,
                list_generations: Callable[..., Any] | None = None) -> APIRouter:
@@ -672,6 +696,7 @@ class StudioMusicStore:
                 raise HTTPException(404, "音乐生成任务不存在")
             return {"generation": dict(value), "music": self.get(project_id)}
 
+        attach_music_mv_routes(router, self)
         return router
 
 

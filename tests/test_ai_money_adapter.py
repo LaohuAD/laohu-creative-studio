@@ -504,6 +504,41 @@ class AiMoneyAdapterTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTest
             "direction": "left",
         })
 
+    def test_suno_music_outputs_keep_legacy_urls_and_ignore_non_audio_fields(self):
+        url = "https://cdn.example/a.mp3"
+        for raw in ({"result_url": url}, {"data": {"result": {"audio_urls": [url]}}},
+                    {"result": {"music": [{"audio_url": url}]}}):
+            self.assertEqual(main.ai_money_suno_output_urls(raw), [url])
+        self.assertEqual(main.ai_money_suno_output_urls({"result": {"music": [
+            None, {"video_url": url, "url": url}, {"audio_url": {"url": url}},
+        ]}}), [])
+
+    async def test_suno_polls_for_all_tracks_and_saves_each_once(self):
+        first, second = "https://cdn.example/a.mp3", "https://cdn.example/b.mp3"
+        def receipt(status, tracks):
+            return main.httpx.Response(200, request=main.httpx.Request("GET", "https://example.invalid"),
+                                       json={"data": {"status": status, "task_id": "test-task",
+                                                      "result": {"music": tracks}}})
+        with patch.object(main.httpx, "AsyncClient") as factory, \
+                patch.object(main, "provider_env_key_value", return_value="fake"), \
+                patch.object(main, "api_headers", return_value={}), \
+                patch.object(main.asyncio, "sleep", new_callable=AsyncMock), \
+                patch.object(main, "save_remote_audio_to_output", new_callable=AsyncMock) as save:
+            client = factory.return_value.__aenter__.return_value
+            client.post = AsyncMock(return_value=receipt("pending", []))
+            client.get = AsyncMock(side_effect=[
+                receipt("processing", [{"audio_url": first}]),
+                receipt("completed", [{"audio_url": first, "image_url": "https://cdn.example/art.jpg"},
+                                      {"audio_url": second}, {"audio_url": first}]),
+            ])
+            save.side_effect = ["/output/a.mp3", "/output/b.mp3"]
+            result = await main.generate_ai_money_audio({"id": "ai-money"}, "suno-generation", "test")
+            client.post.assert_awaited_once()
+            self.assertEqual(client.get.await_count, 2)
+            self.assertEqual([item.args[0] for item in save.await_args_list], [first, second])
+            self.assertEqual(result["audios"], ["/output/a.mp3", "/output/b.mp3"])
+            self.assertEqual(result["task_id"], "test-task")
+
     def test_suno_request_body_uses_public_task_identity(self):
         body = main.ai_money_suno_request_body(
             "suno-extend",

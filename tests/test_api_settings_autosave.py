@@ -130,7 +130,7 @@ function createHarness() {
         if (method === 'GET' && url === '/api/providers') {
             return Promise.resolve(response({ providers: initialProviders.map(item => ({ ...item })) }));
         }
-        if (method === 'GET' && url === '/api/model-capabilities') {
+        if (method === 'GET' && url === '/api/model-capabilities?view=settings') {
             return Promise.resolve(response({ providers: [] }));
         }
         if (method === 'PUT' && url === '/api/providers') {
@@ -152,6 +152,9 @@ function createHarness() {
         BroadcastChannel: class { postMessage() {} },
         StudioDialog: { alert: async () => {}, confirm: async () => true, prompt: async () => null },
         URL,
+        URLSearchParams,
+        location: { search: '' },
+        queueMicrotask,
         FormData,
         setTimeout,
         clearTimeout,
@@ -214,8 +217,8 @@ async function testDomContentLoadedStartupIsIdempotent() {
     await Promise.all([h.context.startApiSettings(), h.context.startApiSettings()]);
     assert.strictEqual(h.getCalls.filter(url => url === '/api/providers').length, 1,
         'providers are read once at DOMContentLoaded');
-    assert.strictEqual(h.getCalls.filter(url => url === '/api/model-capabilities').length, 1,
-        'the shared capability catalog is read once at DOMContentLoaded');
+    assert.strictEqual(h.getCalls.filter(url => url === '/api/model-capabilities?view=settings').length, 1,
+        'the settings projection is read once during startup');
     assert.strictEqual(h.document.getElementById('settingsContent').dataset.apiStartup, undefined,
         'settings become editable after startup reads finish');
 }

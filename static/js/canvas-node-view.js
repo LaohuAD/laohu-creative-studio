@@ -36,22 +36,40 @@
         }
         return {markup,bind,start};
     }
-    function layoutOverlays(root,scale,screenWidth){
-        const inverse=1/Math.max(.01,scale);
-        root.querySelectorAll('.image-node.creation-node').forEach(el=>{
+    function layoutOverlays(root,scale,screenWidth,{selectedOnly=false, elements=null}={}){
+        const screenInverse=1/Math.max(.01,scale);
+        const selector='.image-node.creation-node'+(selectedOnly?'.selected':'');
+        const headers=[],toolbars=[];
+        // Collect widths before writes. A read after each header change forces one layout per node.
+        for(const el of elements || root.querySelectorAll(selector)){
+            if(elements && !el.matches(selector)) continue;
             const head=el.querySelector(':scope > .node-head');
-            if(head){
-                const width=Math.min(Math.max(60,el.offsetWidth*scale),Math.max(280,screenWidth-28),760);
-                Object.assign(head.style,{width:width+'px',left:(el.offsetWidth-width*inverse)/2+'px',top:-30*inverse+'px',height:'24px',minHeight:'24px',transform:`scale(${inverse})`,transformOrigin:'0 0'});
+            if(!head) continue;
+            const nodeWidth=el.offsetWidth;
+            const width=Math.min(Math.max(60,nodeWidth*scale),Math.max(280,screenWidth-28),760);
+            const selected=el.classList.contains('selected');
+            // At overview scale a fixed 60px title can cover several neighbours.
+            // Keep controls at screen size, but fit passive labels to their card.
+            const inverse=selected || head.querySelector('.node-title-editor')
+                ? screenInverse : Math.min(screenInverse,Math.max(1,nodeWidth/60),5);
+            headers.push({head,nodeWidth,width,inverse});
+            if(selected){
                 const actions=head.querySelector('.node-actions');
-                if(actions&&el.classList.contains('selected')){
-                    actions.style.width='max-content';actions.style.maxWidth=Math.max(280,screenWidth-28)+'px';
-                    const w=actions.offsetWidth,headRect=head.getBoundingClientRect();
-                    const ideal=headRect.left+width/2-w/2;
-                    actions.style.left=(Math.max(14,Math.min(ideal,screenWidth-w-14))-headRect.left)+'px';
-                }
+                if(actions) toolbars.push({head,actions,width});
             }
-        });
+        }
+        for(const {head,nodeWidth,width,inverse} of headers){
+            Object.assign(head.style,{width:width+'px',left:(nodeWidth-width*inverse)/2+'px',top:-30*inverse+'px',height:'24px',minHeight:'24px',transform:`scale(${inverse})`,transformOrigin:'0 0'});
+        }
+        for(const {actions} of toolbars){
+            actions.style.width='max-content';
+            actions.style.maxWidth=Math.max(280,screenWidth-28)+'px';
+        }
+        for(const item of toolbars){
+            const w=item.actions.offsetWidth, x=item.head.getBoundingClientRect().left;
+            item.left=Math.max(14,Math.min(x+item.width/2-w/2,screenWidth-w-14))-x;
+        }
+        for(const {actions,left} of toolbars) actions.style.left=left+'px';
     }
     // 世界坐标宫格：保留原布局，只把中心就近吸附到一个或多个格子的中心。
     function alignToGrid(items, obstacles=[], {width=316,height=194,gapX=80,gapY=72}={}){

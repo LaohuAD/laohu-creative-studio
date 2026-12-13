@@ -794,6 +794,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         fixture["article_body_edit_conflict_once"] = False
         fixture["requests"] = []
         self.navigate("/static/article.html?id=article-fixture")
+        self.click_element("#articleRailToggle")
         self.wait_for("document.querySelector('#articlePreviewFrame')?.dataset.loadedPreviewKey", "正文编辑样例未加载")
         self.click_element("#articleCompareTab")
         self.wait_for("document.querySelector('#articleCompareLeftFrame')?.contentDocument?.body?.innerText.includes('双击后可以更改')", "当前正文没有进入左栏")
@@ -863,6 +864,37 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         path.write_bytes(base64.b64decode(encoded))
         return path
 
+    def test_sidebar_and_phone_width_keep_live_preview(self):
+        self.navigate("/static/article.html?id=article-fixture")
+        self.cdp("Emulation.setDeviceMetricsOverride", {"width":1280,"height":720,"deviceScaleFactor":1,"mobile":False})
+        self.wait_for("document.querySelector('#articlePreviewFrame:not([hidden])')?.contentDocument?.body?.innerText", "正文预览未出现")
+        self.assertTrue(self.evaluate("""(() => {
+            const rail = document.querySelector('.article-layout-rail');
+            const frame = document.querySelector('#articlePreviewFrame');
+            const original = frame.contentDocument;
+            const dock = document.querySelector('.article-dock');
+            if (!dock.offsetWidth || rail.offsetWidth || dock.children.length !== 4) return false;
+            dock.lastElementChild.click();
+            if (!rail.offsetWidth || document.activeElement.id !== 'articleLayoutsTitle') return false;
+            if (document.querySelector('#articleCoverCurrentHeading').offsetWidth) return false;
+            document.querySelector('[data-jump="articleCoverCurrentHeading"]').click();
+            if (!document.querySelector('#articleCoverCurrentHeading').offsetWidth || document.querySelector('#articleLayoutsTitle').offsetWidth) return false;
+            document.querySelector('#articleAllSections').click();
+            rail.scrollTop=150;
+            const scroll = rail.scrollTop;
+            document.querySelector('[data-jump="articleTitleVersionsHeading"]').click();
+            document.querySelector('#articleAllSections').click();
+            if (rail.scrollTop !== scroll) return false;
+            document.querySelector('#articlePhoneWidth').click();
+            if (!scroll || frame.offsetWidth !== 390) return false;
+            const toggle = document.querySelector('#articleRailToggle');
+            toggle.click();
+            if (rail.offsetWidth || frame.offsetWidth !== 390) return false;
+            toggle.click();
+            document.querySelector('#articlePhoneWidth').click();
+            return rail.scrollTop === scroll && frame.offsetWidth > 390 && frame.contentDocument === original;
+        })()"""))
+
     def test_article_workbench_keeps_body_visible_with_long_history_and_view_switches_are_read_only(self):
         article = type(self).fixture["article"]
         long_title = "隔离工作台长标题测试：查看正文时标题仍保持清楚并与右侧操作留出空间"
@@ -875,6 +907,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         ]]
         self.cdp("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 1200, "deviceScaleFactor": 1, "mobile": False})
         self.navigate("/static/article.html?id=article-fixture")
+        self.click_element("#articleRailToggle")
         self.wait_for("document.querySelector('#articlePreviewFrame')?.dataset?.loadedPreviewKey && document.querySelector('#articleStatus')===null && document.querySelector('[data-article-status]')?.hidden", "文章工作台未完成读取或成功状态未清除")
         self.wait_for("document.querySelector('#articleManagementDrawer')?.open===true && document.querySelector('#articleThemeChoices [data-theme-id]')", "桌面管理栏/已有排版未就绪")
         self.wait_for("document.querySelectorAll('#articleCoverHistory [data-version-kind=cover]').length===24", "长封面历史没有加载")
@@ -959,6 +992,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         original_source = type(self).fixture["article"]["source_markdown"]
         original_layout = type(self).fixture["article"]["variants"]["moyu-green"]["body_html"]
         self.navigate("/static/article.html?id=article-fixture")
+        self.click_element("#articleRailToggle")
         self.wait_for("document.querySelector('#articlePreviewFrame')?.dataset?.loadedPreviewKey && document.querySelectorAll('#articleBodyHistory [data-version-kind=body]').length===2", "文章及正文排版历史没有加载")
         self.wait_for("!['正在读取文章…','Loading article…'].includes(document.querySelector('[data-article-status]')?.textContent)", "文章读取状态没有完成")
         self.assertTrue(self.evaluate("!document.querySelector('#articleSourceTab') && !document.querySelector('#articleSourceDetails')"), "页面不应显示 Markdown 原文标签或历史面板")
@@ -1107,6 +1141,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
 
     def test_body_history_list_keeps_position_while_adoption_refreshes_manifest(self):
         self.navigate("/static/article.html?id=article-fixture")
+        self.click_element("#articleRailToggle")
         self.wait_for("document.querySelectorAll('#articleBodyHistory button[data-version-id]').length===2",
                       "正文历史未就绪")
         before = self.evaluate("""(()=>{
@@ -1135,14 +1170,20 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
 
     def test_selecting_adjacent_templates_keeps_the_directory_viewport(self):
         self.navigate("/static/article-list.html")
-        self.wait_for("document.querySelectorAll('.article-template-option').length>=5", "模板目录没有加载")
+        self.cdp("Page.bringToFront")
+        self.wait_for("document.querySelectorAll('.article-template-option').length>=5 && "
+                      "document.fonts.status==='loaded'", "模板目录没有加载")
         result = self.evaluate("""(async()=>{
             const list=document.querySelector('.article-template-options');
-            list.style.maxHeight='120px';
-            list.style.overflowY='auto';
+            Object.assign(list.style,{height:'120px',overflowY:'auto',gridTemplateColumns:'minmax(0,1fr)'});
             const options=[...list.querySelectorAll('.article-template-option')];
             const fourth=options[3], fifth=options[4];
-            fourth.scrollIntoView({block:'center'});
+            const deadline=performance.now()+5000;
+            while(performance.now()<deadline && list.scrollHeight<=list.clientHeight)
+                await new Promise(requestAnimationFrame);
+            list.scrollTop=list.scrollHeight-list.clientHeight;
+            while(performance.now()<deadline && !list.scrollTop)
+                await new Promise(requestAnimationFrame);
             const top=list.scrollTop;
             for(const button of [fourth,fifth]){
                 button.click();
@@ -1483,6 +1524,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
 
     def test_copy_failures_and_download_start_are_reported_near_their_buttons(self):
         self.navigate("/static/article.html?id=article-fixture")
+        self.click_element("#articleRailToggle")
         self.wait_for("document.querySelector('#articlePreviewFrame')?.dataset?.loadedPreviewKey && !document.querySelector('#articleCopyButton')?.disabled", "文章复制操作未就绪")
         self.evaluate("document.querySelector('#articleTitleDetails').open=true;document.querySelector('#articleCoverDetails').open=true")
         self.evaluate("""(()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw new Error('denied');},write:async()=>{throw new Error('denied');}}});document.execCommand=()=>false;document.querySelector('#articleCopyTitleButton').click();})()""")
@@ -1516,6 +1558,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
                        spoken_cover_variants=[{**article["cover_variants"][0],"id":"portrait","ratio":"3:4"}],
                        selected_spoken_covers={"3:4":"portrait"})
         self.navigate("/static/article.html?id=article-fixture")
+        self.click_element("#articleRailToggle")
         self.wait_for("!document.querySelector('#articleCopyButton').disabled", "公众号正文未就绪")
         self.evaluate("""const title=document.querySelector('#articleSelectedTitle');title.focus();title.textContent='编辑标题';
                       title.dispatchEvent(new Event('input'));title.blur();""")
@@ -1553,10 +1596,13 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
                        spoken_platform_title_history={"youtube":["早期标题", {"title":"长视频标题"}, {"title":long_title}],
                                                       "bilibili":[{"title":"B站候选"}]})
         self.navigate("/static/article.html?id=article-fixture")
+        self.click_element("#articleRailToggle")
         self.click_element("#spokenKind")
         self.wait_for("!document.querySelector('#spokenPanel').hidden && !document.querySelector('#spokenSummary').disabled", "口播字段未就绪")
         self.assertEqual(self.evaluate("document.querySelector('#spokenSummary').value"), "")
         self.assertFalse(self.evaluate("document.querySelector('#spokenPanel').innerText.includes('通用标题') || !!document.querySelector('[data-writing-field=spoken_title]')"))
+        self.assertFalse(self.evaluate("document.querySelector('#spokenPublish').open"))
+        self.click_element("#spokenPublishHeading")
         labels=self.evaluate("[...document.querySelectorAll('.spoken-title-grid label')].map(el=>el.textContent)")
         self.assertEqual(labels,["抖音","B站","视频号","小红书","YouTube","简介"])
         for width in (1440,390):
@@ -1768,6 +1814,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         article = type(self).fixture["article"]
         saved_html = article["variants"]["moyu-green"]["body_html"]
         self.navigate("/static/article.html?id=article-fixture")
+        self.click_element("#articleRailToggle")
         self.wait_for("document.querySelector('#articlePreviewFrame')?.dataset?.loadedPreviewKey && !document.querySelector('#articleCopyButton')?.disabled", "初始排版未就绪")
         self.evaluate("""(()=>{
           window.__articleBodyCopies=[];
@@ -1830,6 +1877,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         type(self).fixture["article"]["title_variants"]["alternate"]["title"] = " 隔离短标题 "
         type(self).fixture["article"]["selected_title_variant_id"] = "alternate"
         self.navigate("/static/article.html?id=article-fixture")
+        self.click_element("#articleRailToggle")
         self.evaluate("document.querySelector('#articleCoverDetails').open=true")
         self.wait_for("document.querySelector('#articleSelectedTitle')?.textContent==='隔离短标题' && document.querySelector('[data-restore-kind=cover][data-version-id=cover-v-cover-a]')", "文章标题与封面版本未从 GET 初始化")
         self.wait_for("document.querySelectorAll('#articleTitleHistory [data-version-kind=title]').length===2 && document.querySelector('#articleTitleHistory button[data-version-id=title-v3]')?.getAttribute('aria-pressed')==='true'", "同名标题历史应去重并优先保留当前版本 ID")
@@ -1918,7 +1966,9 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.assertNotIn("下载完成", self.evaluate("document.querySelector('#articleCoverStatus').textContent"))
         cover_download = self.download_dir / "5e87fba7-4dc0-4a91-aaa0-13725c585db6_image_1.png"
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and not cover_download.is_file():
+        while time.monotonic() < deadline:
+            if cover_download.is_file() and cover_download.stat().st_size >= 8:
+                break
             time.sleep(0.025)
         self.assertTrue(cover_download.is_file(), f"Chromium did not preserve the original cover filename: {cover_download}")
         self.assertTrue(cover_download.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
@@ -2064,6 +2114,7 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
 
     def test_article_body_compare_reads_immutable_layouts_into_independent_panes(self):
         self.navigate("/static/article.html?id=article-fixture")
+        self.click_element("#articleRailToggle")
         self.wait_for("document.querySelector('#articlePreviewFrame')?.dataset.loadedPreviewKey && document.querySelector('#articleBodyHistoryDetails')", "文章正文没有准备好")
         self.evaluate("document.querySelector('#articleBodyHistoryDetails').open=true")
         self.wait_for("document.querySelector('#articleBodyHistory [data-layout-preview-version=body-v1][data-preview-state=ready] iframe')?.contentDocument?.body?.innerText.includes('旧版本正文')", "历史正文预览卡片没有准备好")

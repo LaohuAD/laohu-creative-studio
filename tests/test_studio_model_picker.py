@@ -31,7 +31,11 @@ class StudioModelPickerTests(unittest.TestCase):
             start = source.index(function_name)
             end = source.index("\nfunction ", start + len(function_name))
             renderer = source[start:end]
-            self.assertIn("renderCapabilityModelPicker(selection, descriptor)", renderer)
+            self.assertEqual(renderer.count("renderCapabilityModelPicker("), 1)
+            if function_name == "function renderApiParams":
+                self.assertIn("renderCapabilityModelPicker(pickerSelection, descriptor, selection)", renderer)
+            else:
+                self.assertIn("renderCapabilityModelPicker(selection, descriptor)", renderer)
             self.assertNotIn("renderCapabilityFamilyControl", renderer)
             self.assertNotIn("renderCapabilityVariantControl", renderer)
             self.assertNotIn("renderExecutionPlatformControl", renderer)

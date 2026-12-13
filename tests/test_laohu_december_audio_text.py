@@ -3,14 +3,67 @@ import json
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 from fastapi import HTTPException
 
 import main
 from laohu_protocols import decision_questions
 from model_capabilities import ai_money_profile_from_model_id
+from studio_execution import request_for
 
 
 class DecemberAudioTextTests(unittest.IsolatedAsyncioTestCase):
+    async def test_whisper_json_flows_into_one_managed_text_result(self):
+        provider = {"id": "ai-money", "base_url": "https://api.lao-hu.com", "enabled": True,
+                    "chat_models": ["whisper-1"]}
+        transcript = {"text": "第一行\n第二行", "usage": {"type": "duration", "seconds": 2}}
+        client = MagicMock()
+        request = httpx.Request("POST", provider["base_url"] + "/v1/audio/transcriptions")
+        client.post = AsyncMock(side_effect=[httpx.Response(200, json=transcript, request=request),
+                                             httpx.Response(200, text="<html>upstream</html>", request=request)])
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=client)
+        stored = {"id": "transcript", "url": "/api/results/transcript", "display_name": "Whisper.md"}
+        source = {"id": "whisper", "type": "smart-text-generator", "runSettings": {
+            "engine": "api", "textProvider": "ai-money", "textModel": "whisper-1",
+        }}
+        canvas = {"id": "hypit-settings", "nodes": [
+            {"id": "recording", "type": "smart-material", "images": [
+                {"kind": "audio", "url": "data:audio/wav;base64,UklGRg=="},
+            ]},
+            source,
+            {"id": "output", "type": "smart-hypit-output", "hypitSlot": "text"},
+        ], "connections": [
+            {"from": "recording", "to": "whisper", "kind": "input"},
+            {"from": "whisper", "to": "output", "kind": "input"},
+        ]}
+        profile = ai_money_profile_from_model_id("whisper-1", "text_generation")
+        execution_request = request_for(canvas, source, model_profile=profile)
+        with patch.object(main, "get_api_provider", return_value=provider), patch.object(
+            main, "resolve_chat_provider", return_value=(provider["base_url"] + "/v1", {}, "whisper-1")
+        ), patch.object(main.httpx, "AsyncClient", return_value=context), patch.object(
+            main, "api_headers", return_value={}
+        ), patch.object(
+            main, "canvas_api_providers", return_value=[provider]
+        ), patch.object(main, "create_canvas_text_result", AsyncMock(return_value=stored)) as save:
+            metadata = main.studio_hypit_task_metadata(canvas, source, execution_request)
+            self.assertEqual(metadata["hypit_supported_output_slots"], ["text"])
+            result = await main.studio_generate(execution_request)
+            self.assertEqual(result["raw"], transcript)
+            self.assertEqual(result["text"], transcript["text"])
+            media = await main.studio_collect(result, {"kind": "text"}, {
+                "id": "studio_whisper", "creationId": "creation_whisper", "title": "Whisper",
+            })
+            self.assertEqual([(item["kind"], item["text"], item["resultId"]) for item in media],
+                             [("text", transcript["text"], "transcript")])
+            save.assert_awaited_once()
+            self.assertEqual(client.post.call_args.kwargs["data"], {"model": "whisper-1", "response_format": "json"})
+            self.assertEqual(client.post.call_args.kwargs["files"]["file"], ("input_reference.wav", b"RIFF", "audio/wav"))
+            with self.assertRaises(HTTPException) as error:
+                await main.studio_generate(execution_request)
+            self.assertEqual(error.exception.status_code, 502)
+            self.assertIn("JSON", error.exception.detail)
+
     async def test_chat_audio_reaches_the_standard_message_for_each_supported_model(self):
         recording = "data:audio/wav;base64,UklGRg=="
         provider = {"id": "ai-money", "base_url": "https://api.lao-hu.com"}

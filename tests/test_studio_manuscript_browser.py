@@ -457,6 +457,8 @@ def rgba(value):
     values = [float(number) for number in re.findall(r"[\d.]+", str(value))]
     if len(values) < 3:
         raise AssertionError(f"无法解析浏览器颜色：{value}")
+    if raw.startswith("color(srgb "):
+        values[:3] = [channel * 255 for channel in values[:3]]
     return values[:3] + ([values[3]] if len(values) > 3 else [1.0])
 
 
@@ -1169,6 +1171,77 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
             self.fixture["lock"] = lock
         self.reset_test_origin_storage("zh")
 
+    def test_home_palette_reaches_open_editor_without_replacing_text(self):
+        with self.fixture["lock"]:
+            scene = self.fixture["script"]["episodes"][0]["scenes"][0]
+            scene["editable_markdown"] += "\n\n" + "\n".join(f"第 {index} 行台词。" for index in range(1, 41))
+        origin = f"http://127.0.0.1:{self.port}/static/"
+        home = self.new_page(origin + "index.html")
+        page = self.new_page(origin + "script.html?id=script-fixture")
+        self.cdp("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 500, "deviceScaleFactor": 1, "mobile": False}, page["session"])
+        self.wait_visual_stable(page)
+        self.wait(page, "document.querySelector('#smReader .sm-inline-input') && "
+                        "smMainContent.scrollHeight > smMainContent.clientHeight + 42")
+        original = self.evaluate(page, """(() => {
+            const input = window.originalEditor = document.querySelector('#smReader .sm-inline-input');
+            input.focus();
+            input.setSelectionRange(2,4);
+            document.querySelector('#smMainContent').scrollTop = 42;
+            return [input.value,document.querySelector('#smMainContent').scrollTop];
+        })()""")
+        self.assertGreater(original[1], 0)
+        colors = set()
+        for theme in self.evaluate(home, "StudioTheme.listThemes().map(t=>t.id)"):
+            for mode in ("dark", "light"):
+                pref = json.dumps({"version": 1, "themeId": theme, "appearance": mode})
+                self.evaluate(home, f"StudioTheme.setPreference({pref})")
+                self.wait(page, f"document.body.dataset.studioTheme==='{theme}' && document.body.dataset.studioAppearance==='{mode}'")
+                self.wait(page, "!document.getAnimations().some(a=>a instanceof CSSTransition && a.playState==='running')")
+                result = self.evaluate(page, """(() => {
+                    const input = document.querySelector('#smReader .sm-inline-input');
+                    const tab = getComputedStyle(document.querySelector('#smScriptViewSwitch [aria-pressed=true]'));
+                    return {
+                        editor:[input.value,document.querySelector('#smMainContent').scrollTop],
+                        selection:[input===window.originalEditor,input.selectionStart,input.selectionEnd],
+                        paper:getComputedStyle(input).backgroundColor,
+                        rail:getComputedStyle(document.querySelector('.sm-directory')).backgroundColor,
+                        scene:getComputedStyle(document.querySelector('#smWorkspace'),'::before').backgroundImage,
+                        ink:tab.color, fill:tab.backgroundColor,
+                        accent:getComputedStyle(document.body).getPropertyValue('--studio-accent').trim()
+                    };
+                })()""")
+                self.assertEqual(result["editor"], original)
+                self.assertEqual(result["selection"], [True, 2, 4])
+                self.assertIn(theme + ".webp", result["scene"])
+                self.assertEqual(result["accent"], self.evaluate(home, "getComputedStyle(document.body).getPropertyValue('--studio-accent').trim()"))
+                self.assertGreaterEqual(contrast_ratio(result["ink"], result["fill"]), 4.5, result)
+                colors.add((result["paper"],result["rail"],result["fill"]))
+        self.assertEqual(len(colors), 8)
+
+    def test_reading_size_keeps_text_and_autosizing(self):
+        for module in ('script', 'novel'):
+            page = self.new_page(f"http://127.0.0.1:{self.port}/static/{module}.html?id={module}-fixture")
+            self.wait_visual_stable(page)
+            self.wait(page, "!!document.querySelector('#smReader .sm-inline-input')")
+            result = self.evaluate(page, """(async () => {
+                const input=document.querySelector('#smReader .sm-inline-input');
+                const text=input.value;
+                const size=document.querySelector('#smTextSize');
+                size.value='24';
+                size.dispatchEvent(new Event('change'));
+                await document.fonts.ready;
+                for(let deadline=performance.now()+5000;performance.now()<deadline &&
+                    (getComputedStyle(input).fontSize!=='24px' || input.scrollHeight>input.clientHeight+1);)
+                    await new Promise(requestAnimationFrame);
+                return {preserved:input.isConnected && input.value===text,
+                    fontSize:getComputedStyle(input).fontSize,
+                    clientHeight:input.clientHeight, scrollHeight:input.scrollHeight, controlWidth:size.offsetWidth};
+            })()""")
+            self.assertTrue(result["preserved"], (module, result))
+            self.assertEqual(result["fontSize"], "24px", (module, result))
+            self.assertLessEqual(result["scrollHeight"], result["clientHeight"] + 1, (module, result))
+            self.assertGreater(result["controlWidth"], 0, (module, result))
+
     def test_asset_copy_feedback_resets_and_allows_repeat(self):
         page = self.new_page(f"http://127.0.0.1:{self.port}/static/script.html?id=script-fixture")
         self.wait(page, "document.querySelector('.sm-inline-input')")
@@ -1435,12 +1508,12 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.assertFalse(apply_state["disabled"], apply_state)
         self.evaluate(page, "document.querySelector('.sm-optimization-actions button:nth-child(3)').click()")
         self.wait(page, "document.querySelector('.sm-optimization-actions button:nth-child(3)').disabled && document.querySelector('[aria-label=\\\"优化结果预览\\\"]').value.includes('优化结果')", 10)
+        self.wait(page, "document.querySelector('.sm-optimization-status')?.textContent.includes('原文已更新')", 10)
         with self.fixture["lock"]:
             chapter = self.fixture["novel"]["chapter"]
             self.assertTrue(chapter["body_markdown"].endswith("远端新内容"))
             self.assertNotIn("优化结果", chapter["body_markdown"])
             self.assertEqual(self.fixture["generations"][("novel", "fixture-run-1")]["apply_receipts"], {})
-        self.assertIn("原文已更新", self.evaluate(page, "document.querySelector('.sm-optimization-status').textContent"))
         self.screenshot_viewport(page, "text-optimization-novel-conflict-preview.png")
 
         self.evaluate(page, "document.querySelector('.sm-optimization-heading button').click()")
@@ -1512,8 +1585,9 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
                 "连接文本输出的文本生成节点只能读取 script/text 白名单候选")
         self.evaluate(page, "(()=>{const d=document.getElementById('scriptSettingsCanvasFrame').contentDocument;d.getElementById('hypitOutputDrawerToggle').click();return true})()")
         self.wait(page, "!document.getElementById('scriptSettingsCanvasFrame').contentDocument.getElementById('hypitOutputDrawer').hidden")
-        visible_outputs = self.evaluate(page, "[...document.getElementById('scriptSettingsCanvasFrame').contentDocument.querySelectorAll('.hypit-output-drawer-list [data-hypit-slot]:not([hidden])')].map(n=>n.dataset.hypitSlot)")
-        self.assertEqual(visible_outputs, ["text"], "剧本配置图的输出选择只允许文本")
+        visible_outputs = self.evaluate(page, "[...document.getElementById('scriptSettingsCanvasFrame').contentDocument.querySelectorAll('.hypit-output-drawer-list [data-hypit-slot]')].filter(n=>n.getClientRects().length).map(n=>[n.dataset.hypitSlot,n.disabled])")
+        self.assertEqual(visible_outputs, [[slot, False] for slot in ("text","image","video","audio","music","voice")],
+                         "剧本设置图应直接提供六种输出用途")
         self.evaluate(page, "document.getElementById('scriptSettingsCanvasFrame').contentDocument.getElementById('hypitOutputDrawerToggle').click()")
         self.screenshot_viewport(page, "text-settings-script-shared-canvas.png")
 

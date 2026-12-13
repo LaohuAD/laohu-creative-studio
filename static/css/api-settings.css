@@ -6840,6 +6840,7 @@ html:is([data-studio-theme="lamplit-bindery"],[data-studio-theme="tidal-atlas"],
     }
     & .side-section-title::before { content:""; width:6px; height:6px; border:1px solid var(--studio-ornament); transform:rotate(45deg); }
     & .side-section-title::after { content:""; flex:1; height:1px; background:linear-gradient(to right,var(--api-keyline),transparent); }
+    & .sidebar .api-section-nav-item { transition-property:border-color,box-shadow,transform; }
     & .sidebar .provider-card {
         border:1px solid var(--api-keyline) !important; border-radius:7px !important;
         background:var(--studio-card) !important; box-shadow:none !important;

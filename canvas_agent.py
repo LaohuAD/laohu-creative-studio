@@ -24,8 +24,8 @@ ACTIONS = {
     'group_nodes': '按 title 和 node_ids 组织资产组，group_id 可复用原组，bounds 可指定 [x,y,w,h]',
     'update_nodes': '一次提交多个已有节点的字段修改；使用 args.expected_canvas_revision 和 updates，全部成功后保存一次',
     'update_node': '填写文本、模型、参数、名称和位置',
-    'connect': '连接节点，可指定 target_field_key',
-    'disconnect': '断开指定节点之间的连接',
+    'connect': '连接节点，可指定 target_field_key，图像对比支持 left / right',
+    'disconnect': '按 from、to 断线，可用 target_field_key 只断开一个输入字段，组织关系单独用 relation=story',
     'delete_node': '删除节点（保留素材文件）',
     'run_node': '运行融合节点，返回独立 task_ids，结果进入节点版本',
     'cancel_run': '按 task_id 停止融合节点中的指定任务',
@@ -33,6 +33,7 @@ ACTIONS = {
     'snapshot': '读取画布实时状态',
     'production_status': '读取各段的剧本、图片、音频、视频提示词及视频节点状态，promptNodeIds 列出提示词节点',
     'import_script_segments': '把剧本项目中已保存的分段以来源快照原子导入本画布并登记创作进度；只读写文本，不调用生成模型',
+    'import_music_mv': '原子导入已保存的音乐 MV 音频引用、资产、分段和视频提示词，仅创建文本或引用素材及分组，不调用模型',
 }
 
 CONTENT_WRITE_ACTIONS = (
@@ -277,7 +278,7 @@ def create_agent_router(root, load_canvas, executor=None):
             result['content_write_guard'] = {
                     'field': 'args.expected_canvas_revision',
                     'actions': [name for name in CONTENT_WRITE_ACTIONS if name in result['actions']],
-                    'required_for': ['update_nodes'] if 'update_nodes' in result['actions'] else [],
+                    'required_for': [name for name in ('update_nodes', 'import_music_mv') if name in result['actions']],
                     'read_from': ['node_index.canvas_revision', 'node_context.canvas_revision'],
                     'distinct_from': 'update_node.args.expected_revision checks node.creationRevision',
                     'server_enforced': True,
@@ -383,13 +384,13 @@ def create_agent_router(root, load_canvas, executor=None):
         await run_in_threadpool(load_canvas, canvas_id)
         command = mailbox.submit(canvas_id, payload)
         if (backend_executor is not None and command.get('status') == 'running'
-            and command.get('action') == 'import_script_segments'):
+            and command.get('action') in {'import_script_segments', 'import_music_mv'}):
             active = backend_tasks.get(command['id'])
             if active is not None and not active.done():
                 return command
             # Import is a pure, durable graph transaction. Re-running the same
-            # request after a lost mailbox response is safe: scriptImports
-            # returns the committed receipt or the canvas lock performs it once.
+            # request after a lost mailbox response recovers the committed
+            # import receipt or performs the transaction under the canvas lock.
             try:
                 result = backend_executor(canvas_id, command.get('action'), command.get('args') or {}, command['request_id'])
                 if inspect.isawaitable(result):

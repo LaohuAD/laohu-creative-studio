@@ -117,7 +117,7 @@ class StudioProjectToolbarBrowserTests(unittest.TestCase):
 
     def test_project_headers_describe_each_module_and_cards_fit_actions_to_width(self):
         browser = self.browser
-        expected_actions = ["open", "rename", "connect", "delete"]
+        expected_actions = ["open", "connect"]
         expected_descriptions = {
             "canvas": "整理素材、连接画布节点，逐步完成作品。",
             "hypit": "管理视频克隆项目，连接外部 Agent，并查看制作内容与结果。",
@@ -137,11 +137,15 @@ class StudioProjectToolbarBrowserTests(unittest.TestCase):
                     report = self.layout_report()
                     self.assertEqual(report["module"], module)
                     self.assertEqual(report["description"], expected_descriptions[module], report)
-                    if width > 820:
-                        self.assertGreater(report["descriptionRect"]["x"], report["titleRect"]["right"], report)
-                        self.assertLess(abs(report["descriptionFirstLineBottom"] - report["titleRect"]["bottom"]), 2, report)
-                    else:
-                        self.assertGreaterEqual(report["descriptionRect"]["y"], report["titleRect"]["bottom"], report)
+                    self.assertTrue(browser.evaluate("""(() => {
+                        const guide = document.querySelector('#studioProjectGuide');
+                        const button = document.querySelector('.shelf-guide');
+                        if (guide.offsetHeight || !button.offsetWidth) return false;
+                        button.click();
+                        const shown = guide.offsetHeight > 0;
+                        button.click();
+                        return shown && guide.hidden;
+                    })()"""))
                     self.assertEqual(report["legacyCount"], "", "列表头部仍显示项目计数/排序文案")
                     browser.evaluate("StudioI18n.set('en')")
                     self.assertEqual(self.layout_report()["description"], expected_english[module])
@@ -153,14 +157,50 @@ class StudioProjectToolbarBrowserTests(unittest.TestCase):
                     self.assertEqual([item["action"] for item in actions], expected_actions, report)
                     self.assertTrue(all(item["rect"]["width"] > 0 and item["rect"]["height"] > 0 for item in actions), report)
                     self.assertLess(abs(actions[0]["rect"]["y"] - actions[1]["rect"]["y"]), 1, report)
-                    self.assertLess(abs(actions[2]["rect"]["y"] - actions[3]["rect"]["y"]), 1, report)
-                    if width == 390:
-                        self.assertGreater(actions[2]["rect"]["y"], actions[0]["rect"]["y"], report)
-                        self.assertLess(abs(actions[0]["rect"]["x"] - actions[2]["rect"]["x"]), 1, report)
-                        self.assertLess(abs(actions[1]["rect"]["x"] - actions[3]["rect"]["x"]), 1, report)
-                    else:
-                        self.assertTrue(all(abs(item["rect"]["y"] - actions[0]["rect"]["y"]) < 1 for item in actions), report)
-                        self.assertEqual([item["rect"]["x"] for item in actions], sorted(item["rect"]["x"] for item in actions), report)
+                    secondary = browser.evaluate("""(() => {
+                        const button = document.querySelector('.shelf-more');
+                        button.focus();
+                        button.click();
+                        const menu = document.querySelector('.shelf-actions:popover-open');
+                        const rect = menu.getBoundingClientRect();
+                        if (rect.left < 0 || rect.right > innerWidth || rect.bottom > innerHeight || rect.top < 0) return [];
+                        return [...menu.querySelectorAll('button')].filter(action => action.offsetWidth).map(action => action.dataset.cardAction);
+                    })()""")
+                    self.assertEqual(secondary, ["rename", "media"] + (["export-json", "export-zip"] if module == "canvas" else []) + ["delete"])
+                    browser.cdp("Input.dispatchKeyEvent", {"type":"keyDown", "key":"Escape", "code":"Escape", "windowsVirtualKeyCode":27})
+                    self.assertTrue(browser.evaluate("!document.querySelector(':popover-open') && document.activeElement.matches('.shelf-more')"))
+
+    def test_asset_size_changes_only_thumbnail_layout(self):
+        for mode in ("light", "dark"):
+            self.browser.navigate("assets", mode, 1440)
+            self.assertTrue(self.browser.evaluate("""(() => {
+                const slider = document.querySelector('.thumb-size input');
+                const card = document.querySelector('[data-asset-card="safe-image"]');
+                const width = card.offsetWidth;
+                slider.value = '260';
+                slider.dispatchEvent(new Event('input', { bubbles:true }));
+                return card.isConnected && card.offsetWidth > width &&
+                    getComputedStyle(card.querySelector('.asset-thumb img')).objectFit === 'contain';
+            })()"""))
+
+    def test_compact_list_preserves_project_and_theme(self):
+        browser = self.browser
+        for theme in ("lamplit-bindery", "tidal-atlas", "crimson-court", "peapod-garden"):
+            for appearance, width in (("light", 1280), ("dark", 390)):
+                with self.subTest(theme=theme, appearance=appearance):
+                    browser.navigate("projects", appearance, width, theme_id=theme)
+                    self.assertTrue(browser.evaluate("""(() => {
+                        const grid = document.querySelector('#studioProjectGrid');
+                        const card = grid.querySelector('.studio-project-card');
+                        const button = document.querySelector('.shelf-density');
+                        if (grid.classList.contains('compact')) button.click();
+                        button.click();
+                        const valid = grid.classList.contains('compact') && grid.contains(card)
+                            && card.offsetHeight > 0 && card.scrollWidth <= card.clientWidth + 1
+                            && document.documentElement.scrollWidth <= innerWidth;
+                        button.click();
+                        return valid && !grid.classList.contains('compact');
+                    })()"""))
 
     def test_sidebar_module_navigation_keeps_click_target_and_compact_spacing(self):
         browser = self.browser
@@ -176,11 +216,11 @@ class StudioProjectToolbarBrowserTests(unittest.TestCase):
                     pitches:items.slice(1).map((node,index)=>node.getBoundingClientRect().top-items[index].getBoundingClientRect().top)
                   };
                 })()""")
-                self.assertEqual(report["labels"], ["画布", "视频克隆", "动画制作", "文章创作", "音乐创作", "短剧创作", "小说创作", "素材库"], report)
+                self.assertEqual(report["labels"], ["画布", "视频克隆", "动画制作", "虚拟形象", "文章创作", "音乐创作", "短剧创作", "小说创作", "素材库"], report)
                 self.assertTrue(all(height >= 44 for height in report["heights"]), report)
                 self.assertTrue(all(44 <= pitch <= 48 for pitch in report["pitches"]), report)
 
-    def test_hover_pushes_project_to_the_same_position_as_pinning(self):
+    def test_hover_overlays_projects_and_only_pinning_reserves_space(self):
         browser = self.browser
         browser.navigate("shell", "light", 1440, theme_id="lamplit-bindery")
 
@@ -208,8 +248,8 @@ class StudioProjectToolbarBrowserTests(unittest.TestCase):
         self.assertGreater(expanded["sidebar"], compact["sidebar"])
         self.assertEqual(expanded["rowTop"], compact["rowTop"])
         shift = expanded["sidebar"] - compact["sidebar"]
-        self.assertAlmostEqual(expanded["projectLeft"] - compact["projectLeft"], shift, delta=1)
-        self.assertAlmostEqual(compact["project"] - expanded["project"], shift, delta=1)
+        self.assertEqual(expanded["projectLeft"], compact["projectLeft"])
+        self.assertEqual(expanded["project"], compact["project"])
 
         # Click the part of the expanded brand button that remains inside the compact rail.
         y = browser.evaluate("""(() => {
@@ -225,7 +265,9 @@ class StudioProjectToolbarBrowserTests(unittest.TestCase):
                 })
             state = snapshot()
             if pinned:
-                self.assertEqual(state, {**expanded, "pinned": "true"})
+                self.assertEqual(state["pinned"], "true")
+                self.assertAlmostEqual(state["projectLeft"] - compact["projectLeft"], shift, delta=1)
+                self.assertAlmostEqual(compact["project"] - state["project"], shift, delta=1)
             else:
                 self.assertEqual(state, compact)
         browser.evaluate("new Promise(resolve => setTimeout(resolve, 500))")
@@ -314,7 +356,7 @@ class StudioProjectToolbarBrowserTests(unittest.TestCase):
                       const buttons=[...group.querySelectorAll('button')];
                       const rect=button=>{{const r=button.getBoundingClientRect();return {{width:r.width,height:r.height,radius:getComputedStyle(button).borderRadius}};}};
                       return {{
-                        ids:buttons.map(button=>button.id), metrics:buttons.map(rect), gap:getComputedStyle(group).gap,
+                        ids:buttons.map(button=>button.id), metrics:buttons.slice(-3).map(rect), gap:getComputedStyle(group).gap,
                         managementLinks:[...document.querySelectorAll('header a, #empty a')].filter(link=>/管理|项目|projects/i.test(link.textContent+' '+link.getAttribute('href'))).length,
                         agentButton:!!document.getElementById('musicConnectButton'), connectionDialog:!!document.getElementById('musicConnectionDialog'),
                         overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth,
@@ -322,7 +364,8 @@ class StudioProjectToolbarBrowserTests(unittest.TestCase):
                         refreshLabel:document.getElementById({json.dumps(refresh_id)}).getAttribute('aria-label')
                       }};
                     }})()""")
-                    self.assertEqual(report["ids"], [refresh_id, language_id, theme_id], report)
+                    extra = ["musicHistoryOpen", "musicPlayButton"] if group_selector == ".music-toolbar-actions" else []
+                    self.assertEqual(report["ids"], extra + [refresh_id, language_id, theme_id], report)
                     radius = "9px" if group_selector == ".hypit-toolbar-actions" else "6px"
                     self.assertEqual(report["metrics"], [{"width": 34, "height": 34, "radius": radius}] * 3, report)
                     # 各作品页按各自 CSS 断点断言，不套用同一套窄屏阈值。

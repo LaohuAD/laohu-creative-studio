@@ -26,7 +26,9 @@ AUTO_MODE_VIDEO_MODELS = MAGI_VIDEO_MODELS | VIVIX_VIDEO_MODELS
 DECEMBER_VIDEO_GENERATORS = AUTO_MODE_VIDEO_MODELS | PIXVERSE_MAX_MODELS | H3_REFERENCE_WORKFLOWS
 DECEMBER_VIDEO_MODELS = DECEMBER_VIDEO_GENERATORS | COMFY_VIDEO_UPSCALERS
 NATIVE_REFERENCE_VIDEO_MODELS = DECEMBER_VIDEO_GENERATORS | MINIMAX_WORKFLOW_MODELS | {"minimax-h3-comfyui-max"}
-DECEMBER_IMAGE_MODELS = {
+NANO_BANANA_3_MODELS = {"laohu-image-nb-3", "laohu-image-nb-3-lowprice"}
+NANO_BANANA_3_LAYERS = {"laohu-image-nb-3-layer-decomposition", "laohu-image-nb-3-layer-decomposition-lowprice"}
+DECEMBER_IMAGE_MODELS = NANO_BANANA_3_MODELS | NANO_BANANA_3_LAYERS | {
     "Anima-base-t2i", "Anima-v1-t2i", "moss-image", "moss-image-jc", "recraft-v2", "qwen-image-global-2.1",
     "flux-3.1-image", "ideogram-v4.6", "ideogram-v4.6-edit",
     "comfyui-ben3-background-removal", "comfyui-rmbg3-background-removal",
@@ -34,7 +36,46 @@ DECEMBER_IMAGE_MODELS = {
 }
 
 
+def nano_layer_urls(raw):
+    """The singular image_url repeats the background. Use the ordered list only."""
+    for _ in range(6):
+        if not isinstance(raw, dict):
+            break
+        urls = raw.get("image_urls")
+        layers = raw.get("layers")
+        if not urls and isinstance(layers, list) and all(
+            isinstance(item, dict) and type(item.get("zindex")) is int for item in layers
+        ):
+            ordered = sorted(layers, key=lambda layer: layer["zindex"])
+            if [item["zindex"] for item in ordered] == list(range(len(ordered))):
+                urls = [item.get("url") for item in ordered]
+        if isinstance(urls, list) and 3 <= len(urls) <= 6 and all(
+            isinstance(url, str) and url.startswith(("https://", "http://")) for url in urls
+        ):
+            return urls
+        raw = raw.get("content") or raw.get("data") or raw.get("result")
+    return []
+
+
+def layer_descriptions(value):
+    rows = value.strip().splitlines() if isinstance(value, str) else value
+    if not isinstance(rows, list) or not 3 <= len(rows) <= 6 or any(
+        not isinstance(line, str) or not 1 <= len(line.strip()) <= 500 for line in rows
+    ):
+        raise ValueError("请按从下到上的顺序填写 3–6 条图层描述，第一条为背景，每条 1–500 字")
+    return [line.strip() for line in rows]
+
+
 def validate_december_image(model, parameters, counts):
+    if model in NANO_BANANA_3_LAYERS:
+        if counts.get("image") != 1:
+            raise ValueError("Nano Banana 3 图层拆分需要且只能连接一张原图")
+        fields = parameters.get("metadata", parameters)
+        if fields.get("layers"):
+            rows = layer_descriptions(fields["layers"])
+            if fields.get("num_layers") not in (None, "") and int(fields["num_layers"]) != len(rows):
+                raise ValueError("图层数与描述条数不一致，请包含背景层")
+
     if model in {"ideogram-v4.6", "ideogram-v4.6-edit"}:
         if parameters.get("quality") == "very_low" and parameters.get("resolution") == "4k":
             raise ValueError("Ideogram 的 very_low 质量仅支持 1k 或 2k")
@@ -56,11 +97,11 @@ def documented_image_body(model, prompt, references, parameters, aspect_ratio=""
     minimum, maximum = ref.get("min", 0), ref.get("max", 0)
     if not minimum <= len(references) <= maximum:
         raise ValueError(f"{model} 的图片输入数量须为 {minimum}–{maximum}")
-    if model == "flux-3.1-image":
+    if model == "flux-3.1-image" or model in NANO_BANANA_3_MODELS or model in NANO_BANANA_3_LAYERS:
         for url in references:
             local = before_upload and (url.startswith(("data:", "file://")) or "://" not in url)
             if not local and not url.startswith("https://"):
-                raise ValueError("FLUX 3.1 参考图需为公开 HTTPS 地址")
+                raise ValueError(f"{model} 参考图需为公开 HTTPS 地址")
     text = str(prompt or "")
     prompt_spec = inputs.get("prompt", {})
     if not prompt_spec and text.strip():
@@ -89,6 +130,14 @@ def documented_image_body(model, prompt, references, parameters, aspect_ratio=""
         body["images"] = references
     semantic = {}
     for path, item in flat.items():
+        if model in NANO_BANANA_3_LAYERS and path == "metadata.layers":
+            item = layer_descriptions(item)
+            body.setdefault("metadata", {})["layers"] = semantic["layers"] = item
+            continue
+        if model in NANO_BANANA_3_LAYERS and path == "metadata.resolution":
+            item = str(item).upper()
+        if model in NANO_BANANA_3_MODELS and path == "resolution":
+            item = str(item).upper()
         key = fields.get(path)
         if key is None or validate_parameter_value(specs[key], item):
             raise ValueError(f"{model} 不支持该字段或取值：{path}")

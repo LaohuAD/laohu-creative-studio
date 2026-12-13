@@ -473,3 +473,16 @@ select:focus-visible {
 :root:is([data-laohu-theme-id="lamplit-bindery"],[data-laohu-theme-id="tidal-atlas"],[data-laohu-theme-id="crimson-court"],[data-laohu-theme-id="peapod-garden"]) :is(.pane-heading,.stage-heading) {
   font-family:var(--studio-heading-font);
 }
+:root[data-laohu-theme-id] :is(.pane-title,.stage-title) {
+  font-size:14px;
+  font-weight:650;
+  line-height:1.45;
+}
+:root[data-laohu-theme-id] :is(.source-panel,.sidebar-panel-nav,.workspace-panel,.comments-panel) {
+  scrollbar-width:thin;
+  scroll-padding-block:8px;
+}
+:root[data-laohu-theme-id] .sidebar-panel-item:focus-visible {
+  outline:2px solid var(--interaction-accent);
+  outline-offset:-2px;
+}

@@ -390,9 +390,9 @@ class StudioConnectionTests(unittest.TestCase):
             "canvas": ("canvas-settings", ("text", "image", "video", "voice", "audio", "music")),
             "hypit": ("hypit-settings", ("text", "image", "video", "audio", "music", "voice")),
             "article": ("article-settings", ("text", "image", "video", "audio", "music", "voice")),
-            "music": ("music-settings", ("music", "image")),
-            "script": ("script-settings", ("text",)),
-            "novel": ("novel-settings", ("text",)),
+            "music": ("music-settings", ("text", "image", "video", "audio", "music", "voice")),
+            "script": ("script-settings", ("text", "image", "video", "audio", "music", "voice")),
+            "novel": ("novel-settings", ("text", "image", "video", "audio", "music", "voice")),
         }
         for module, (graph_id, slots) in scopes.items():
             for lang in ("zh", "en"):

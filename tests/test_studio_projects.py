@@ -102,6 +102,38 @@ class StudioProjectsTests(unittest.TestCase):
                 self.assertEqual(all_projects.status_code, 200)
                 self.assertEqual({item["module"] for item in all_projects.json()["projects"]}, {"canvas", "hypit"})
 
+    def test_avatar_uses_one_record_for_editor_media_and_archive(self):
+        from studio_project_media import ProjectMedia
+        from studio_projects import StudioProjectConflict, StudioProjectNotFound, StudioProjectStore
+
+        with isolated_temp_directory() as folder:
+            store = StudioProjectStore(folder, FakeCanvasAdapter())
+            created = store.create("live2d", "小鹿")
+            pid = created["id"]
+            self.assertEqual(created["url"], f"/static/live2d.html?id={pid}")
+            self.assertEqual(store.list("live2d"), [created])
+            self.assertEqual(store.get(pid), created)
+            with self.assertRaises(StudioProjectNotFound):
+                store.read_live2d_record(store.create("music", "小鹿")["id"])
+            with store.lock:
+                record = store.read_live2d_record(pid)
+                record["live2d"].update(source_id="mat_original", layers=[{"name": "眼睛", "media_id": "res_eye"}])
+                record["revision"] += 1
+                store.write_live2d_record(record)
+            self.assertEqual(ProjectMedia._project(record)[2], {"mat_original", "res_eye"})
+            self.assertEqual(store.connection_snapshot(pid, "live2d")["fact"], {
+                "source_id": "mat_original", "layers": 1, "layer_names": ["眼睛"],
+            })
+            with self.assertRaises(StudioProjectConflict):
+                store.rename(pid, "旧页改名", "live2d", 1)
+            renamed = store.rename(pid, "鹿鹿", "live2d", 2)
+            store.delete(pid, "live2d", renamed["revision"])
+            self.assertEqual(store.list("live2d"), [])
+            restored = store.restore(pid, "live2d")
+            self.assertEqual(restored["name"], "鹿鹿")
+            self.assertGreater(restored["revision"], renamed["revision"])
+            self.assertEqual(store.read_live2d_record(pid)["live2d"], record["live2d"])
+
     def test_project_card_verifies_each_module_in_one_context_read(self):
         from studio_connection import create_connection_router
         from studio_projects import StudioProjectStore
@@ -113,7 +145,8 @@ class StudioProjectsTests(unittest.TestCase):
             app.include_router(create_connection_router(store.get, store.connection_snapshot))
             with TestClient(app) as client:
                 facts = {"canvas": {"nodes": 1}, "article": {"saved_layout_themes": 0},
-                         "script": {"episodes": 0}, "novel": {"volumes": 0}, "music": {"audio_versions": 0},
+                         "script": {"episodes": 0}, "novel": {"volumes": 0}, "music": {"audio_versions": 0, "has_timed_lyrics": False, "mv_plans": 0},
+                         "live2d": {"layers": 0, "source_id": None, "layer_names": []},
                          "hypit": {"top_level_source_files": 1}, "motion": {"brief_exists": True}}
                 for module, fact in facts.items():
                     with self.subTest(module=module):
@@ -129,12 +162,59 @@ class StudioProjectsTests(unittest.TestCase):
                             self.assertEqual(data["project"], card["project"])
                             self.assertEqual(data["fact"], fact)
                             self.assertEqual(data["routes"]["guide"], card["document_url"])
+                            refs = f"http://testserver/api/studio/project-media/{module}/{pid}/canvas-references"
+                            self.assertEqual(data["routes"]["resolve_canvas_media"], f"POST {refs}/resolve")
+                            self.assertEqual(data["routes"]["link_canvas_media"], f"PUT {refs}")
+                            guide = client.get(card["document_url"]).text
+                            self.assertIn(f"POST {refs}/resolve", guide)
+                            self.assertIn(f"PUT {refs}", guide)
+                            self.assertIn('"node_number":12', guide)
+                            self.assertIn("all_items", guide)
                             self.assertNotIn("private draft", summary.text)
                             self.assertNotIn("/openapi.json", card["text"])
                         if module == "canvas":
                             del adapter.items[pid]["nodes"]
                             self.assertEqual(client.get(card["context_url"]).status_code, 500)
                 self.assertEqual(client.get("/api/studio/projects/missing/agent-context?module=canvas").status_code, 404)
+
+    def test_spoken_canvas_number_links_to_each_module_without_restoring_removed_refs(self):
+        from project_storage import ProjectStorage
+        from studio_project_media import ProjectMedia, create_project_media_router
+        from studio_projects import StudioProjectStore
+        from studio_modules import PROJECT_MODULE_IDS
+        from types import SimpleNamespace
+        with isolated_temp_directory() as folder:
+            storage = ProjectStorage(folder)
+            storage.ensure_layout()
+            first, second = [storage.store_material_bytes(name.encode(), name + ".png") for name in ("第一张", "第二张")]
+            adapter = FakeCanvasAdapter()
+            adapter.items["canvas-old"]["nodes"] = [{
+                "id": "source", "displayNumber": 12, "images": [{"url": first["url"]}, {"materialId": second["id"]}],
+                "promptDraftText": "private draft", "runInputRefs": [{"url": second["url"]}],
+            }]
+            store = StudioProjectStore(folder, adapter)
+            media = ProjectMedia(storage, store, SimpleNamespace(sync_errors=lambda: []))
+            app = FastAPI()
+            app.include_router(create_project_media_router(media))
+            with TestClient(app, client=("127.0.0.1", 32000)) as client:
+                body = {"canvas_id": "canvas-old", "selections": [{"node_number": 12, "all_items": True}]}
+                for module in sorted(PROJECT_MODULE_IDS):
+                    target = store.create(module, "同名作品")
+                    pid = target["id"]
+                    prefix = f"/api/studio/project-media/{module}/{pid}"
+                    endpoint = prefix + "/canvas-references"
+                    selection = client.post(endpoint + "/resolve", json=body)
+                    selection.raise_for_status()
+                    self.assertNotIn("private draft", selection.text)
+                    commit = selection.json()["commit"]
+                    self.assertEqual(client.put(endpoint, json=commit).json()["added"], 2)
+                    self.assertEqual(client.put(endpoint, json=commit).json()["added"], 0)
+                    client.delete(prefix + "/references/" + first["id"]).raise_for_status()
+                    self.assertEqual(client.put(endpoint, json=commit).status_code, 409)
+                    refs = [row["media_id"] for row in media._pins()["items"] if row["project_id"] == pid]
+                    self.assertEqual(refs, [second["id"]])
+                    self.assertEqual(store.get(pid, module), target)
+                self.assertEqual(storage.list_runs(), [])
 
     def test_connection_prompts_link_to_complete_markdown(self):
         from studio_connection import create_connection_router

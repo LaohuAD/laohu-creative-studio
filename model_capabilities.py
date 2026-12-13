@@ -960,10 +960,14 @@ def _runninghub_media_role(field_key: str, operation: str, media_type: str) -> s
     return "prompt"
 
 
+def _runninghub_registry_id(item):
+    return str(item.get("name_en") or item.get("id") or item.get("endpoint") or "").strip()
+
+
 def runninghub_profile_from_registry_item(item: Dict[str, Any]) -> Dict[str, Any]:
     """Convert one official RunningHub registry entry into the canvas contract."""
     item = item if isinstance(item, dict) else {}
-    model_id = str(item.get("name_en") or item.get("id") or item.get("endpoint") or "").strip()
+    model_id = _runninghub_registry_id(item)
     output_type = str(item.get("output_type") or item.get("outputType") or "").strip().lower()
     node_type = {
         "image": "image_generation",
@@ -2387,10 +2391,11 @@ class ModelCapabilityRegistry:
             profiles[profile["model_id"]] = profile
         return profiles
 
-    def runninghub_snapshot_profiles(self, region: str = "global") -> Dict[str, Dict[str, Any]]:
+    def runninghub_snapshot_profiles(self, region: str = "global", *, official_profiles=None) -> Dict[str, Dict[str, Any]]:
         safe_region = "cn" if str(region or "").strip().lower() == "cn" else "global"
         path = self.root / "data" / "model_capabilities" / "snapshots" / f"runninghub-{safe_region}.json"
-        official_profiles = self.runninghub_official_snapshot_profiles()
+        if official_profiles is None:
+            official_profiles = self.runninghub_official_snapshot_profiles()
         profiles: Dict[str, Dict[str, Any]] = {}
         if not path.is_file():
             return official_profiles
@@ -2403,6 +2408,12 @@ class ModelCapabilityRegistry:
             return official_profiles
         for item in items:
             if not isinstance(item, dict):
+                continue
+            # Keep regional insertion order without converting a schema that
+            # the official profile below would immediately replace.
+            model_id = _runninghub_registry_id(item)
+            if model_id in official_profiles:
+                profiles[model_id] = official_profiles[model_id]
                 continue
             try:
                 profile = runninghub_profile_from_registry_item(item)
@@ -2676,7 +2687,7 @@ class ModelCapabilityRegistry:
             scopes.append((scoped, region))
         return scopes
 
-    def _catalog_models_for_provider(self, provider, capability_id, profile_set, region=""):
+    def _catalog_models_for_provider(self, provider, capability_id, profile_set, region="", *, official_profiles=None):
         indexed_profiles = {}
         for item in profile_set.get("models") or []:
             model_id = str(item.get("model_id") or "").strip()
@@ -2684,7 +2695,8 @@ class ModelCapabilityRegistry:
             if model_id and node_type:
                 indexed_profiles.setdefault((model_id, node_type), []).append(item)
         if capability_id == "runninghub":
-            for model_id, profile in self.runninghub_snapshot_profiles(region or provider.get("rh_region") or "global").items():
+            site = region or provider.get("rh_region") or "global"
+            for model_id, profile in self.runninghub_snapshot_profiles(site, official_profiles=official_profiles).items():
                 # 站点快照沿用原有优先级：同模型与节点的静态条目由当前站点快照替代。
                 indexed_profiles[(model_id, str(profile.get("node_type") or "").strip())] = [profile]
         models = []
@@ -2729,8 +2741,9 @@ class ModelCapabilityRegistry:
                     item["family_id"] = str(item.get("family_id") or item["model_id"]).strip()
                     item["family_name"] = item.get("family_name") or item.get("display_name") or item["family_id"]
                     item["variant_id"] = str(item.get("variant_id") or item.get("operation") or item["model_id"]).strip()
-                    item["inputs"] = deepcopy(item.get("inputs") or {})
-                    item["parameters"] = deepcopy(item.get("parameters") or {})
+                    # The source was already deep-copied above.
+                    item["inputs"] = item.get("inputs") or {}
+                    item["parameters"] = item.get("parameters") or {}
                     for spec in model_content_text_fields(item).values():
                         spec["ui_model_text_input"] = True
                     item["selection_unavailable_reason"] = generation_visibility_issue(item)
@@ -2738,23 +2751,27 @@ class ModelCapabilityRegistry:
                     if capability_id == "runninghub":
                         item["regions"] = [region or str(provider.get("rh_region") or "global").strip().lower()]
                     models.append(item)
-            models = normalize_model_classifications(models, capability_id)
-        return models
+        return normalize_model_classifications(models, capability_id)
 
     def build_catalog(self, providers: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
         loaded = self.load()
         registry = loaded["registry"]
         profile_sets = loaded["profiles"]
         runtime_providers = []
+        official_profiles = None
         for provider in providers or []:
             if provider.get("enabled") is False:
                 continue
             capability_id = self.capability_provider_id(provider)
+            if capability_id == "runninghub" and official_profiles is None:
+                official_profiles = self.runninghub_official_snapshot_profiles()
             profile_set = profile_sets.get(capability_id) or {}
             scopes = self._runninghub_catalog_scopes(provider)
             models_by_key = {}
             for scoped, region in scopes:
-                for model in self._catalog_models_for_provider(scoped, capability_id, profile_set, region):
+                for model in self._catalog_models_for_provider(
+                    scoped, capability_id, profile_set, region, official_profiles=official_profiles
+                ):
                     key = (
                         str(model.get("model_id") or ""),
                         str(model.get("node_type") or ""),
@@ -3052,6 +3069,16 @@ class ModelCapabilityRegistry:
         ]
         return str(mapping[media_matches[0]]) if len(media_matches) == 1 else ""
 
+    def validate_configuration(
+        self, providers, provider_id, model_id, node_type, *, parameters=None, operation="",
+    ):
+        """建节点、改模型时输入可能尚未连线，完整请求仍由 validate_request 预检。"""
+        profile = self.find_model(providers, provider_id, model_id, node_type, operation=operation)
+        if not profile or not profile.get("runnable") or profile.get("validation_mode") != "strict":
+            raise ModelCapabilityError(f"模型 {model_id} 未启用或尚无可运行的能力档案")
+        self._validate_parameter_schema(profile, model_id, self._effective_parameters(profile, parameters))
+        return profile
+
     def validate_request(
         self,
         providers: Iterable[Dict[str, Any]],
@@ -3169,6 +3196,17 @@ class ModelCapabilityRegistry:
         if input_metadata is not None:
             self.validate_input_metadata(profile, input_metadata, parameters)
 
+        self._validate_parameter_schema(profile, model_id, parameters)
+        if profile.get("provider_id") == "ai-money" or str(profile.get("model_id") or "").startswith(("MiniMax-H3", "laohu-image-g-v2.5-", "suno-")):
+            from laohu_protocols import validate_parameters
+            try:
+                validate_parameters(profile["model_id"], parameters, counts, normalized_roles, input_metadata)
+            except ValueError as exc:
+                raise ModelCapabilityError(str(exc)) from exc
+        return profile
+
+    @staticmethod
+    def _validate_parameter_schema(profile, model_id, parameters):
         allowed_parameters = set((profile.get("parameters") or {}).keys())
         required_parameters = sorted(
             key for key, spec in (profile.get("parameters") or {}).items()
@@ -3201,13 +3239,6 @@ class ModelCapabilityRegistry:
                     if spec.get("max") is not None and numeric > float(spec["max"]):
                         raise ModelCapabilityError(f"模型 {model_id} 的参数 {key} 不能大于 {spec['max']}")
                 raise ModelCapabilityError(f"模型 {model_id} 的参数 {key} 不支持取值 {value}")
-        if profile.get("provider_id") == "ai-money" or str(profile.get("model_id") or "").startswith(("MiniMax-H3", "laohu-image-g-v2.5-", "suno-")):
-            from laohu_protocols import validate_parameters
-            try:
-                validate_parameters(profile["model_id"], parameters, counts, normalized_roles, input_metadata)
-            except ValueError as exc:
-                raise ModelCapabilityError(str(exc)) from exc
-        return profile
 
     @staticmethod
     def _format_bytes(value: Any) -> str:

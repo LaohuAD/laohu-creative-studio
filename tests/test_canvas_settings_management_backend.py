@@ -308,7 +308,10 @@ class CanvasSettingsManagementBackendTests(unittest.TestCase):
             profile = Path(temp) / "fixture.json"
             registry.registry_path.write_text(json.dumps({"providers": [{"file": profile.name}]}))
             profile.write_text("{}")
-            providers = [{"id": "fixture", "enabled": True}]
+            model = {"model_id": "m","node_type": "text_generation",
+                     "readiness": "ready", "runnable": True}
+            providers = [{"id": "fixture", "enabled": True, "capability_provider_id":"fixture",
+                          "models":[{**model, "parameters":[{"key":"ignored"}]}]}]
             def build(*_args):
                 return {"options": [], "providers": copy.deepcopy(providers),
                         "profile": profile.read_text()}
@@ -323,12 +326,32 @@ class CanvasSettingsManagementBackendTests(unittest.TestCase):
                     self.assertEqual(normal, managed)
                     return managed
 
+                compact = asyncio.run(main.model_capabilities(view="settings"))
+                self.assertEqual(json.loads(compact.body), {"providers":[
+                    {"id":"fixture", "capability_provider_id":"fixture", "models":[model]}]})
+                normal = asyncio.run(main.model_capabilities())
+                tag = normal.headers["etag"]
+                cached = asyncio.run(main.model_capabilities(if_none_match=tag))
+                self.assertEqual((cached.status_code, cached.body), (304, b""))
                 read()["options"].append("local edit")
                 self.assertEqual(read()["options"], [])
                 self.assertEqual((formal.call_count, management.call_count), (1, 1))
                 providers[0]["enabled"] = False
+                providers[0]["models"][0]["runnable"] = False
                 self.assertFalse(read()["providers"][0]["enabled"])
-                profile.write_text('{"revision": 2}')
+                self.assertEqual(asyncio.run(main.model_capabilities(if_none_match=tag)).status_code, 200)
+                updated = json.loads(asyncio.run(main.model_capabilities(view="settings")).body)
+                self.assertFalse(updated["providers"][0]["models"][0]["runnable"])
+                app = FastAPI()
+                app.include_router(create_canvas_settings_router(
+                    self.make_service()[0], get_catalog=lambda: main._canvas_catalog_snapshot(management=True)))
+                with TestClient(app) as client:
+                    route = "/api/studio/canvas/model-management-catalog"
+                    current = client.get(route)
+                    headers = {"If-None-Match":current.headers["etag"]}
+                    self.assertEqual(client.get(route, headers=headers).status_code, 304)
+                    profile.write_text('{"revision": 2}')
+                    self.assertEqual(client.get(route, headers=headers).status_code, 200)
                 self.assertEqual(read()["profile"], profile.read_text())
                 self.assertEqual((formal.call_count, management.call_count), (3, 3))
 

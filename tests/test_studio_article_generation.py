@@ -220,6 +220,9 @@ class StudioArticleGenerationTests(unittest.TestCase):
             self.assertEqual(len(updated_article["cover_variants"]), 1)
             cleared_task = storage.get_canvas_task("article-flow-run-1")
             self.assertNotIn("article_association_error", cleared_task["result"])
+            stamp = storage._index_signature(storage.canvas_task_index_path)
+            asyncio.run(bridge.get(article_project["id"], "article-flow-run-1"))
+            self.assertEqual(storage._index_signature(storage.canvas_task_index_path), stamp)
 
     def test_real_runner_article_store_and_project_storage_complete_route_association(self):
         """真实 runner、文章存储与托管结果存储共同完成提交、收集、关联和幂等重放。"""
