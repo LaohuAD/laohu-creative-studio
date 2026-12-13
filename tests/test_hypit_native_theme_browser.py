@@ -184,9 +184,12 @@ root.dataset.laohuTheme=root.dataset.studioAppearance;})();</script>
         return response.get("result", {}).get("value")
 
     def read_native_dom(self, identity, appearance):
-        self.cdp("Page.navigate", {"url": f"{self.fixture_url}?theme_id={identity}&appearance={appearance}"})
+        url = f"{self.fixture_url}?theme_id={identity}&appearance={appearance}"
+        self.cdp("Page.navigate", {"url": url})
+        expected_url = json.dumps(url)
         ready = self.evaluate(r"""(async()=>{
-          const params=new URLSearchParams(location.search),root=document.documentElement;
+          const expectedUrl=""" + expected_url + r""";
+          const params=new URL(expectedUrl).searchParams;
           const requiredSheets=['/static/css/studio-theme-palettes.css','/static/css/hypit-native-theme.css'];
           for(let i=0;i<100;i++){
             const sheets=[...document.querySelectorAll('link[rel="stylesheet"]')];
@@ -195,12 +198,12 @@ root.dataset.laohuTheme=root.dataset.studioAppearance;})();</script>
               loadedSheets=requiredSheets.every(path=>sheets.some(link=>
                 new URL(link.href,location.href).pathname===path && link.sheet && link.sheet.cssRules.length>0));
             }catch(_error){loadedSheets=false;}
-            const roles=getComputedStyle(root);
+            const root=document.documentElement,roles=getComputedStyle(root);
             const themeReady=root.dataset.studioTheme===params.get('theme_id') &&
               root.dataset.studioAppearance===params.get('appearance') &&
               ['--studio-bg','--studio-soft','--studio-text','--native-code-text'].every(name=>
                 roles.getPropertyValue(name).trim());
-            if(document.readyState==='complete' && loadedSheets && themeReady &&
+            if(location.href===expectedUrl && document.readyState==='complete' && loadedSheets && themeReady &&
                document.querySelector('.code-line .line-number') &&
                document.querySelector('.property-group h3')) return true;
             await new Promise(resolve=>setTimeout(resolve,50));

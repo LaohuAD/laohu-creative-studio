@@ -183,6 +183,19 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
         cls.cdp("Page.addScriptToEvaluateOnNewDocument", {"source": """(() => {
           window.__scriptCanvasBrowserErrors=[];
           window.__scriptCanvasReadyForTest=false;
+          window.waitForCanvasPaint=async (expected, ready=()=>true)=>{
+            const deadline=performance.now()+5000;
+            while(performance.now()<deadline){
+              const matrix=new DOMMatrix(getComputedStyle(world).transform);
+              // CSS matrix serialization rounds large offsets to six significant digits.
+              if(Math.abs(matrix.a-expected.scale)<.00001 &&
+                 Math.abs(matrix.e-expected.x)<.51 && Math.abs(matrix.f-expected.y)<.51 && ready())return;
+              await new Promise(requestAnimationFrame);
+            }
+            throw new Error('Canvas layout did not catch up to its viewport: '+JSON.stringify({
+              expected,transform:getComputedStyle(world).transform,inline:world.style.transform
+            }));
+          };
           addEventListener('error', event=>window.__scriptCanvasBrowserErrors.push(String(event.message||'')));
           addEventListener('unhandledrejection', event=>window.__scriptCanvasBrowserErrors.push(String(event.reason?.stack||event.reason||'')));
           addEventListener('canvas-ready',()=>{window.__scriptCanvasReadyForTest=true;},{once:true});
@@ -413,7 +426,7 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                     x:120+(i%20)*350,y:140+Math.floor(i/20)*280,w:220,h:150,images:[],displayNumber:i+1}));
                 canvas.nodes=nodes;
                 canvas.connections=nodes.slice(1).map((n,i)=>({from:'n'+i,to:n.id,kind:'input'}));
-                render(); await frame();
+                render(); await frame(); await waitForCanvasPaint({...viewport});
                 const el=world.querySelector('.image-node[data-id="n1"]');
                 const line=world.querySelector('.conn-line[data-conn-index="0"]');
                 const oldPath=line.getAttribute('d');
@@ -433,6 +446,7 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                 saveTimer=null;
                 shell.dispatchEvent(new WheelEvent('wheel',{deltaY:100,bubbles:true,cancelable:true,clientX:500,clientY:240}));
                 await frame();
+                await waitForCanvasPaint({...viewport});
                 const start=el.getBoundingClientRect();
                 mouse(el,'mousedown',start.x+10,start.y+10);
                 for(let i=1;i<=5;i++){
@@ -441,6 +455,10 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                 }
                 mouse(window,'mouseup',start.x+35,start.y+25);
                 await frame();
+                const moveX=()=>el.getBoundingClientRect().x-start.x;
+                const moveY=()=>el.getBoundingClientRect().y-start.y;
+                for(let deadline=performance.now()+5000;performance.now()<deadline &&
+                    (Math.abs(moveX()-25)>=.2 || Math.abs(moveY()-15)>=.2);) await frame();
                 const last=el.getBoundingClientRect();
                 const end=line.getPointAtLength(line.getTotalLength());
                 const hit=world.querySelector('.conn-hit[data-conn-index="0"]');
@@ -472,7 +490,7 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                 canvas.nodes=nodes;
                 canvas.connections=nodes.slice(1).map(n=>({from:'pan0',to:n.id,kind:'input'}));
                 viewport={x:800,y:-10000,scale:2};
-                render(); applyViewport(); await frame(); await frame();
+                render(); applyViewport(); await waitForCanvasPaint({...viewport});
                 const row=canvasNodeElements.get('pan6'), text=row.querySelector('.media-text-preview');
                 const snapshot=canvasSyncCurrentSnapshot();
                 snapshot.nodes[6].images[0].text='snapshot only';
@@ -499,8 +517,10 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                             mouse(!round && j===5?text:window,'mousemove',100+2*delta,200+delta);
                         }
                         await frame();
-                        const m=new DOMMatrix(getComputedStyle(world).transform);
-                        drift=Math.max(drift,Math.abs(m.e-800-round*60-i*10),Math.abs(m.f+10000-round*30-i*5));
+                        const expected={x:800+round*60+i*10,y:-10000+round*30+i*5,scale:2};
+                        const written=new DOMMatrix(world.style.transform);
+                        drift=Math.max(drift,Math.abs(written.e-expected.x),Math.abs(written.f-expected.y));
+                        await waitForCanvasPaint(expected);
                     }
                     if(round) await new Promise(resolve=>setTimeout(resolve,600));
                     mouse(window,'mouseup',160,230);
@@ -545,7 +565,7 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                 canvas.connections=nodes.slice(1).map((n,i)=>({from:'n'+i,to:n.id,kind:'input'}));
                 viewport={scale:.18,x:20,y:70};
                 selectedId='n88'; selectedIds=[];
-                render(); applyViewport(); await frame();
+                render(); applyViewport(); await waitForCanvasPaint({...viewport});
                 const head=canvasNodeElements.get('n88').querySelector('.node-head');
                 const passive=canvasNodeElements.get('n89').querySelector('.node-head');
                 const dot=minimapContent.querySelector('.minimap-node');
@@ -587,18 +607,31 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                     }
                     await frame();
                     previousTransform=world.style.transform;
-                    const m=new DOMMatrix(getComputedStyle(world).transform);
+                    const m=new DOMMatrix(previousTransform);
                     drift=Math.max(drift,Math.abs(m.e-expected.x),Math.abs(m.f-expected.y),
-                        Math.abs(m.a-expected.scale)*1000,Math.abs(head.getBoundingClientRect().height-24));
+                        Math.abs(m.a-expected.scale)*1000);
+                    await waitForCanvasPaint(expected);
+                    const headingScale=new DOMMatrix(head.style.transform).a;
+                    drift=Math.max(drift,Math.abs(headingScale*expected.scale-1)*24);
                 }
                 obs.disconnect();
                 for(const el of [shell,minimapContent]){
                     delete el.clientWidth;
                     delete el.clientHeight;
                 }
+                const markerStyle=()=>new DOMMatrix(getComputedStyle(minimapMarkerLayer).transform);
+                const targetMarkerStyle=new DOMMatrix(minimapMarkerLayer.style.transform);
+                const markerPositionMatches=()=>{
+                    const m=markerStyle();
+                    return Math.abs(m.a-targetMarkerStyle.a)<.00001 &&
+                        Math.abs(m.e-targetMarkerStyle.e)<.01 && Math.abs(m.f-targetMarkerStyle.f)<.01;
+                };
+                await waitForCanvasPaint(expected,markerPositionMatches);
                 const live=dot.getBoundingClientRect();
                 for(let deadline=performance.now()+5000;wheelZoomTimer && performance.now()<deadline;) await frame();
                 await frame();
+                await waitForCanvasPaint(expected);
+                await frame(); await frame();
                 const settled=dot.getBoundingClientRect();
                 return {expected,paints,rewrites,drift,lateReads,mapDrift:Math.hypot(live.x-settled.x,live.y-settled.y),
                     labelFits:passive.getBoundingClientRect().width<=passive.parentElement.getBoundingClientRect().width+1,
@@ -638,7 +671,7 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                 canvas.nodes=nodes;
                 canvas.connections=nodes.slice(1).map(n=>({from:'row0',to:n.id,kind:'input'}));
                 viewport={x:0,y:100-6*850*.32,scale:.32};
-                render(); applyViewport(); await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame);
+                render(); applyViewport(); await waitForCanvasPaint({...viewport});
                 window.row=canvasNodeElements.get('row6');
                 window.focusCalls=0; window.snapshots=0;
                 const focus=focusSmartNodeInViewport, snapshot=snapshotForUndo;
@@ -682,7 +715,11 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                 self.assertGreater(result["scale"],1,result)
                 self.assertLess(result["center"],1,result)
                 self.assertEqual(result["edges"],89)
-                self.evaluate("focusCalls=0; viewport={x:0,y:100-6*850*.32,scale:.32}; applyViewport()")
+                self.evaluate("""(async()=>{
+                    focusCalls=0; viewport={x:0,y:100-6*850*.32,scale:.32};
+                    applyViewport();
+                    await waitForCanvasPaint({...viewport});
+                })()""")
             self.assertEqual(self.evaluate("window.__scriptCanvasBrowserErrors"), [])
         finally:
             self.cdp("Page.navigate", {"url":"about:blank"})
@@ -710,21 +747,38 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                 await frame();
                 toast('测试提示',{action:'logs'});
                 enterZoomPreview();
-                await frame(); await frame();
+                await waitForCanvasPaint({...viewport},()=>world.classList.contains('extended-canvas')
+                    && getComputedStyle(world).backfaceVisibility==='visible');
                 const notice=document.getElementById('toast'), button=notice.querySelector('button');
                 const transparent=getComputedStyle(notice).pointerEvents==='none' && getComputedStyle(button).pointerEvents==='auto';
                 const group=canvasNodeElements.get('group');
                 const barFits=group.querySelector('.smart-group-drag-bar').getBoundingClientRect().height<=group.getBoundingClientRect().height;
                 const fits=first.getBoundingClientRect().top>=0 && last.getBoundingClientRect().bottom<=shell.clientHeight;
-                focusSmartNodeInViewport('n1');
                 const frames=[];
-                for(let i=0;i<6;i++){
-                    await frame();
-                    const style=getComputedStyle(world);
-                    frames.push({flat:style.willChange==='auto' && style.backfaceVisibility==='visible'
-                        && !world.getAnimations().length && !world.style.transform.includes('translate3d'),
-                        visible:img.isConnected && img.naturalWidth>0 && last.getBoundingClientRect().height>0,
-                        synced:Math.abs(new DOMMatrix(style.transform).a-viewport.scale)<.001});
+                if(viewportFrame)cancelAnimationFrame(viewportFrame);
+                viewportFrame=0;
+                const nativeFrame=window.requestAnimationFrame;
+                let drawFocusFrame;
+                window.requestAnimationFrame=callback=>{
+                    if(callback!==drawViewportFrame)return nativeFrame(callback);
+                    drawFocusFrame=callback;
+                    return -1;
+                };
+                try{
+                    focusSmartNodeInViewport('n1');
+                    const start=focusMotion.at;
+                    for(let i=1;i<=6;i++){
+                        drawFocusFrame(start+i*40);
+                        await waitForCanvasPaint({...viewport},()=>getComputedStyle(world).willChange==='auto');
+                        const style=getComputedStyle(world);
+                        frames.push({flat:style.willChange==='auto' && style.backfaceVisibility==='visible'
+                            && !world.getAnimations().length && !world.style.transform.includes('translate3d'),
+                            visible:img.isConnected && img.naturalWidth>0 && last.getBoundingClientRect().height>0,
+                            synced:Math.abs(new DOMMatrix(style.transform).a-viewport.scale)<.001});
+                    }
+                }finally{
+                    window.requestAnimationFrame=nativeFrame;
+                    viewportFrame=0;
                 }
                 shell.dispatchEvent(new WheelEvent('wheel',{deltaY:80,bubbles:true,cancelable:true,clientX:400,clientY:300}));
                 await frame();const stopped=viewport.scale;

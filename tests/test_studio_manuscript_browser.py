@@ -1230,7 +1230,9 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
                 size.value='24';
                 size.dispatchEvent(new Event('change'));
                 await document.fonts.ready;
-                await new Promise(requestAnimationFrame);
+                for(let deadline=performance.now()+5000;performance.now()<deadline &&
+                    (getComputedStyle(input).fontSize!=='24px' || input.scrollHeight>input.clientHeight+1);)
+                    await new Promise(requestAnimationFrame);
                 return {preserved:input.isConnected && input.value===text,
                     fontSize:getComputedStyle(input).fontSize,
                     clientHeight:input.clientHeight, scrollHeight:input.scrollHeight, controlWidth:size.offsetWidth};

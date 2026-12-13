@@ -1170,14 +1170,20 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
 
     def test_selecting_adjacent_templates_keeps_the_directory_viewport(self):
         self.navigate("/static/article-list.html")
-        self.wait_for("document.querySelectorAll('.article-template-option').length>=5", "模板目录没有加载")
+        self.cdp("Page.bringToFront")
+        self.wait_for("document.querySelectorAll('.article-template-option').length>=5 && "
+                      "document.fonts.status==='loaded'", "模板目录没有加载")
         result = self.evaluate("""(async()=>{
             const list=document.querySelector('.article-template-options');
-            list.style.maxHeight='120px';
-            list.style.overflowY='auto';
+            Object.assign(list.style,{height:'120px',overflowY:'auto',gridTemplateColumns:'minmax(0,1fr)'});
             const options=[...list.querySelectorAll('.article-template-option')];
             const fourth=options[3], fifth=options[4];
-            fourth.scrollIntoView({block:'center'});
+            const deadline=performance.now()+5000;
+            while(performance.now()<deadline && list.scrollHeight<=list.clientHeight)
+                await new Promise(requestAnimationFrame);
+            list.scrollTop=list.scrollHeight-list.clientHeight;
+            while(performance.now()<deadline && !list.scrollTop)
+                await new Promise(requestAnimationFrame);
             const top=list.scrollTop;
             for(const button of [fourth,fifth]){
                 button.click();
