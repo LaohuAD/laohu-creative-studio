@@ -769,10 +769,19 @@ class BrowserBehaviourTests(unittest.TestCase):
                   scrollWidth:element.scrollWidth,clientWidth:element.clientWidth},
                 hit:hit?{tag:hit.tagName,className:String(hit.className||'')}:null};
             })()`);
+            await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:point.x,y:point.y});
             await send('Input.dispatchMouseEvent',{type:'mouseWheel',x:point.x,y:point.y,deltaX:Number(deltaX),deltaY:Number(deltaY)});
-            await delay(120);
-            point.after=await evaluate(`(()=>{const element=document.querySelector(${selectorLiteral});
-              return {top:element.scrollTop,left:element.scrollLeft};})()`);
+            const maxTop=point.before.scrollHeight-point.before.clientHeight;
+            const canMove=deltaY>0?point.before.top<maxTop-1:deltaY<0&&point.before.top>1;
+            const deadline=Date.now()+1500;
+            let previous=point.before;
+            do {
+              await delay(40);
+              point.after=await evaluate(`(()=>{const element=document.querySelector(${selectorLiteral});
+                return {top:element.scrollTop,left:element.scrollLeft};})()`);
+              if(!canMove || (point.after.top!==point.before.top && point.after.top===previous.top))break;
+              previous=point.after;
+            } while(Date.now()<deadline);
             return point;
           };
           const click=async(selector)=>{
