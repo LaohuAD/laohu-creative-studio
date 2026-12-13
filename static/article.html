@@ -28,11 +28,15 @@
     <link rel="stylesheet" href="/static/css/theme.css">
     <link rel="stylesheet" href="/static/css/studio-theme-palettes.css">
     <link rel="stylesheet" href="/static/css/studio-article.css">
+    <link rel="stylesheet" href="/static/css/studio-workspace.css">
 </head>
 <body>
     <div class="article-app">
         <header class="article-toolbar">
-            <div class="article-title-block"><h1 id="articleTitle">文章创作</h1></div>
+            <div class="article-title-block">
+                <button type="button" id="articleRailToggle" class="article-icon-button" aria-controls="articleManagementDrawer" aria-expanded="false" aria-label="收起或展开管理栏"><i data-lucide="panel-left" aria-hidden="true"></i></button>
+                <h1 id="articleTitle">文章创作</h1>
+            </div>
             <nav class="article-body-view-tabs article-kinds" aria-label="创作内容">
                 <button id="wechatKind" type="button" class="article-view-tab" aria-pressed="true">公众号文章</button>
                 <button id="spokenKind" type="button" class="article-view-tab" aria-pressed="false">口播稿子</button>
@@ -50,9 +54,17 @@
                 <span></span><button type="button" data-writing-retry>重试保存</button><button type="button" data-writing-discard>采用已保存内容</button>
             </div>
             <div class="article-workspace">
-                <details id="articleManagementDrawer" class="article-management-drawer" open>
+                <nav class="article-dock" aria-label="文章管理"></nav>
+                <details id="articleManagementDrawer" class="article-management-drawer">
                     <summary id="articleManagementSummary" class="article-management-summary">文章管理与历史</summary>
                     <aside class="article-layout-rail" aria-label="文章管理与排版">
+                        <nav class="article-jumps" aria-label="管理内容">
+                            <button type="button" id="articleAllSections" aria-pressed="true">全部</button>
+                            <button type="button" data-jump="articleTitleVersionsHeading">标题</button>
+                            <button type="button" data-jump="articleCoverCurrentHeading">封面</button>
+                            <button type="button" data-jump="articleBodyVersionsHeading">正文</button>
+                            <button type="button" data-jump="articleLayoutsTitle">排版</button>
+                        </nav>
                         <section class="article-management-section article-version-group" aria-labelledby="articleTitleVersionsHeading">
                             <div class="article-section-heading"><h2 id="articleTitleVersionsHeading">标题</h2></div>
                             <div class="article-version-current"><strong id="articleTitleVersionCurrent">—</strong><small id="articleTitleVersionCurrentMeta"></small></div>
@@ -125,30 +137,33 @@
                             </div>
                         </details>
                         </div>
-                        <div class="article-body-actions">
-                            <button id="articleCopyTitleButton" class="article-secondary-button" type="button" disabled><i data-lucide="copy" aria-hidden="true"></i><span>复制标题</span></button><span id="articleTitleFeedback" class="article-action-feedback" role="status" aria-live="polite" aria-atomic="true" hidden></span>
-                            <button id="articleCopyButton" class="article-primary-button" type="button" disabled><i data-lucide="copy" aria-hidden="true"></i><span>复制正文</span></button>
-                            <button id="articleFullPreviewButton" class="article-secondary-button" type="button" aria-pressed="false"><i data-lucide="maximize-2" aria-hidden="true"></i><span>完整预览</span></button>
-                            <button id="articleExportButton" class="article-secondary-button" type="button" disabled><i data-lucide="download" aria-hidden="true"></i><span>导出</span></button>
-                            <span id="articleCopyFeedback" class="article-action-feedback" role="status" aria-live="polite" aria-atomic="true" hidden></span>
-                            <p id="articleCompareActionHint" class="article-visually-hidden">双击正文文字可编辑，离开文字后自动保存到原版本。</p>
-                        </div>
-                    </div>
-                    <div class="article-body-subtoolbar">
-                        <h2 id="articleBodySectionHeading">正文</h2>
-                        <div id="articleBodyViewTabs" class="article-body-view-tabs" role="tablist" aria-label="正文视图">
-                            <button id="articlePreviewTab" class="article-view-tab" type="button" role="tab" aria-selected="true" aria-controls="articlePreviewPanel">排版预览</button>
-                            <button id="articleCompareTab" class="article-view-tab" type="button" role="tab" aria-selected="false" aria-controls="articleComparePanel">正文对比</button>
+                        <div class="article-body-subtoolbar">
+                            <h2 id="articleBodySectionHeading">正文</h2>
+                            <div id="articleBodyViewTabs" class="article-body-view-tabs" role="tablist" aria-label="正文视图">
+                                <button id="articlePreviewTab" class="article-view-tab" type="button" role="tab" aria-selected="true" aria-controls="articlePreviewPanel">排版预览</button>
+                                <button id="articleCompareTab" class="article-view-tab" type="button" role="tab" aria-selected="false" aria-controls="articleComparePanel">正文对比</button>
+                            </div>
+                            <button type="button" id="articleCompareHistory" class="article-secondary-button" aria-controls="articleBodyHistoryDetails">
+                                <i data-lucide="history" aria-hidden="true"></i><span>选择历史正文</span>
+                            </button>
+                            <div class="article-body-actions">
+                                <button id="articleCopyTitleButton" class="article-secondary-button" type="button" disabled><i data-lucide="copy" aria-hidden="true"></i><span>复制标题</span></button><span id="articleTitleFeedback" class="article-action-feedback" role="status" aria-live="polite" aria-atomic="true" hidden></span>
+                                <button id="articleFullPreviewButton" class="article-secondary-button" type="button" aria-pressed="false"><i data-lucide="maximize-2" aria-hidden="true"></i><span>完整预览</span></button>
+                                <button id="articleExportButton" class="article-secondary-button" type="button" disabled><i data-lucide="download" aria-hidden="true"></i><span>导出</span></button>
+                                <button id="articleCopyButton" class="article-primary-button" type="button" disabled><i data-lucide="copy" aria-hidden="true"></i><span>复制正文</span></button>
+                                <span id="articleCopyFeedback" class="article-action-feedback" role="status" aria-live="polite" aria-atomic="true" hidden></span>
+                                <p id="articleCompareActionHint" class="article-visually-hidden">双击正文文字可编辑，离开文字后自动保存到原版本。</p>
+                            </div>
                         </div>
                     </div>
 
                     <div class="article-preview-region" aria-label="文章预览">
                         <section id="articlePreviewPanel" class="article-body-view" role="tabpanel" aria-labelledby="articlePreviewTab">
-                            <div class="article-preview-toolbar"><div><span id="articlePreviewThemeName">—</span><details class="article-revision-details"><summary id="articleRevisionSummary">详情</summary><small id="articlePreviewMeta"></small></details></div><span id="articlePreviewBadge" class="article-preview-badge">正在读取</span><button id="articleFullPreviewClose" class="article-icon-button" type="button" hidden aria-label="关闭完整预览"><i data-lucide="x" aria-hidden="true"></i></button></div>
+                            <div class="article-preview-toolbar"><div><span id="articlePreviewThemeName">—</span><details class="article-revision-details"><summary id="articleRevisionSummary">详情</summary><small id="articlePreviewMeta"></small><small id="articleImageNote"></small></details></div><button type="button" id="articlePhoneWidth" class="article-secondary-button" aria-pressed="false" aria-controls="articlePreviewFrame"><i data-lucide="smartphone" aria-hidden="true"></i><span>手机宽度</span></button><span id="articlePreviewBadge" class="article-preview-badge">正在读取</span><button id="articleFullPreviewClose" class="article-icon-button" type="button" hidden aria-label="关闭完整预览"><i data-lucide="x" aria-hidden="true"></i></button></div>
                             <p id="articlePreviewHistoryNote" class="article-preview-history-note" hidden>当前显示的是历史版本；可以查看，但不能复制或导出为当前版本。</p>
                             <div id="articlePreviewEmpty" class="article-preview-empty" hidden></div>
                             <iframe id="articlePreviewFrame" title="文章正文预览" sandbox="allow-same-origin" hidden></iframe>
-                            <div class="article-image-note" id="articleImageNote">复制后请在公众号编辑器中检查图片显示与样式。</div>
+
                         </section>
                         <section id="articleComparePanel" class="article-compare-panel" role="tabpanel" aria-labelledby="articleCompareTab" aria-describedby="articleCompareActionHint" hidden>
                             <div class="article-compare-scroll">
@@ -187,7 +202,9 @@
                     </div>
                 </section>
             <section id="spokenPanel" aria-labelledby="spokenKind" hidden>
-                <div class="spoken-title-grid">
+                <details id="spokenPublish">
+                    <summary id="spokenPublishHeading">平台标题与简介</summary>
+                    <div class="spoken-title-grid">
                     <div class="spoken-publication-field">
                         <div class="spoken-field-heading">
                             <label for="title-douyin" id="label-douyin" data-title-label data-zh="抖音" data-en="Douyin">抖音</label>
@@ -267,7 +284,8 @@
                         <div class="spoken-field-heading"><label for="spokenSummary" data-title-label data-zh="简介" data-en="Synopsis">简介</label></div>
                         <textarea id="spokenSummary" class="spoken-title" data-writing-field="spoken_summary" rows="2"></textarea>
                     </div>
-                </div>
+                    </div>
+                </details>
                 <div class="spoken-toolbar">
                     <div class="article-body-view-tabs">
                         <button id="spokenRead" type="button" class="article-view-tab" aria-pressed="true">朗读模式</button>

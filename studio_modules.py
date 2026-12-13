@@ -21,6 +21,8 @@ STUDIO_CAPABILITY_LABELS = MappingProxyType({
 })
 
 
+MODULE_GENERATION_OUTPUT_SLOTS = ("text", "image", "video", "audio", "music", "voice")
+
 def studio_capability_label(slot: str) -> dict[str, str]:
     """展示名称与稳定槽位键分开；返回副本供各模块安全使用。"""
     return dict(STUDIO_CAPABILITY_LABELS[slot])
@@ -80,7 +82,7 @@ _MODULES = {
         settings_canvas_title_zh="视频克隆生成配置",
         settings_canvas_title_en="Video Cloning generation settings",
         settings_canvas_kind="module-generation",
-        settings_canvas_slots=("text", "image", "video", "audio", "music", "voice"),
+        settings_canvas_slots=MODULE_GENERATION_OUTPUT_SLOTS,
     ),
     "motion": StudioModuleIdentity(
         module_id="motion",
@@ -95,7 +97,22 @@ _MODULES = {
         settings_canvas_title_zh="动画生成配置",
         settings_canvas_title_en="Animation generation settings",
         settings_canvas_kind="module-generation",
-        settings_canvas_slots=("text", "image", "video", "audio", "music", "voice"),
+        settings_canvas_slots=MODULE_GENERATION_OUTPUT_SLOTS,
+    ),
+    "live2d": StudioModuleIdentity(
+        module_id="live2d",
+        label_zh="虚拟形象",
+        label_en="Virtual Avatar",
+        project_module=True,
+        connection_document=True,
+        preparation_document=True,
+        settings_canvas_id="live2d-settings",
+        settings_project_id="__live2d_settings__",
+        settings_canvas_url="/static/smart-canvas.html?id=live2d-settings&mode=live2d-settings",
+        settings_canvas_title_zh="虚拟形象生成配置",
+        settings_canvas_title_en="Virtual Avatar generation settings",
+        settings_canvas_kind="module-generation",
+        settings_canvas_slots=MODULE_GENERATION_OUTPUT_SLOTS,
     ),
     "article": StudioModuleIdentity(
         module_id="article",
@@ -110,7 +127,7 @@ _MODULES = {
         settings_canvas_title_zh="文章生成配置",
         settings_canvas_title_en="Article generation settings",
         settings_canvas_kind="module-generation",
-        settings_canvas_slots=("text", "image", "video", "audio", "music", "voice"),
+        settings_canvas_slots=MODULE_GENERATION_OUTPUT_SLOTS,
     ),
     "music": StudioModuleIdentity(
         module_id="music",
@@ -125,7 +142,7 @@ _MODULES = {
         settings_canvas_title_zh="音乐生成配置",
         settings_canvas_title_en="Music generation settings",
         settings_canvas_kind="module-generation",
-        settings_canvas_slots=("music", "image"),
+        settings_canvas_slots=MODULE_GENERATION_OUTPUT_SLOTS,
     ),
     "script": StudioModuleIdentity(
         module_id="script",
@@ -140,7 +157,7 @@ _MODULES = {
         settings_canvas_title_zh="剧本文本设置",
         settings_canvas_title_en="Script text settings",
         settings_canvas_kind="module-generation",
-        settings_canvas_slots=("text",),
+        settings_canvas_slots=MODULE_GENERATION_OUTPUT_SLOTS,
     ),
     "novel": StudioModuleIdentity(
         module_id="novel",
@@ -155,7 +172,7 @@ _MODULES = {
         settings_canvas_title_zh="小说文本设置",
         settings_canvas_title_en="Novel text settings",
         settings_canvas_kind="module-generation",
-        settings_canvas_slots=("text",),
+        settings_canvas_slots=MODULE_GENERATION_OUTPUT_SLOTS,
     ),
 }
 

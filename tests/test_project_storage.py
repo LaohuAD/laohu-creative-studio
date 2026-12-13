@@ -1,3 +1,4 @@
+import hashlib
 import json
 import tempfile
 import unittest
@@ -123,7 +124,26 @@ class ProjectStorageTests(unittest.TestCase):
         self.storage.create_canvas_task({'id':'compact','status':'queued','private_snapshot':snapshot})
         raw=self.storage.canvas_task_index_path.read_text()
         self.assertEqual(raw.count('\n'),1)
+        index = json.loads(raw)
+        self.assertNotIn('private_snapshot', index['items'][0])
+        self.assertNotIn('private_snapshot', json.dumps(index, ensure_ascii=False))
         self.assertEqual(ProjectStorage(self.root).get_canvas_task('compact')['private_snapshot'],snapshot)
+
+    def test_new_task_snapshot_is_content_addressed_and_summary_never_reads_it(self):
+        snapshot = {'prompt': '中文', 'nested': {'unknown_extension': [1, None]}}
+        self.storage.create_canvas_task({'id': 'separated', 'status': 'succeeded',
+                                         'private_snapshot': snapshot, 'extension': {'kept': True}})
+        index = json.loads(self.storage.canvas_task_index_path.read_text(encoding='utf-8'))
+        meta = next(value for key, value in index.items() if key.startswith('__laohu_canvas_snapshot_refs__'))
+        digest = meta['refs'][0]
+        snapshot_path = self.storage.canvas_task_snapshots_dir / f'{digest}.json'
+
+        self.assertEqual(hashlib.sha256(snapshot_path.read_bytes()).hexdigest(), digest)
+        with patch.object(self.storage, '_read_canvas_task_snapshot', side_effect=AssertionError('snapshot read')):
+            summary = self.storage.get_canvas_task_summary('separated')
+            self.assertEqual(summary['extension'], {'kept': True})
+            self.assertNotIn('private_snapshot', summary)
+            self.assertNotIn(digest, json.dumps(summary))
 
     def test_task_read_cache_reuses_unchanged_index_and_observes_other_writers(self):
         self.storage.create_canvas_task({'id':'cached','status':'queued',
@@ -147,7 +167,8 @@ class ProjectStorageTests(unittest.TestCase):
                 "result": {"media": [{"kind": "image", "resultId": "one", "text": "unused"}]},
                 "private_snapshot": {"prompt": "private"}}
         self.storage.create_canvas_task(task)
-        with patch.object(self.storage, "_load_index", wraps=self.storage._load_index) as load:
+        with patch.object(self.storage, "_read_canvas_task_snapshot",
+                          side_effect=AssertionError("settings status loaded private snapshot")):
             self.storage.recover_interrupted_canvas_tasks()
             summary = self.storage.get_settings_canvas_task("checked")
             self.assertNotIn("private_snapshot", summary)
@@ -155,10 +176,158 @@ class ProjectStorageTests(unittest.TestCase):
             summary["hypit_supported_output_slots"].clear()
             self.assertEqual(self.storage.get_settings_canvas_task("checked")["hypit_supported_output_slots"], ["image"])
             self.assertIsNone(self.storage.get_settings_canvas_task("missing"))
-            self.assertEqual(load.call_count, 1)
             ProjectStorage(self.root).update_canvas_task("checked", status="failed")
             self.assertEqual(self.storage.get_settings_canvas_task("checked")["status"], "failed")
-            self.assertEqual(self.storage.get_canvas_task("checked")["private_snapshot"], task["private_snapshot"])
+        self.assertEqual(self.storage.get_canvas_task("checked")["private_snapshot"], task["private_snapshot"])
+
+    def test_recovery_migrates_nested_legacy_snapshot_after_verified_backup(self):
+        task = {
+            'id': 'legacy-nested', 'status': 'succeeded', 'provider_id': 'fixture',
+            'private_snapshot': {
+                'request': {'prompt': '旧任务', 'nested': [{'extension': {'value': 3}}]},
+                'apiKey': 'remove-me', 'Bearer': 'Bearer private',
+            },
+            'unknown_task_field': {'preserve': ['as-is']},
+        }
+        legacy = {'version': 2, 'items': [task], 'unknown_root_field': {'preserve': True}}
+        original = json.dumps(legacy, ensure_ascii=False, separators=(',', ':')).encode('utf-8') + b'\n'
+        self.storage.canvas_task_index_path.write_bytes(original)
+
+        self.assertEqual(self.storage.recover_interrupted_canvas_tasks(), [])
+        backups = list(self.storage.backups_dir.glob('canvas_tasks-*.json'))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_bytes(), original)
+        migrated = json.loads(self.storage.canvas_task_index_path.read_text(encoding='utf-8'))
+        self.assertEqual(migrated['unknown_root_field'], {'preserve': True})
+        self.assertEqual(migrated['items'][0]['unknown_task_field'], {'preserve': ['as-is']})
+        self.assertNotIn('private_snapshot', migrated['items'][0])
+        restored = self.storage.get_canvas_task('legacy-nested')
+        self.assertEqual(restored['private_snapshot'], {
+            'request': {'prompt': '旧任务', 'nested': [{'extension': {'value': 3}}]},
+            'Bearer': '[redacted]',
+        })
+        summary = self.storage.get_canvas_task_summary('legacy-nested')
+        self.assertNotIn('private_snapshot', summary)
+
+    def test_snapshot_corruption_is_rejected_without_blocking_summary(self):
+        self.storage.create_canvas_task({'id': 'damaged', 'status': 'succeeded',
+                                         'private_snapshot': {'prompt': 'valid'}})
+        index = json.loads(self.storage.canvas_task_index_path.read_text(encoding='utf-8'))
+        meta = next(value for key, value in index.items() if key.startswith('__laohu_canvas_snapshot_refs__'))
+        path = self.storage.canvas_task_snapshots_dir / f"{meta['refs'][0]}.json"
+        path.write_text('{"prompt":"changed"}', encoding='utf-8')
+
+        with self.assertRaises(StorageError):
+            self.storage.get_canvas_task('damaged')
+        self.assertEqual(self.storage.get_canvas_task_summary('damaged')['status'], 'succeeded')
+
+    def test_failed_migration_keeps_original_and_verified_backup(self):
+        legacy = {'version': 2, 'items': [{
+            'id': 'failed-migration', 'status': 'succeeded', 'private_snapshot': {'nested': {'value': 4}}
+        }]}
+        original = json.dumps(legacy, ensure_ascii=False, separators=(',', ':')).encode('utf-8') + b'\n'
+        self.storage.canvas_task_index_path.write_bytes(original)
+
+        with patch.object(self.storage, '_store_canvas_task_snapshot', side_effect=StorageError('injected failure')):
+            with self.assertRaises(StorageError):
+                self.storage.recover_interrupted_canvas_tasks()
+
+        self.assertEqual(self.storage.canvas_task_index_path.read_bytes(), original)
+        backups = list(self.storage.backups_dir.glob('canvas_tasks-*.json'))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_bytes(), original)
+        self.assertEqual(self.storage.get_canvas_task('failed-migration')['private_snapshot'], {'nested': {'value': 4}})
+
+    def test_external_index_change_aborts_migration_and_preserves_external_write(self):
+        legacy = {'version': 2, 'items': [{
+            'id': 'external-change', 'status': 'succeeded', 'private_snapshot': {'prompt': 'old'}
+        }]}
+        original = json.dumps(legacy, ensure_ascii=False, separators=(',', ':')).encode('utf-8') + b'\n'
+        self.storage.canvas_task_index_path.write_bytes(original)
+        store_snapshot = self.storage._store_canvas_task_snapshot
+
+        def change_index_then_store(value):
+            self.storage.canvas_task_index_path.write_text('{"external":"newer"}', encoding='utf-8')
+            return store_snapshot(value)
+
+        with patch.object(self.storage, '_store_canvas_task_snapshot', side_effect=change_index_then_store):
+            with self.assertRaises(StorageError):
+                self.storage.recover_interrupted_canvas_tasks()
+        self.assertEqual(json.loads(self.storage.canvas_task_index_path.read_text(encoding='utf-8')),
+                         {'external': 'newer'})
+        self.assertEqual(list(self.storage.backups_dir.glob('canvas_tasks-*.json'))[0].read_bytes(), original)
+
+    def test_migration_is_idempotent_and_legacy_backup_can_restore(self):
+        legacy = {'version': 2, 'items': [{
+            'id': 'restorable', 'status': 'succeeded', 'private_snapshot': {'nested': [1, {'value': 'ok'}]}
+        }]}
+        original = json.dumps(legacy, ensure_ascii=False, separators=(',', ':')).encode('utf-8') + b'\n'
+        self.storage.canvas_task_index_path.write_bytes(original)
+
+        self.storage.recover_interrupted_canvas_tasks()
+        migrated_bytes = self.storage.canvas_task_index_path.read_bytes()
+        backups = list(self.storage.backups_dir.glob('canvas_tasks-*.json'))
+        snapshot_files = list(self.storage.canvas_task_snapshots_dir.glob('*.json'))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(len(snapshot_files), 1)
+        ProjectStorage(self.root).recover_interrupted_canvas_tasks()
+        self.assertEqual(self.storage.canvas_task_index_path.read_bytes(), migrated_bytes)
+        self.assertEqual(len(list(self.storage.backups_dir.glob('canvas_tasks-*.json'))), 1)
+        self.assertEqual(len(list(self.storage.canvas_task_snapshots_dir.glob('*.json'))), 1)
+
+        # Simulate restoring the verified pre-migration copy after an index incident.
+        self.storage.canvas_task_index_path.write_text('{broken', encoding='utf-8')
+        self.storage.canvas_task_index_path.write_bytes(backups[0].read_bytes())
+        ProjectStorage(self.root).recover_interrupted_canvas_tasks()
+        self.assertEqual(self.storage.get_canvas_task('restorable')['private_snapshot'],
+                         {'nested': [1, {'value': 'ok'}]})
+
+    def test_status_update_does_not_rewrite_private_snapshot(self):
+        task = self.storage.create_canvas_task({'id': 'stable-snapshot', 'status': 'queued',
+                                                'private_snapshot': {'nested': {'prompt': 'keep'}}})
+        self.assertEqual(task['private_snapshot'], {'nested': {'prompt': 'keep'}})
+        index = json.loads(self.storage.canvas_task_index_path.read_text(encoding='utf-8'))
+        meta = next(value for key, value in index.items() if key.startswith('__laohu_canvas_snapshot_refs__'))
+        snapshot_path = self.storage.canvas_task_snapshots_dir / f"{meta['refs'][0]}.json"
+        before = snapshot_path.read_bytes()
+        before_stat = snapshot_path.stat()
+
+        with patch.object(self.storage, '_store_canvas_task_snapshot', side_effect=AssertionError('snapshot rewritten')):
+            updated = self.storage.update_canvas_task('stable-snapshot', status='succeeded')
+        self.assertEqual(updated['private_snapshot'], {'nested': {'prompt': 'keep'}})
+        self.assertEqual(snapshot_path.read_bytes(), before)
+        self.assertEqual(snapshot_path.stat().st_mtime_ns, before_stat.st_mtime_ns)
+        self.assertLess(self.storage.canvas_task_index_path.stat().st_size, 1000)
+
+    def test_lightweight_status_and_early_snapshot_index_keep_task_identity(self):
+        store = self.storage
+        for key in ("one", "two"):
+            store.create_canvas_task({"id": key, "private_snapshot": {"source": key}})
+        path = store.canvas_task_index_path
+        index = json.loads(path.read_bytes())
+        refs = index.pop("__laohu_canvas_snapshot_refs__")
+        refs.pop("task_ids")
+        index["__laohu_canvas_private_snapshots__"] = refs
+        path.write_text(json.dumps(index))
+        with patch.object(store, "_read_canvas_task_snapshot", side_effect=AssertionError("不应读取快照")):
+            result = store.update_canvas_task("one", status="running", include_snapshot=False)
+            self.assertNotIn("private_snapshot", result)
+        self.assertEqual(store.get_canvas_task("one")["private_snapshot"], {"source": "one"})
+        index = json.loads(path.read_bytes())
+        index["items"].reverse()
+        path.write_text(json.dumps(index))
+        with self.assertRaises(StorageError):
+            store.get_canvas_task("one")
+
+    def test_snapshot_without_hard_links_survives_full_backup_and_restore(self):
+        with patch("project_storage.os.link", side_effect=OSError("不支持硬链接")):
+            self.storage.create_canvas_task({"id": "export", "private_snapshot": {"k": "内容"}})
+        archive = self.storage.create_backup()
+        with tempfile.TemporaryDirectory() as root:
+            restored = ProjectStorage(root)
+            restored.ensure_layout()
+            restored.restore_backup(archive)
+            self.assertEqual(restored.get_canvas_task("export")["private_snapshot"], {"k": "内容"})
 
     def test_canvas_tasks_persist_across_storage_instances(self):
         created = self.storage.create_canvas_task({
@@ -435,6 +604,10 @@ class ProjectStorageTests(unittest.TestCase):
         self.storage.set_result_source_canvas(result_id, origin)
         with patch.object(self.storage, "_load_index", wraps=self.storage._load_index) as load:
             self.storage.get_result(result_id)["source_canvas"]["title"] = "local edit"
+            for _ in range(10):
+                self.storage.set_result_source_canvas(result_id, origin)
+                other = self.storage.set_result_source_canvas(result_id, {**origin, "id": "other"})
+                self.assertEqual(other["source_canvas"], origin)
             self.assertEqual(self.storage.get_result(result_id)["source_canvas"], origin)
             self.assertIsNone(self.storage.get_result("missing"))
             self.assertEqual(load.call_count, 1)

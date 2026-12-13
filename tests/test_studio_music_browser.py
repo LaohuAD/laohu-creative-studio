@@ -428,6 +428,14 @@ class StudioMusicBrowserTests(unittest.TestCase):
                 image=browser.cdp('Page.captureScreenshot', {'format':'png','fromSurface':True})['data']
                 (self.cache/f'music-editable-375-{appearance}-{language}.png').write_bytes(base64.b64decode(image))
         self.open_page(1440)
+        self.assertTrue(browser.evaluate("document.querySelector('#musicMediaRail').hidden && !document.querySelector('#musicTitleCandidatesWrap').open"))
+        self.assertTrue(browser.evaluate("document.querySelector('#musicLyrics').getBoundingClientRect().top < innerHeight"))
+        self.click_real('#musicTitleCandidatesLabel')
+        self.assertTrue(browser.evaluate("document.querySelector('#musicTitleCandidates button').offsetHeight > 0"))
+        self.click_real('#musicTitleCandidatesLabel')
+        self.click_real('#musicRailToggle')
+        self.assertTrue(browser.evaluate("document.querySelector('#musicMediaRail').offsetWidth > 0"))
+        self.click_real('#musicRailToggle')
         image=browser.cdp('Page.captureScreenshot', {'format':'png','fromSurface':True})['data']
         (self.cache/'music-editable-desktop.png').write_bytes(base64.b64decode(image))
         with self.lock:
@@ -441,6 +449,9 @@ class StudioMusicBrowserTests(unittest.TestCase):
         self.open_page(375)
         browser = self.browser
         browser.evaluate("window.__musicTimeUpdates=0;document.getElementById('musicAudioElement').addEventListener('timeupdate',()=>window.__musicTimeUpdates++);")
+        self.assertTrue(browser.evaluate("document.querySelector('#musicMediaRail').hidden && document.querySelector('#musicLyrics').getBoundingClientRect().top < innerHeight"))
+        self.click_real('#musicRailToggle')
+        self.assertTrue(browser.evaluate("!document.querySelector('#musicMediaRail').hidden"))
         browser.evaluate("document.querySelector('#musicAudioList details').open=true");self.click_real('[data-audio-action="play"][data-audio-id="audio-one"]')
         playing = self.wait_for("document.getElementById('musicAudioElement').currentTime > 0.65 && window.__musicTimeUpdates >= 2", timeout=6)
         self.assertTrue(playing, browser.evaluate("({time:document.getElementById('musicAudioElement').currentTime, paused:document.getElementById('musicAudioElement').paused, events:window.__musicTimeUpdates, error:document.querySelector('#musicStatus')?.textContent})"))

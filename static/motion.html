@@ -9,16 +9,32 @@
     <script src="/static/js/i18n.js"></script>
     <link rel="stylesheet" href="/static/css/theme.css">
     <link rel="stylesheet" href="/static/css/studio-projects.css">
+    <link rel="stylesheet" href="/static/css/studio-theme-palettes.css">
     <style>
         body { margin: 0; height: 100dvh; display: flex; flex-direction: column; }
         #connection { flex: none; padding: 10px 16px; gap: 12px; flex-wrap: wrap; }
-        #connection p { margin: 0; }
+        #connection p { margin: 0; max-width:64ch; overflow-wrap:anywhere; font: 14px/1.65 var(--studio-font-ui); }
+        body:has(#editor[hidden]) { justify-content:center; background:var(--studio-bg); }
+        body:has(#editor[hidden]) #connection {
+            margin:0 auto; width:min(480px,calc(100% - 32px)); padding:26px;
+            color:var(--studio-text); background:var(--studio-surface);
+            border:1px solid var(--studio-line); box-shadow:var(--desk-shadow);
+        }
+        body:has(#editor[hidden]) #connection strong { width:100%; font-size:20px; }
+        body:has(#editor:not([hidden])) #connection strong { display:none; }
+        #connection a { color:var(--studio-accent-text); text-underline-offset:4px; }
+        #connection:has(#retry[hidden]) #status::before {
+            content:""; display:inline-block; vertical-align:middle; margin-right:9px;
+            width:8px; height:8px; border-radius:50%; background:var(--studio-accent);
+        }
         #editor { width: 100%; flex: 1; min-height: 0; border: 0; }
         [hidden] { display: none !important; }
     </style>
+    <link rel="stylesheet" href="/static/css/studio-workspace.css">
 </head>
 <body>
     <div id="connection" class="studio-project-state">
+        <strong id="workbenchName">动画工作台</strong>
         <p role="status" id="status">正在打开这件作品的工作台…</p>
         <button type="button" class="studio-secondary-button" id="retry" hidden>重新连接</button>
         <a id="direct" target="_blank" rel="noopener" hidden>直接打开本机播放页</a>
@@ -38,7 +54,7 @@
     const disconnected = label('播放服务已断开，可以在这里重新连接。', 'The player disconnected. Reconnect here to continue.');
     if (en) {
         document.documentElement.lang = 'en';
-        frame.title = document.title = 'Animation workbench';
+        document.getElementById('workbenchName').textContent = frame.title = document.title = 'Animation workbench';
         retry.textContent = 'Reconnect';
         direct.textContent = 'Open local player directly';
     }

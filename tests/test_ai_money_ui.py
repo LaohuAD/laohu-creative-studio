@@ -165,7 +165,7 @@ class AiMoneyUiTests(unittest.TestCase):
         stylesheet = (ROOT / "static" / "css" / "api-settings.css").read_text(encoding="utf-8")
         translations = (ROOT / "static" / "js" / "i18n" / "api-settings.js").read_text(encoding="utf-8")
 
-        self.assertIn("fetch('/api/model-capabilities')", script)
+        self.assertIn("fetch('/api/model-capabilities?view=settings')", script)
         self.assertIn("function modelCapabilityStatus", script)
         self.assertIn("model-capability-status", script)
         self.assertIn("model-capability-status", stylesheet)

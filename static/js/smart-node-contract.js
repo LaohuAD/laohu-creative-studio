@@ -136,6 +136,23 @@
     function isWorkflowConnection(connection){
         return ['input', 'flow'].includes(connectionKind(connection));
     }
+    function wouldCreateInputCycle(connections, fromId, toId){
+        const next = new Map();
+        for(const edge of connections || []){
+            if(!isWorkflowConnection(edge)) continue;
+            if(!next.has(edge.from)) next.set(edge.from, []);
+            next.get(edge.from).push(edge.to);
+        }
+        const pending = [toId], seen = new Set();
+        while(pending.length){
+            const id = pending.pop();
+            if(id === fromId) return true;
+            if(seen.has(id)) continue;
+            seen.add(id);
+            for(const target of next.get(id) || []) pending.push(target);
+        }
+        return false;
+    }
     function isOutputLayoutConnection(connection){
         return ['input', 'flow', 'result'].includes(connectionKind(connection));
     }
@@ -174,25 +191,23 @@
         if(fromType === 'smart-group') return isExecutionNode(toNode) || toType === 'smart-loop';
         return false;
     }
+    function imageCompareSlots(connections, targetId){
+        const slots = {left:null, right:null}, legacy = [];
+        for(const edge of connections || []){
+            if(!isWorkflowConnection(edge) || (targetId && edge.to !== targetId)) continue;
+            const key = String(edge.targetFieldKey || edge.target_field_key || '').trim().toLowerCase();
+            if(key === 'left' || key === 'right') slots[key] ||= edge;
+            else legacy.push(edge);
+        }
+        // Reserve named sides first, even when a result is still pending.
+        slots.left ||= legacy.shift() || null;
+        slots.right ||= legacy.shift() || null;
+        return slots;
+    }
     function imageCompareTargetSlot(connections, targetId, preferred=''){
-        const slots = ['left', 'right'];
+        const slots = imageCompareSlots(connections, targetId);
         const requested = String(preferred || '').trim().toLowerCase();
-        const incoming = (connections || []).filter(connection => !targetId || connection?.to === targetId);
-        const occupied = new Set(incoming
-            .map(connection => String(connection?.targetFieldKey || connection?.target_field_key || '').trim().toLowerCase())
-            .filter(slot => slots.includes(slot)));
-        let unassigned = incoming.filter(connection => {
-            const slot = String(connection?.targetFieldKey || connection?.target_field_key || '').trim().toLowerCase();
-            return !slots.includes(slot);
-        }).length;
-        slots.forEach(slot => {
-            if(!occupied.has(slot) && unassigned > 0){
-                occupied.add(slot);
-                unassigned -= 1;
-            }
-        });
-        if(slots.includes(requested)) return occupied.has(requested) ? '' : requested;
-        return slots.find(slot => !occupied.has(slot)) || '';
+        return Object.keys(slots).find(key => !slots[key] && (!requested || requested === key)) || '';
     }
     function nearestAngleLabel(value, labels){
         const number = Number(value);
@@ -392,7 +407,9 @@
             if(url && refs[kind]) refs[kind].push(url);
             if(!url) return;
             const explicitRole = normalizeInputRole(item?.role || '');
-            const role = explicitRole && !new RegExp(`^${kind}_\\d+$`).test(explicitRole)
+            // Older canvas links used image_N for every media type. Positions
+            // come from the actual media; preserve only explicit semantic roles.
+            const role = explicitRole && !/^(?:image|video|audio)_\d+$/.test(explicitRole)
                 ? explicitRole
                 : kind === 'image' ? 'reference' : kind === 'video' ? 'source_video' : kind === 'audio' ? 'reference_audio' : '';
             if(role) inputRoles[role] = (inputRoles[role] || 0) + 1;
@@ -424,27 +441,34 @@
         const included = new Set([targetId]);
         const relevant = [];
         const connections = Array.isArray(graphConnections) ? graphConnections : [];
-        let changed = true;
-        while(changed){
-            changed = false;
-            connections.forEach(connection => {
-                const from = String(connection?.from || connection?.source || '').trim();
-                const to = String(connection?.to || connection?.target || '').trim();
-                if(!from || !to || !included.has(to) || included.has(from)) return;
-                if(!nodeMap.has(from)) return;
+        const upstream = new Map();
+        for(const connection of connections){
+            const from = String(connection?.from || connection?.source || '').trim();
+            const to = String(connection?.to || connection?.target || '').trim();
+            if(!from || !to || !nodeMap.has(from)) continue;
+            if(!upstream.has(to)) upstream.set(to, []);
+            upstream.get(to).push(from);
+        }
+        const pending = [targetId];
+        while(pending.length){
+            for(const from of upstream.get(pending.pop()) || []){
+                if(included.has(from)) continue;
                 included.add(from);
-                changed = true;
-            });
+                pending.push(from);
+            }
         }
         connections.forEach(connection => {
             const from = String(connection?.from || connection?.source || '').trim();
             const to = String(connection?.to || connection?.target || '').trim();
             if(included.has(from) && included.has(to)) relevant.push(clone(connection));
         });
+        // Graph validation needs node identities and endpoints. Runtime inputs,
+        // parameters and app values are supplied separately from node history.
+        const identity = item => ({id:item.id, type:item.type});
         const orderedNodes = (graphNodes || [])
             .filter(item => included.has(String(item?.id || '')))
-            .map(clone);
-        if(!orderedNodes.some(item => String(item?.id || '') === targetId)) orderedNodes.push(clone(node));
+            .map(identity);
+        if(!orderedNodes.some(item => String(item?.id || '') === targetId)) orderedNodes.push(identity(node));
         return {nodes:orderedNodes, connections:relevant};
     }
     function createCanvasPreflightRequest(options={}){
@@ -861,6 +885,13 @@
         visit(payload);
         return results;
     }
+    function matchesConnectionMedia(connection, item, index=0){
+        const key = String(connection?.sourceMediaKey || connection?.source_media_key || '').trim();
+        if(!key || key === mediaReferenceKey(item, index)) return true;
+        const version = connection?.sourceVersionId || connection?.source_version_id;
+        const legacy = /^legacy:([^:]+)(?::[0-9]+)?$/.exec(version || '');
+        return Boolean(legacy && item?.inputSourceVersionId === version && key === `node:${legacy[1]}:${item.imageIndex ?? index}`);
+    }
     function mediaReferenceKey(item, index=0){
         const resultId = String(item?.resultId || item?.result_id || '').trim();
         if(resultId) return `result:${resultId}`;
@@ -937,8 +968,9 @@
         });
         return next;
     }
-    function runningHubBoundMedia(fields, refs, bindings){
+    function runningHubBoundMedia(fields, refs, bindings, explicit={}){
         const resolvedBindings = reconcileRunningHubInputBindings(fields, refs, bindings);
+        Object.assign(resolvedBindings, explicit);
         const refByKey = new Map((refs || []).map((item, index) => [mediaReferenceKey(item, index), item]));
         return Object.fromEntries(Object.entries(resolvedBindings).map(([fieldKey, refKey]) => [fieldKey, refByKey.get(refKey)]).filter(([, item]) => item));
     }
@@ -954,6 +986,7 @@
         const used = new Set();
         const bindings = {};
         (connections || []).forEach(connection => {
+            if(!isWorkflowConnection(connection)) return;
             if(targetId && String(connection?.to || '') !== String(targetId)) return;
             const fieldKey = String(connection?.targetFieldKey || connection?.target_field_key || '').trim();
             const field = fieldByKey.get(fieldKey);
@@ -965,7 +998,7 @@
             const matches = entries.filter(entry => {
                 if(entry.kind !== kind || entry.sourceId !== sourceId) return false;
                 if(sourceResultId && entry.resultId !== sourceResultId) return false;
-                if(sourceMediaKey && entry.key !== sourceMediaKey) return false;
+                if(sourceMediaKey && entry.key !== sourceMediaKey && !matchesConnectionMedia(connection, entry.item)) return false;
                 return true;
             });
             const candidate = matches.find(entry => !used.has(entry.key)) || matches[0];
@@ -1021,7 +1054,7 @@
             }));
         if(!choices.length) return {mode:'none', choices:[]};
         const occupied = new Set((connections || [])
-            .filter(connection => !targetId || connection?.to === targetId)
+            .filter(connection => isWorkflowConnection(connection) && (!targetId || connection?.to === targetId))
             .map(connection => String(connection?.targetFieldKey || connection?.target_field_key || '').trim())
             .filter(Boolean));
         const available = choices.filter(choice => !occupied.has(choice.key));
@@ -1107,7 +1140,8 @@
             const sourceResultId = String(connection.sourceResultId || connection.source_result_id || '').trim();
             const sourceMediaKey = String(connection.sourceMediaKey || connection.source_media_key || '').trim();
             const targetFieldKey = String(connection.targetFieldKey || connection.target_field_key || '').trim();
-            const key = `${connection.from}|${connection.to}|${connection.kind || 'flow'}|${sourceResultId}|${sourceMediaKey}|${targetFieldKey}`;
+            const version = connection.sourceVersionId || connection.source_version_id || '';
+            const key = `${connection.from}|${connection.to}|${connection.kind || 'flow'}|${sourceResultId}|${sourceMediaKey}|${targetFieldKey}|${version}`;
             if(seen.has(key)) return false;
             seen.add(key);
             return true;
@@ -1181,9 +1215,11 @@
         isResultGroupNode,
         canConnectNodes,
         isWorkflowConnection,
+        wouldCreateInputCycle,
         isOutputLayoutConnection,
         connectionKindForNodes,
         imageCompareTargetSlot,
+        imageCompareSlots,
         anglePromptFor,
         normalizeExecutionSettings,
         normalizeExecutionNode,
@@ -1219,6 +1255,7 @@
         diffRunningHubSchema,
         normalizeRunningHubOutputs,
         mediaReferenceKey,
+        matchesConnectionMedia,
         applyReferenceSlotOrder,
         swapReferenceSlotOrder,
         reconcileRunningHubInputBindings,

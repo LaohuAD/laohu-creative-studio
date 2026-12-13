@@ -456,6 +456,7 @@ input:focus-visible {
 .studio-project-card-icon.hypit { color: #fff; background: var(--sp-accent); border-color: var(--sp-accent); }
 .studio-project-card-icon svg { width: 17px; height: 17px; }
 .studio-project-card-head-copy { min-width: 0; flex: 1; }
+.avatar-summary { margin-top: 6px; color: var(--sp-accent); font-size: 14px; font-weight: 600; line-height: 1.5; }
 .studio-project-card-title { margin: 1px 0 0; color: var(--sp-text); font-family:var(--studio-font-ui); font-size: 16px; font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; }
 .article-category-badge { display: inline-block; margin-top: 5px; padding: 2px 7px; color: var(--sp-muted); background: var(--sp-soft); border: 1px solid var(--sp-line); border-radius: 999px; font-size: 11px; line-height: 1.3; }
 .studio-project-card-id { margin-top: 5px; color: var(--sp-faint); font: 11px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

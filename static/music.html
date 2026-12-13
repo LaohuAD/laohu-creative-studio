@@ -29,89 +29,180 @@
     <link rel="stylesheet" href="/static/css/studio-ui-polish.css">
     <link rel="stylesheet" href="/static/css/studio-theme-palettes.css">
     <link rel="stylesheet" href="/static/css/studio-music.css">
+    <link rel="stylesheet" href="/static/css/studio-workspace.css">
 </head>
 <body>
+    <dialog id="musicConflictDialog" class="music-conflict-dialog" aria-labelledby="musicConflictHeading" aria-describedby="musicConflictExplanation"><h2 id="musicConflictHeading">本页草稿与已保存内容冲突</h2><p id="musicConflictExplanation" class="music-panel-hint">保存本页草稿会先重新读取服务端，再以本页内容替换冲突字段；本页其他修改一并保存。原有历史保留，重复内容不新增历史。加载已保存内容仅用服务端值替换本页冲突草稿，不提交保存，也不新建历史；要保留被替换的草稿请先复制，其他修改保留。稍后处理不改动内容。</p><p id="musicConflictFields" class="music-muted" aria-live="polite"></p><div class="music-conflict-columns"><label><span id="musicMineLabel">本页未保存草稿</span><textarea id="musicConflictMine" readonly></textarea></label><label><span id="musicLatestLabel">本页最近读取的已保存内容</span><textarea id="musicConflictLatest" readonly></textarea></label></div><div class="music-dialog-actions"><button id="musicKeepMine" type="button" class="music-primary-button">保存本页草稿</button><button id="musicUseLatest" type="button" class="music-secondary-button">加载已保存内容</button><button id="musicConflictClose" type="button" class="music-secondary-button">稍后处理</button></div></dialog>
     <div class="music-app">
         <header class="music-toolbar">
-            <div class="music-project-heading"><span class="music-kicker" id="musicKicker">音乐创作</span><h1 id="musicProjectName">正在读取作品…</h1></div>
+            <div class="music-project-heading">
+                <a id="musicBack" class="music-icon-button" href="/static/music-list.html" data-aria="项目列表|Project list" hidden><i data-lucide="arrow-left" aria-hidden="true"></i></a>
+                <div><span class="music-kicker" id="musicKicker">音乐创作</span><h1 id="musicProjectName">正在读取作品…</h1></div>
+            </div>
+            <nav class="music-stages" data-aria="制作阶段|Production stages">
+                <button type="button" data-stage="song" data-labels="歌曲|Song" aria-pressed="true">歌曲</button>
+                <span class="music-stage-divider" aria-hidden="true"></span>
+                <button type="button" data-stage="timeline" data-labels="时间轴|Timeline" aria-pressed="false">时间轴</button>
+                <button type="button" data-stage="parts" data-labels="分段 (P)|Parts (P)" aria-pressed="false">分段 (P)</button>
+                <button type="button" data-stage="assets" data-labels="资产|Assets" aria-pressed="false">资产</button>
+                <button type="button" data-stage="prompts" data-labels="视频提示词|Video prompts" aria-pressed="false">视频提示词</button>
+            </nav>
             <div class="music-toolbar-actions">
-                <button id="musicRefreshButton" class="music-icon-button compact" type="button" title="重新读取" aria-label="重新读取"><i data-lucide="refresh-cw" aria-hidden="true"></i></button>
-                <button id="musicLanguageButton" class="music-icon-button compact" type="button" title="切换语言" aria-label="切换语言">中</button>
-                <button id="musicThemeButton" class="music-icon-button compact" type="button" title="切换主题" aria-label="切换主题"><i data-lucide="sun-moon" aria-hidden="true"></i></button>
+                <button id="musicHistoryOpen" class="music-secondary-button" type="button" aria-haspopup="dialog" data-labels="历史|History">历史</button>
+                <button id="musicPlayButton" class="music-secondary-button" type="button" data-labels="播放|Play" disabled>播放</button>
+                <button id="musicRefreshButton" class="music-icon-button compact" type="button"><i data-lucide="refresh-cw" aria-hidden="true"></i></button>
+                <button id="musicLanguageButton" class="music-icon-button compact" type="button">中</button>
+                <button id="musicThemeButton" class="music-icon-button compact" type="button"><i data-lucide="sun-moon" aria-hidden="true"></i></button>
             </div>
         </header>
-
         <main class="music-main">
             <section id="musicStatus" class="music-status" role="status" aria-live="polite" hidden></section>
-            <div class="music-layout">
-                <div class="music-content-column">
-
-
-                    <section class="music-panel music-work-panel" aria-label="歌曲内容">
-                        <div class="music-edit-status"><span id="musicSaveStatus" role="status" aria-live="polite"></span><button id="musicSaveRetry" type="button" class="music-secondary-button" hidden>重试保存</button></div><div class="music-tabs" role="tablist" aria-label="歌曲内容分类">
-                            <button id="musicTabLyrics" class="music-tab active" role="tab" type="button" aria-selected="true" aria-controls="musicPanelLyrics" data-music-tab="lyrics"><i data-lucide="align-left" aria-hidden="true"></i><span>歌词</span></button>
-                            <button id="musicTabStyle" class="music-tab" role="tab" type="button" aria-selected="false" aria-controls="musicPanelStyle" data-music-tab="style"><i data-lucide="sliders-horizontal" aria-hidden="true"></i><span>风格提示词</span></button>
-                            <button id="musicTabScores" class="music-tab" role="tab" type="button" aria-selected="false" aria-controls="musicPanelScores" data-music-tab="scores"><i data-lucide="music-2" aria-hidden="true"></i><span>乐谱</span><b id="musicScoreCount" class="music-tab-count">0</b></button>
-                            <button id="musicTabNotes" class="music-tab" role="tab" type="button" aria-selected="false" aria-controls="musicPanelNotes" data-music-tab="notes"><i data-lucide="sticky-note" aria-hidden="true"></i><span>创作备注</span></button>
-                        </div>
-                        <section id="musicPanelLyrics" class="music-tab-panel" role="tabpanel" aria-labelledby="musicTabLyrics">
-                            <div class="music-text-block"><div class="music-field-label"><i data-lucide="quote" aria-hidden="true"></i><h3 id="musicLyricsLabel">歌词</h3><button type="button" class="music-icon-button compact music-copy" data-copy="musicLyrics" aria-label="复制" title="复制"><i data-lucide="copy" aria-hidden="true"></i></button></div><textarea id="musicLyrics" class="music-editor" data-edit-field="lyrics" aria-label="lyrics" spellcheck="false"></textarea></div>
-                        </section>
-                        <section id="musicPanelStyle" class="music-tab-panel" role="tabpanel" aria-labelledby="musicTabStyle" hidden>
-                            <div class="music-text-block"><div class="music-field-label"><i data-lucide="sliders-horizontal" aria-hidden="true"></i><h3 id="musicStyleLabel">风格与编曲</h3><button type="button" class="music-icon-button compact music-copy" data-copy="musicStyle" aria-label="复制" title="复制"><i data-lucide="copy" aria-hidden="true"></i></button></div><textarea id="musicStyle" class="music-editor" data-edit-field="style_prompt" aria-label="style_prompt" spellcheck="false"></textarea></div>
-                        </section>
-                        <section id="musicPanelScores" class="music-tab-panel" role="tabpanel" aria-labelledby="musicTabScores" hidden>
-                            <div class="music-score-layout"><nav id="musicScoreList" class="music-score-list" aria-label="乐谱文件"></nav><article id="musicScoreViewer" class="music-score-viewer"><div class="music-empty-inline">暂时没有乐谱文件</div></article></div>
-                        </section>
-                        <section id="musicPanelNotes" class="music-tab-panel" role="tabpanel" aria-labelledby="musicTabNotes" hidden>
-                            <div class="music-text-block"><div class="music-field-label"><i data-lucide="notebook-pen" aria-hidden="true"></i><h3 id="musicNotesLabel">创作备注</h3><button type="button" class="music-icon-button compact music-copy" data-copy="musicNotes" aria-label="复制" title="复制"><i data-lucide="copy" aria-hidden="true"></i></button></div><textarea id="musicNotes" class="music-editor" data-edit-field="notes" aria-label="notes" spellcheck="false"></textarea></div>
-                            <div id="musicReferencesBlock" class="music-reference-block" hidden><h3 id="musicReferencesLabel">参考音频</h3><div id="musicReferences" class="music-reference-list"></div></div>
-                        </section>
-                    </section>
-                </div>
-
-                <aside class="music-side-column">
-                    <section class="music-panel music-title-panel" aria-labelledby="musicTitleHeading">
-                        <div class="music-panel-heading"><div><h2 id="musicTitleHeading">歌曲</h2></div><span id="musicUpdatedAt" class="music-muted"></span></div>
-                        <input id="musicCurrentTitle" class="music-title-input" data-edit-field="title" aria-label="歌曲标题" maxlength="240" autocomplete="off">
-                        <details><summary data-label="titleHistory">标题历史</summary><div id="musicTitleChoices" class="music-title-choices"></div></details>
-                    </section>
+            <div id="musicSongStage" class="music-layout">
+                <button id="musicRailToggle" type="button" class="music-secondary-button" aria-controls="musicMediaRail" aria-expanded="false">
+                    <i data-lucide="panel-left" aria-hidden="true"></i>
+                    <span data-labels="音频与封面|Audio &amp; cover">音频与封面</span>
+                    <i data-lucide="chevron-down" aria-hidden="true"></i>
+                </button>
+                <aside class="music-rail" id="musicMediaRail">
                     <section class="music-panel music-audio-panel" aria-labelledby="musicAudioHeading">
-                        <div class="music-panel-heading"><div><h2 id="musicAudioHeading">音频结果</h2></div><span id="musicAudioCount" class="music-count-pill">0</span></div>
-                        <div id="musicAudioState" class="music-empty-state"></div>
+                        <div class="music-panel-heading"><h2 id="musicAudioHeading">音频</h2><span id="musicAudioCount" class="music-count-pill">0</span></div>
+                        <div id="musicAudioState" class="music-empty-state"><i data-lucide="audio-lines" aria-hidden="true"></i><span data-labels="暂无音频|No audio yet">暂无音频</span></div>
                         <div id="musicAudioList" class="music-audio-list"></div>
                     </section>
                     <section class="music-panel music-cover-panel" aria-labelledby="musicCoverHeading">
-                        <div class="music-panel-heading"><div><h2 id="musicCoverHeading">封面</h2></div><span id="musicCoverCount" class="music-count-pill">0</span></div>
-                        <div id="musicCoverState" class="music-empty-state"></div>
+                        <div class="music-panel-heading"><h2 id="musicCoverHeading">封面</h2><span id="musicCoverCount" class="music-count-pill">0</span></div>
+                        <div id="musicCoverState" class="music-empty-state music-empty-sleeve"><i data-lucide="image" aria-hidden="true"></i><strong id="musicSleeveTitle"></strong><span id="musicCoverEmptyLabel">暂无封面</span></div>
                         <div id="musicCoverList" class="music-cover-list"></div>
+                        <div class="music-field-label music-cover-prompt-label">
+                            <label for="musicCoverPrompt" data-labels="封面提示词|Cover prompt">封面提示词</label>
+                            <div class="music-chips"><button type="button" class="music-icon-button music-copy" data-copy="musicCoverPrompt"><i data-lucide="copy" aria-hidden="true"></i></button><div data-song-versions="cover_prompt"></div></div>
+                        </div>
+                        <textarea id="musicCoverPrompt" class="music-editor short" data-edit-field="cover_prompt" rows="3" data-placeholder="输入封面提示词…|Enter a cover prompt…"></textarea>
                     </section>
-                    <section class="music-panel"><h2 id="musicHistoryHeading">歌词历史</h2><div id="musicContentHistory" class="music-title-choices"></div></section>
-                    <details class="music-panel"><summary data-label="tasks">任务记录</summary><div id="musicTaskHistory"></div></details>
+                    <section id="musicReferencesBlock" class="music-panel music-reference-block">
+                        <div class="music-panel-heading"><h2 id="musicReferencesLabel">参考音频</h2><span id="musicReferenceCount" class="music-count-pill">0</span></div>
+                        <div id="musicReferences"></div>
+                    </section>
+                    <section id="musicMVSummary" class="music-panel music-mv-summary"></section>
                 </aside>
+                <section class="music-stage" data-aria="歌曲内容|Song content">
+                    <div class="music-song-identity">
+                        <div class="music-title-row">
+                            <input id="musicCurrentTitle" class="music-title-input" type="text" data-edit-field="title" data-aria="歌曲标题|Song title" data-placeholder="未命名歌曲|Untitled song">
+                            <div class="music-edit-status"><span id="musicUpdatedAt"></span><span id="musicSaveStatus" role="status" aria-live="polite"></span><button id="musicSaveRetry" type="button" hidden>重试保存</button></div>
+                        </div>
+                        <div class="music-title-options">
+                            <details id="musicTitleCandidatesWrap">
+                                <summary id="musicTitleCandidatesLabel" class="music-kicker"></summary>
+                                <div id="musicTitleCandidates" class="music-chips"></div>
+                            </details>
+                            <div data-song-versions="title"></div>
+                        </div>
+                    </div>
+                    <div class="music-tabs" role="tablist" data-aria="歌曲内容分类|Song sections">
+                        <button id="musicTabLyrics" class="music-tab active" role="tab" type="button" aria-selected="true" aria-controls="musicPanelLyrics" data-music-tab="lyrics"><span>歌词</span></button>
+                        <button id="musicTabStyle" class="music-tab" role="tab" type="button" aria-selected="false" aria-controls="musicPanelStyle" data-music-tab="style" tabindex="-1"><span>风格提示词</span></button>
+                        <button id="musicTabScores" class="music-tab" role="tab" type="button" aria-selected="false" aria-controls="musicPanelScores" data-music-tab="scores" tabindex="-1"><span>乐谱</span><b id="musicScoreCount" class="music-tab-count">0</b></button>
+                        <button id="musicTabNotes" class="music-tab" role="tab" type="button" aria-selected="false" aria-controls="musicPanelNotes" data-music-tab="notes" tabindex="-1"><span>编曲说明</span></button>
+                    </div>
+                    <section id="musicPanelLyrics" class="music-tab-panel" role="tabpanel" aria-labelledby="musicTabLyrics">
+                        <div class="music-subtoolbar">
+                            <div class="music-chips">
+                                <button type="button" id="musicPureMode" aria-pressed="true" data-labels="纯净原词|Plain lyrics">纯净原词</button>
+                                <button type="button" id="musicControlledMode" aria-pressed="false"><span data-labels="演唱控制词|Controlled lyrics">演唱控制词</span><span id="musicCueDot" class="music-dot" hidden></span></button>
+                            </div>
+                            <div class="music-chips">
+                                <button type="button" id="musicLyricsPreviewToggle" aria-pressed="false" data-labels="排版预览|Formatted preview">排版预览</button>
+                                <button type="button" id="musicLyricsCopy" class="music-icon-button music-copy" data-copy="musicLyrics"><i data-lucide="copy" aria-hidden="true"></i></button>
+                                <div data-song-versions="active-lyrics"></div>
+                            </div>
+                        </div>
+                        <div class="music-lyrics-layout">
+                            <nav id="musicLyricsOutline" data-aria="歌词段落|Lyric sections"></nav>
+                            <div class="music-lyrics-paper">
+                                <textarea id="musicLyrics" class="music-editor" data-edit-field="lyrics" data-aria="纯净原词|Plain lyrics" spellcheck="false"></textarea>
+                                <textarea id="musicControlledLyrics" class="music-editor" data-edit-field="controlled_lyrics" data-aria="演唱控制词|Controlled lyrics" data-placeholder="输入带演唱提示的歌词，支持 [Verse 1 ｜ cue] 与 [(cue)]…|Enter lyrics with singing cues, using [Verse 1 ｜ cue] and [(cue)]…" spellcheck="false" hidden></textarea>
+                                <div id="musicLyricsPreview" class="music-reading music-lyric-preview" hidden></div>
+                            </div>
+                        </div>
+                    </section>
+                    <section id="musicPanelStyle" class="music-tab-panel" role="tabpanel" aria-labelledby="musicTabStyle" hidden>
+                        <div class="music-subtoolbar">
+                            <div id="musicStyleBudget" class="music-budget" role="meter" aria-valuemin="0" aria-valuemax="1000" data-aria="风格提示词码点数|Style prompt codepoints"><span id="musicStyleCount"></span><span class="music-budget-track"><span id="musicStyleFill"></span></span></div>
+                            <div class="music-chips"><button type="button" id="musicStylePreviewToggle" aria-pressed="false" data-labels="三段卡片|Three-part view">三段卡片</button><button type="button" class="music-icon-button music-copy" data-copy="musicStyle"><i data-lucide="copy" aria-hidden="true"></i></button><div data-song-versions="style_prompt"></div></div>
+                        </div>
+                        <div id="musicStyleFields" class="music-chips music-style-fields"></div>
+                        <textarea id="musicStyle" class="music-editor" data-edit-field="style_prompt" data-aria="风格提示词|Style prompt" spellcheck="false"></textarea>
+                        <div id="musicStylePreview" class="music-style-preview" hidden></div>
+                        <div class="music-exclude">
+                            <div class="music-chips music-exclude-actions"><button type="button" class="music-icon-button music-copy" data-copy="musicExcludePrompt"><i data-lucide="copy" aria-hidden="true"></i></button><div data-song-versions="exclude_prompt"></div></div>
+                            <details><summary data-labels="排除词 (Exclude)|Exclude">排除词 (Exclude)</summary><textarea id="musicExcludePrompt" class="music-editor short" data-edit-field="exclude_prompt" data-aria="排除词|Exclude" rows="3"></textarea></details>
+                        </div>
+                    </section>
+                    <section id="musicPanelScores" class="music-tab-panel" role="tabpanel" aria-labelledby="musicTabScores" hidden>
+                        <div class="music-score-layout"><div><h3 id="musicScoreVersions" class="music-kicker">乐谱版本 · 0</h3><nav id="musicScoreList" class="music-score-list" aria-labelledby="musicScoreVersions"></nav></div><article id="musicScoreViewer" class="music-score-viewer"></article></div>
+                    </section>
+                    <section id="musicPanelNotes" class="music-tab-panel" role="tabpanel" aria-labelledby="musicTabNotes" hidden>
+                        <div class="music-subtoolbar"><button type="button" id="musicNotesToggle"></button><div class="music-chips"><button type="button" class="music-icon-button music-copy" data-copy="musicNotes"><i data-lucide="copy" aria-hidden="true"></i></button><div data-song-versions="notes"></div></div></div>
+                        <textarea id="musicNotes" class="music-editor" data-edit-field="notes" data-aria="编曲说明|Arrangement notes" spellcheck="false"></textarea>
+                        <article id="musicNotesPreview" class="music-reading" hidden></article>
+                    </section>
+                </section>
             </div>
+            <section id="musicMVStage" class="music-mv-stage" hidden>
+                <div id="musicMVRibbon" class="music-mv-ribbon"></div>
+                <p id="musicMVStatus" role="status" aria-live="polite" hidden></p>
+                <div id="musicMVContent" class="music-mv-content"></div>
+            </section>
         </main>
+        <div id="musicMiniPlayer" class="music-mini-player" hidden>
+            <button id="musicMiniToggle" class="music-player-toggle" type="button" data-aria="播放|Play"><i data-lucide="play" aria-hidden="true"></i></button>
+            <div id="musicMiniArt" class="music-mini-art" aria-hidden="true"></div>
+            <div class="music-mini-copy"><strong id="musicMiniTitle"></strong><span id="musicMiniMeta"></span></div>
+            <div class="music-mini-time"><span id="musicMiniCurrent">0:00</span><input id="musicMiniSeek" type="range" min="0" max="1000" value="0" data-aria="音频进度|Playback position"><span id="musicMiniDuration">0:00</span></div>
+            <button id="musicMiniLoop" class="music-secondary-button" type="button" hidden></button>
+            <button id="musicOpenPlayer" class="music-icon-button compact" type="button" data-aria="展开播放器|Open player"><i data-lucide="maximize-2" aria-hidden="true"></i></button>
+            <audio id="musicAudioElement" preload="metadata"></audio>
+        </div>
     </div>
 
-    <div id="musicMiniPlayer" class="music-mini-player" hidden>
-        <button id="musicMiniToggle" class="music-player-toggle" type="button" aria-label="播放"><i data-lucide="play" aria-hidden="true"></i></button>
-        <div class="music-mini-copy"><strong id="musicMiniTitle"></strong><span id="musicMiniMeta"></span></div>
-        <div class="music-mini-time"><span id="musicMiniCurrent">0:00</span><input id="musicMiniSeek" type="range" min="0" max="1000" value="0" aria-label="音频进度"><span id="musicMiniDuration">0:00</span></div>
-        <button id="musicOpenPlayer" class="music-icon-button compact" type="button" aria-label="展开播放器"><i data-lucide="maximize-2" aria-hidden="true"></i></button>
-        <audio id="musicAudioElement" preload="metadata"></audio>
-    </div>
-
-    <dialog id="musicPlayerDialog" class="music-player-dialog" aria-labelledby="musicPlayerDialogTitle">
-        <div class="music-player-dialog-head"><div><span class="music-section-index">LISTENING</span><h2 id="musicPlayerDialogTitle">正在播放</h2></div><button id="musicPlayerClose" class="music-icon-button compact" type="button" aria-label="关闭播放器"><i data-lucide="x" aria-hidden="true"></i></button></div>
-        <div class="music-player-art"><i data-lucide="audio-lines" aria-hidden="true"></i></div>
-        <h3 id="musicPlayerTrackTitle"></h3><p id="musicPlayerTrackMeta"></p>
-        <div id="musicTimedLyrics" class="music-timed-lyrics"><span>暂无同步歌词</span></div>
-        <div class="music-expanded-controls"><button id="musicExpandedToggle" class="music-player-toggle large" type="button" aria-label="播放"><i data-lucide="play" aria-hidden="true"></i></button><span id="musicExpandedCurrent">0:00</span><input id="musicExpandedSeek" type="range" min="0" max="1000" value="0" aria-label="音频进度"><span id="musicExpandedDuration">0:00</span></div>
+    <dialog id="musicDrawer" class="music-drawer" aria-labelledby="musicDrawerHeading">
+        <div class="music-dialog-head"><h2 id="musicDrawerHeading" data-labels="作品记录|Project history">作品记录</h2><button id="musicDrawerClose" class="music-icon-button" type="button" data-aria="关闭历史|Close history"><i data-lucide="x" aria-hidden="true"></i></button></div>
+        <div class="music-tabs" role="tablist" data-aria="作品记录|Project history">
+            <button id="musicDrawerHistoryTab" type="button" class="music-tab active" role="tab" aria-selected="true" aria-controls="musicDrawerHistory" data-labels="历史版本|Version history">历史版本</button>
+            <button id="musicDrawerTasksTab" type="button" class="music-tab" role="tab" aria-selected="false" aria-controls="musicTaskHistory" data-labels="任务记录|Task history">任务记录</button>
+        </div>
+        <section id="musicDrawerHistory" role="tabpanel" aria-labelledby="musicDrawerHistoryTab">
+            <details><summary data-labels="标题历史|Title history">标题历史</summary><div id="musicTitleChoices" class="music-title-choices"></div></details>
+            <h3 id="musicHistoryHeading">歌词历史</h3><div id="musicContentHistory" class="music-title-choices"></div>
+            <details><summary data-labels="封面提示词历史|Cover prompt history"></summary><div id="musicCoverHistory" class="music-title-choices"></div></details>
+            <details><summary data-labels="排除词历史|Exclude prompt history"></summary><div id="musicExcludeHistory" class="music-title-choices"></div></details>
+        </section>
+        <section id="musicTaskHistory" role="tabpanel" aria-labelledby="musicDrawerTasksTab" hidden></section>
     </dialog>
 
-    <dialog id="musicConflictDialog" class="music-player-dialog" aria-labelledby="musicConflictHeading" aria-describedby="musicConflictExplanation"><h2 id="musicConflictHeading">本页草稿与已保存内容冲突</h2><p id="musicConflictExplanation" class="music-panel-hint">保存本页草稿会先重新读取服务端，再以本页内容替换冲突字段；本页其他修改一并保存。原有历史保留，重复内容不新增历史。加载已保存内容仅用服务端值替换本页冲突草稿，不提交保存，也不新建历史；要保留被替换的草稿请先复制，其他修改保留。稍后处理不改动内容。</p><p id="musicConflictFields" class="music-muted" aria-live="polite"></p><div class="music-conflict-columns"><label><span id="musicMineLabel">本页未保存草稿</span><textarea id="musicConflictMine" readonly></textarea></label><label><span id="musicLatestLabel">本页最近读取的已保存内容</span><textarea id="musicConflictLatest" readonly></textarea></label></div><div class="music-dialog-actions"><button id="musicKeepMine" type="button" class="music-primary-button">保存本页草稿</button><button id="musicUseLatest" type="button" class="music-secondary-button">加载已保存内容</button><button id="musicConflictClose" type="button" class="music-secondary-button">稍后处理</button></div></dialog>
-    <dialog id="musicCoverPreview" class="music-player-dialog"><button type="button" id="musicCoverClose" class="music-icon-button compact" aria-label="关闭"><i data-lucide="x"></i></button><img id="musicCoverFull" alt="封面" style="width:100%;height:auto"></dialog>
+    <dialog id="musicPlayerDialog" class="music-player-dialog" aria-labelledby="musicPlayerDialogTitle">
+        <div class="music-dialog-head"><h2 id="musicPlayerDialogTitle" data-labels="唱片播放|Record player">唱片播放</h2><button id="musicPlayerClose" class="music-icon-button compact" type="button"><i data-lucide="x" aria-hidden="true"></i></button></div>
+        <div class="music-vinyl-layout">
+            <section class="music-vinyl-console">
+                <div class="music-player-art"><div class="music-vinyl-disc" aria-hidden="true"></div><div id="musicPlayerSleeve" class="music-player-sleeve"></div></div>
+                <h3 id="musicPlayerTrackTitle"></h3><p id="musicPlayerTrackMeta"></p>
+                <div id="musicPlayerVersions" class="music-chips" hidden></div>
+                <div class="music-mini-time"><span id="musicExpandedCurrent">0:00</span><input id="musicExpandedSeek" type="range" min="0" max="1000" value="0" data-aria="音频进度|Playback position"><span id="musicExpandedDuration">0:00</span></div>
+                <div class="music-chips music-player-transports">
+                    <button id="musicExpandedToggle" class="music-player-toggle" type="button" data-aria="播放|Play"><i data-lucide="play" aria-hidden="true"></i></button>
+                    <button id="musicPlaybackRate" type="button" data-aria="播放速度|Playback speed">1×</button>
+                    <button id="musicLoopToggle" type="button" hidden></button><button id="musicLoopClear" type="button" data-aria="清除分段循环|Clear segment loop" hidden>×</button>
+                    <button id="musicPlayerDownload" class="music-icon-button" type="button" data-aria="下载|Download"><i data-lucide="download" aria-hidden="true"></i></button>
+                </div>
+            </section>
+            <div id="musicTimedLyrics" class="music-timed-lyrics" tabindex="0" data-aria="播放歌词|Playback lyrics"></div>
+        </div>
+    </dialog>
+
+    <dialog id="musicCoverPreview" class="music-cover-zoom" data-aria="封面预览|Cover preview"><button type="button" id="musicCoverClose" class="music-icon-button compact" data-aria="关闭|Close"><i data-lucide="x" aria-hidden="true"></i></button><img id="musicCoverFull" alt=""></dialog>
     <script src="/static/js/canvas-cost.js"></script>
+    <script src="/static/js/studio-music-mv.js"></script>
     <script src="/static/js/studio-music.js"></script>
 </body>
 </html>

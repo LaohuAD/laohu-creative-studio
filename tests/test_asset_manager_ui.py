@@ -123,9 +123,11 @@ class AssetManagerUiTests(unittest.TestCase):
 
     def test_generation_results_use_global_refresh_and_compose_time_filter(self):
         results_view = self.script.split("function renderCanvasAssetsManager(){", 1)[1].split("function renderCanvasAssetTreeBranch", 1)[0]
-        global_refresh = self.script.split("async function loadAll(){", 1)[1].split("async function ", 1)[0]
+        source_reader = self.script.split("async function readManagerSource(source){", 1)[1].split("async function ", 1)[0]
 
-        self.assertIn("apiJson('/api/results')", global_refresh)
+        self.assertIn("if(source === 'results')", source_reader)
+        self.assertIn("apiJson('/api/results')", source_reader)
+        self.assertIn("void showManagerTab(true)", self.script.split("refreshBtn?.addEventListener('click'", 1)[1])
         self.assertIn("function canvasAssetMatchesTimeRange", self.script)
         self.assertIn("data-canvas-asset-time-range=", self.script)
         self.assertNotIn("data-canvas-asset-refresh", results_view)

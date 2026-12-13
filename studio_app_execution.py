@@ -17,7 +17,7 @@ import time
 import uuid
 from typing import Any, Callable
 
-from studio_execution import recipe, recipe_signature_matches, request_for, stable
+from studio_execution import recipe, recipe_signature_matches, request_for, runninghub_entry, stable
 
 
 APP_NODE_TYPES = {'smart-ai-app', 'smart-comfy-workflow'}
@@ -459,10 +459,7 @@ class StudioAppExecution:
             elif resolved_schema is not None:
                 resolved = copy.deepcopy(resolved_schema)
             elif self.resolve_runninghub_fields:
-                config_key = str(settings.get('rhConfigKey') or '').strip()
-                entry_id = config_key.split(':', 1)[1] if ':' in config_key else str(
-                    settings.get('rhWorkflowId') or settings.get('rhAppId') or config_key
-                )
+                _, entry_id = runninghub_entry(settings)
                 resolved = await _invoke(self.resolve_runninghub_fields, entry_id, node, canvas)
             else:
                 resolved = {'fields': settings.get('rhFields') or settings.get('rhSchemaSnapshot') or []}

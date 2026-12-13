@@ -20,6 +20,24 @@ class Store:
 
 
 class ExecutionTests(unittest.IsolatedAsyncioTestCase):
+    def test_legacy_result_wire_and_mention_keep_the_verified_image(self):
+        source = {'id': 'src', 'type': 'smart-image-generator', 'images': [{'kind': 'image', 'url': '/latest'}],
+                  'resultVersions': [{'id': 'legacy:old', 'images': [{'kind': 'image', 'url': '/pinned'}]}]}
+        node = {'id': 'dest', 'type': 'smart-image-generator', 'runSettings': {'provider_id': 'p', 'model': 'm'},
+                'promptDraftHtml': 'Use <span class="mention-image-token" data-kind="image" data-source-node-id="src" '
+                                   'data-image-index="1" data-url="/pinned"></span>'}
+        edge = {'from': 'src', 'to': 'dest', 'kind': 'input', 'sourceVersionId': 'legacy:old',
+                'sourceMediaKey': 'node:old:0'}
+        canvas = {'nodes': [source, node], 'connections': [edge]}
+        self.assertEqual([ref['url'] for ref in request_for(canvas, node)['references']], ['/pinned'])
+        edge['sourceMediaKey'] = 'node:different:0'
+        self.assertEqual(input_media(canvas, node), [])
+        with self.assertRaisesRegex(ValueError, '没有当前可用的媒体'):
+            request_for(canvas, node)
+        edge['sourceVersionId'] = 'legacy:missing'
+        with self.assertRaisesRegex(ValueError, '历史版本不存在'):
+            input_media(canvas, node)
+
     def test_named_music_input_stays_out_of_prompt_and_overrides_local_value(self):
         node = {'id': 'song', 'type': 'smart-music-generator',
                 'runSettings': {'musicProvider': 'ai-money', 'musicModel': 'flowmusic-generation',

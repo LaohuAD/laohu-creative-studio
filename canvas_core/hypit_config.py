@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 import time
 from collections import defaultdict
 from typing import Any, Mapping
@@ -733,6 +734,18 @@ def upgrade_hypit_legacy_prompt_scaffold(canvas: Mapping[str, Any]) -> tuple[dic
     return updated, True
 
 
+# 编辑器空行只允许无属性的换行和段落标记，任何引用、属性或其他标签都保留。
+_EMPTY_PROMPT_MARKUP = re.compile(
+    r"(?:\s|&nbsp;|&#160;|&#xa0;|<br\s*/?>|</?(?:div|p)\s*>)*", re.IGNORECASE,
+)
+
+
+def _accepts_direct_prompt(node: Mapping[str, Any]) -> bool:
+    return not node.get("creationInputBinding") and bool(
+        _EMPTY_PROMPT_MARKUP.fullmatch(str(node.get("promptDraftHtml") or ""))
+    )
+
+
 def prepare_hypit_task_canvas(
     canvas: Mapping[str, Any],
     slot: str,
@@ -939,14 +952,12 @@ def prepare_hypit_task_canvas(
                 selected_prompt_target = str(target.get("id") or "") if target else ""
             elif not prompt_candidates:
                 direct_targets = [node for node in execution_nodes
-                                  if not node.get("creationInputBinding")
-                                  and not str(node.get("promptDraftHtml") or "").strip()]
+                                  if _accepts_direct_prompt(node)]
                 target = next((node for node in direct_targets
                                if str(node.get("id") or "") == prompt_target), None)
                 if target is None:
                     raise ValueError(f"Hypit {slot} 提示词目标节点不存在或已有模板/引用：{prompt_target}")
                 selected_prompt_target = str(target.get("id") or "")
-                target["promptDraftText"] = prompt
                 direct_prompt_target = True
             else:
                 target = choose_node("text", candidates, prompt_target)
@@ -963,8 +974,7 @@ def prepare_hypit_task_canvas(
                 raise ValueError(f"Hypit {slot} 请求文本目标与素材映射冲突")
             else:
                 direct_targets = [node for node in execution_nodes
-                                  if not node.get("creationInputBinding")
-                                  and not str(node.get("promptDraftHtml") or "").strip()]
+                                  if _accepts_direct_prompt(node)]
                 if len(direct_targets) == 1 and len(execution_nodes) == 1:
                     target = direct_targets[0]
                     selected_prompt_target = str(target.get("id") or "")
@@ -972,13 +982,14 @@ def prepare_hypit_task_canvas(
                     raise ValueError(f"Hypit {slot} 流程没有可接收提示词的唯一目标执行节点")
                 # 没有上游文本节点或模板时，执行节点的 promptDraftText 仅在这份
                 # 私有任务图内覆盖；保存的配置图和原默认提示保持不变。
-                target["promptDraftText"] = prompt
                 direct_prompt_target = True
         if target is not None:
             if target.get("hypitInputLocked") is True:
                 raise ValueError(f"Hypit {slot} 提示词目标素材已锁定，不能替换")
             if direct_prompt_target:
-                pass
+                target["promptDraftText"] = prompt
+                if target.get("promptDraftHtml"):
+                    target["promptDraftHtml"] = ""
             elif target.get("type") == "smart-prompt":
                 target["text"] = prompt
             else:

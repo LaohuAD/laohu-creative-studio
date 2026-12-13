@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import inspect
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Body, Header, HTTPException
+from fastapi.responses import JSONResponse, Response
 from canvas_core.hypit_config import validate_hypit_settings_canvas
 from studio_modules import studio_module_identity
 
@@ -322,6 +324,25 @@ class CanvasSettingsService:
             await result
 
 
+@dataclass(frozen=True)
+class CatalogSnapshot:
+    body: bytes
+    etag: str
+    settings: bytes | None = None
+
+    @classmethod
+    def encode(cls, catalog, settings=None):
+        body = JSONResponse(catalog).body
+        return cls(body, '"' + hashlib.sha256(body).hexdigest() + '"',
+                   JSONResponse(settings).body if settings is not None else None)
+
+    def response(self, if_none_match):
+        headers = {"ETag": self.etag, "Cache-Control": "no-store"}
+        if if_none_match == self.etag:
+            return Response(status_code=304, headers=headers)
+        return Response(self.body, media_type="application/json", headers=headers)
+
+
 def create_canvas_settings_router(
     service: CanvasSettingsService,
     *,
@@ -342,12 +363,14 @@ def create_canvas_settings_router(
         return await service.reset_canvas(payload)
 
     @router.get(MODEL_MANAGEMENT_CATALOG_ROUTE)
-    async def get_model_management_catalog():
+    async def get_model_management_catalog(if_none_match: str | None = Header(default=None)):
         if get_catalog is None:
             raise HTTPException(status_code=503, detail="模型管理目录尚未接入")
         result = await asyncio.to_thread(get_catalog)
         if inspect.isawaitable(result):
             result = await result
+        if isinstance(result, CatalogSnapshot):
+            return result.response(if_none_match)
         if not isinstance(result, Mapping) or not isinstance(result.get("options"), list):
             raise HTTPException(status_code=502, detail="模型管理目录响应无效")
         return JSONResponse(dict(result))

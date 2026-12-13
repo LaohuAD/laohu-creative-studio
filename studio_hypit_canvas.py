@@ -111,16 +111,10 @@ class HypitSettingsCanvasService:
         self.canvas_url = canvas_url or identity.settings_canvas_url
         self.title = title or identity.settings_canvas_title_zh
         self.migrate_legacy = module_id == "hypit" if migrate_legacy is None else bool(migrate_legacy)
-        self.schema_version_key = {
-            "hypit": "hypit_flow_schema_version", "article": "article_flow_schema_version",
-            "music": "music_flow_schema_version", "script": "script_flow_schema_version",
-            "novel": "novel_flow_schema_version", "motion": "motion_flow_schema_version",
-        }[module_id]
-        self.migration_done_key = {
-            "hypit": "hypit_legacy_migration_done", "article": "article_settings_initialized",
-            "music": "music_settings_initialized", "script": "script_settings_initialized",
-            "novel": "novel_settings_initialized", "motion": "motion_settings_initialized",
-        }[module_id]
+        self.schema_version_key = f"{module_id}_flow_schema_version"
+        self.migration_done_key = (
+            "hypit_legacy_migration_done" if module_id == "hypit" else f"{module_id}_settings_initialized"
+        )
         self._load_canvas = load_canvas
         self._save_canvas = save_canvas
         self._lock = lock
@@ -452,7 +446,7 @@ def create_hypit_settings_canvas_router(
     route_path = base_path or (
         "/api/hypit/settings-canvas" if service.module_id == "hypit" else
         "/api/studio/articles/settings-canvas" if service.module_id == "article" else
-        "/api/studio/motion/settings-canvas" if service.module_id == "motion" else
+        f"/api/studio/{service.module_id}/settings-canvas" if service.module_id in {"motion", "live2d"} else
         "/api/studio/music/settings-canvas" if service.module_id == "music" else
         "/api/studio/scripts/settings-canvas" if service.module_id == "script" else
         "/api/studio/novels/settings-canvas"

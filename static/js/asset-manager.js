@@ -68,7 +68,7 @@ let activeTab = new URLSearchParams(location.search).get('tab') === 'projects' ?
 let activeInputScope = 'asset';
 let assetLibrary = {libraries:[], categories:[]};
 let promptLibrary = {libraries:[]};
-let apiProviders = [];
+let apiProviders = null;
 let activeAssetLibraryId = '';
 let activeAssetCategoryId = '';
 let activeWorkflowLibraryId = '';
@@ -123,6 +123,8 @@ let localCaptionModel = savedLocalCaptionSettings.model || '';
 let localCaptionPrompt = savedLocalCaptionSettings.captionPrompt || '描述图片';
 let localAssets = [];
 let localAssetsLoaded = false;
+let temporaryCount = null;
+let countRequest = 0;
 let localUploadTree = null;
 let activeLocalUploadFolder = '';
 let selectedLocalUploadId = '';
@@ -152,6 +154,16 @@ function refreshIcons(){
     window.StudioI18n?.apply?.(root);
 }
 function i18nText(key, fallback){ return window.StudioI18n?.t?.(key) || fallback; }
+let thumbnailWidth = 148;
+function thumbnailControl(){
+    const label = window.StudioI18n?.lang?.() === 'en' ? 'Thumbnail size' : '缩略图大小';
+    return `<label class="thumb-size" title="${label}"><i data-lucide="image" aria-hidden="true"></i><input type="range" min="108" max="268" step="8" value="${thumbnailWidth}" aria-label="${label}"></label>`;
+}
+document.addEventListener('input', event => {
+    if(!event.target.matches('.thumb-size input')) return;
+    thumbnailWidth = event.target.valueAsNumber;
+    document.documentElement.style.setProperty('--asset-thumb-width', thumbnailWidth + 'px');
+});
 function setStatus(text='准备就绪'){ if(statusEl) statusEl.textContent = text || '准备就绪'; }
 function escapeHtml(value=''){
     return String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
@@ -404,6 +416,7 @@ function localCaptionProviders(){
     return (apiProviders || []).filter(p => p && p.enabled !== false && Array.isArray(p.chat_models) && p.chat_models.length);
 }
 function normalizeLocalCaptionSettings(){
+    if(!apiProviders) return; // A failed read must not erase saved caption preferences.
     const providers = localCaptionProviders();
     const beforeProvider = localCaptionProvider;
     const beforeModel = localCaptionModel;
@@ -475,18 +488,30 @@ async function loadSharedFolders(){
     return sharedFolders;
 }
 async function loadLocalAssets(){
-    try {
-        const data = await apiJson('/api/local-assets');
-        localAssets = Array.isArray(data.items) ? data.items : [];
-        localUploadTree = data.tree || {id:'__root__', path:'', name:'全部上传', count:localAssets.length, items:[], children:[]};
-    } catch(err) {
-        localAssets = [];
-        localUploadTree = {id:'__root__', path:'', name:'全部上传', count:0, items:[], children:[]};
-    }
+    const data = await apiJson('/api/local-assets');
+    localAssets = Array.isArray(data.items) ? data.items : [];
+    localUploadTree = data.tree || {id:'__root__', path:'', name:'全部上传', count:localAssets.length, items:[], children:[]};
     if(activeLocalUploadFolder && !localUploadFolderExists(activeLocalUploadFolder)) activeLocalUploadFolder = '';
     selectedLocalUploadIds = new Set([...selectedLocalUploadIds].filter(id => localAssets.some(item => item.id === id)));
     localAssetsLoaded = true;
+    ++countRequest;
+    setTemporaryCount(localAssets.length);
     return localAssets;
+}
+function setTemporaryCount(count){
+    temporaryCount = count;
+    const badge = root.querySelector('[data-input-scope="temporary"] .tree-row-count');
+    if(badge) badge.textContent = count ?? '—';
+}
+async function updateTemporaryCount(){
+    const request = ++countRequest;
+    try {
+        const data = await apiJson('/api/local-assets?view=count');
+        if(request !== countRequest || localAssetsLoaded) return;
+        setTemporaryCount(data.count ?? data.items?.length ?? null);
+    } catch(_) {
+        // The full list remains independently accessible if the count fails.
+    }
 }
 async function registerSharedFolder(){
     const tip = '请输入要登记的共享文件夹路径（必须位于项目目录内，例如 assets\\library 或 output）：';
@@ -877,58 +902,82 @@ function normalizeCanvasAssetState(){
     if(!selectedCanvasAssetId && items.length) selectedCanvasAssetId = items[0].id;
     selectedCanvasAssetIds = new Set([...selectedCanvasAssetIds].filter(id => findCanvasAssetItem(id)));
 }
-async function refreshCanvasAssets(){
-    try {
-        setStatus('正在刷新生成结果...');
+// Assets and workflows share the same library. Other tabs own independent
+// reads, so a slow result index cannot delay or redraw the current view.
+const loadedSources = new Set();
+const sourceReads = new Map();
+let viewRequest = 0;
+function sourceForTab(){
+    if(activeTab === 'workflows') return 'assets';
+    if(activeTab === 'assets' && activeInputScope === 'temporary') return 'temporary';
+    return activeTab;
+}
+async function readManagerSource(source){
+    if(source === 'results'){
         const data = await apiJson('/api/results');
-        canvasAssetsData = {
-            counts:data.counts || {all:0,image:0,video:0,audio:0,text:0},
-            items:Array.isArray(data.items) ? data.items : []
-        };
-        normalizeCanvasAssetState();
-        render();
-        setStatus('生成结果已刷新');
-    } catch(err) {
-        setStatus(err.message || '刷新生成结果失败');
+        canvasAssetsData = {counts:data.counts || {}, items:Array.isArray(data.items) ? data.items : []};
+    }else if(source === 'prompts'){
+        const data = await apiJson('/api/prompt-libraries');
+        promptLibrary = data.library || {libraries:[]};
+    }else if(source === 'temporary'){
+        const [, data] = await Promise.all([loadLocalAssets(), apiJson('/api/providers').catch(() => null)]);
+        apiProviders = Array.isArray(data?.providers) ? data.providers : null;
+    }else{
+        const data = await apiJson('/api/asset-library');
+        assetLibrary = data.library || {libraries:[], categories:[]};
+        const libs = assetLibraries();
+        const defaultId = (libs.find(lib => lib.id === 'default') || libs[0])?.id || '';
+        if(!activeAssetLibraryId) activeAssetLibraryId = defaultId;
+        if(!activeWorkflowLibraryId) activeWorkflowLibraryId = defaultId;
     }
+    loadedSources.add(source);
+}
+async function showManagerTab(refresh=false){
+    const request = ++viewRequest;
+    const source = sourceForTab();
+    if(source === 'projects'){
+        setStatus();
+        if(refresh) await projectMedia.load();
+        else render();
+        return;
+    }
+    if(refresh || !loadedSources.has(source) || sourceReads.has(source)){
+        setStatus('加载中...');
+        if(!loadedSources.has(source) || root.dataset.renderedTab !== activeTab){
+            document.querySelectorAll('[data-tab]').forEach(btn => btn.classList.toggle('active', btn.dataset.tab === activeTab));
+            root.dataset.renderedTab = '';
+            root.innerHTML = (source === 'temporary' ? renderUnifiedInputNavigation() : '') +
+                '<div class="empty-state" role="status">' + escapeHtml(i18nText('common.loading','加载中...')) + '</div>';
+            refreshIcons();
+        }
+        if(!sourceReads.has(source)){
+            sourceReads.set(source, readManagerSource(source).finally(() => sourceReads.delete(source)));
+        }
+        try {
+            await sourceReads.get(source);
+        } catch(error) {
+            if(request !== viewRequest) return;
+            const message = error.message || '加载失败，请刷新重试';
+            const placeholder = root.querySelector('.empty-state[role="status"]');
+            if(placeholder) placeholder.textContent = message;
+            setStatus(message);
+            return;
+        }
+    }
+    if(request !== viewRequest) return;
+    render();
+    setStatus();
+    if(activeTab === 'assets' && !localAssetsLoaded && (temporaryCount === null || refresh)) void updateTemporaryCount();
+}
+async function refreshCanvasAssets(){
+    if(activeTab === 'results') await showManagerTab(true);
+    else loadedSources.delete('results');
 }
 async function refreshPromptLibraries(){
-    const data = await apiJson('/api/prompt-libraries');
-    promptLibrary = data.library || {libraries:[]};
-    normalizePromptState();
-    if(activeTab === 'prompts') render();
-}
-async function loadAll(){
-    setStatus('加载中...');
-    const [assetData, promptData, providerData, canvasAssetData] = await Promise.all([
-        apiJson('/api/asset-library'),
-        apiJson('/api/prompt-libraries'),
-        apiJson('/api/providers').catch(() => ({providers:[]})),
-        apiJson('/api/results').catch(() => ({counts:{all:0,image:0,video:0,audio:0,text:0}, items:[]})),
-        loadSharedFolders(),
-        loadLocalAssets()
-    ]);
-    assetLibrary = assetData.library || {libraries:[], categories:[]};
-    promptLibrary = promptData.library || {libraries:[]};
-    apiProviders = Array.isArray(providerData.providers) ? providerData.providers : [];
-    canvasAssetsData = {
-        counts:canvasAssetData.counts || {all:0,image:0,video:0,audio:0,text:0},
-        items:Array.isArray(canvasAssetData.items) ? canvasAssetData.items : []
-    };
-    // 刷新时默认回到「默认资产库」
-    const libs = assetLibraries();
-    activeAssetLibraryId = (libs.find(lib => lib.id === 'default') || libs[0])?.id || '';
-    activeWorkflowLibraryId = (libs.find(lib => lib.id === 'default') || libs[0])?.id || '';
-    activeAssetCategoryId = '';
-    activeWorkflowCategoryId = '';
-    selectedAssetId = '';
-    selectedWorkflowId = '';
-    selectedAssetIds.clear();
-    selectedWorkflowIds.clear();
-    selectedPromptIds.clear();
-    selectedCanvasAssetIds.clear();
-    render();
-    setStatus('准备就绪');
+    // A cross-window save can land while an older prompt read is in flight.
+    await sourceReads.get('prompts')?.catch(() => {});
+    if(activeTab === 'prompts') await showManagerTab(true);
+    else loadedSources.delete('prompts');
 }
 function render(){
     const panes = ['.nav-scroll', '.content-scroll', '.detail-scroll'];
@@ -965,7 +1014,7 @@ function renderUnifiedInputNavigation(){
     const assetActive = activeInputScope === 'asset';
     const libraries = assetLibraries();
     const assetTotal = libraries.reduce((total, library) => total + assetCountForLibrary(library), 0);
-    const temporaryTotal = (localAssets || []).length;
+    const temporaryTotal = localAssetsLoaded ? localAssets.length : (temporaryCount ?? '—');
     const actions = assetActive
         ? `${assetTreeEdit?.placement === 'head' ? '' : '<button class="asset-icon-btn" type="button" data-asset-lib-new title="新建资产库"><i data-lucide="plus"></i></button>'}
             ${renderHeadTreeInlineEdit(assetTreeEdit, 'assetTreeEditInput', 'data-asset-tree-edit-save', 'data-asset-tree-edit-cancel')}`
@@ -1057,6 +1106,7 @@ function renderCanvasAssetsManager(){
                 </div>
                 <div class="asset-tools canvas-asset-tools">
                     <label class="asset-search-wrap"><i data-lucide="search"></i><input id="canvasAssetSearch" class="asset-search" type="search" aria-label="${escapeAttr(i18nText('asset.searchResults', '搜索生成结果'))}" value="${escapeAttr(canvasAssetQuery)}" placeholder="${escapeAttr(i18nText('asset.searchResults', '搜索生成结果'))}"></label>
+                    ${thumbnailControl()}
                     <button class="asset-btn ${canvasAssetManageMode ? 'primary' : ''}" type="button" data-canvas-asset-manage ${total ? '' : 'disabled'}><i data-lucide="list-checks"></i><span>${canvasAssetManageMode ? escapeHtml(i18nText('asset.finishManaging', '完成管理')) : escapeHtml(i18nText('asset.batchManage', '批量管理'))}</span></button>
                 </div>
             </div>
@@ -1516,6 +1566,7 @@ function renderAssetManager(){
                 </div>
                 <div class="asset-tools">
                     <label class="asset-search-wrap"><i data-lucide="search"></i><input id="assetSearch" class="asset-search" type="search" value="${escapeAttr(assetQuery)}" placeholder="搜索素材"></label>
+                    ${thumbnailControl()}
                     <button class="asset-btn ${assetManageMode ? 'primary' : ''}" type="button" data-asset-manage><i data-lucide="list-checks"></i><span>${assetManageMode ? '完成管理' : '批量管理'}</span></button>
                 </div>
             </div>
@@ -2735,7 +2786,7 @@ async function runLocalUploadCaptionSelected(){
     const images = selectedLocalUploadImageItems();
     if(!images.length || localCaptionBusy) return;
     normalizeLocalCaptionSettings();
-    if(!localCaptionProvider || !localCaptionModel){
+    if(!apiProviders || !localCaptionProvider || !localCaptionModel){
         setStatus('请先在 API 设置中配置可用的聊天/视觉模型');
         return;
     }
@@ -2770,7 +2821,7 @@ async function runLocalUploadCaptionOne(id){
     const item = findLocalUpload(id);
     if(!item || assetKind(item) !== 'image' || localCaptionBusy) return;
     normalizeLocalCaptionSettings();
-    if(!localCaptionProvider || !localCaptionModel){
+    if(!apiProviders || !localCaptionProvider || !localCaptionModel){
         setStatus('请先在 API 设置中配置可用的聊天/视觉模型');
         return;
     }
@@ -2925,17 +2976,14 @@ async function handleClick(event){
             return;
         }
     }
-    const tabBtn = target.closest?.('[data-tab]');
-    if(tabBtn){ activeTab = tabBtn.dataset.tab || 'assets'; selectedAssetIds.clear(); selectedWorkflowIds.clear(); selectedPromptIds.clear(); selectedLocalIds.clear(); selectedLocalUploadIds.clear(); selectedCanvasAssetIds.clear(); render(); return; }
     const inputScope = target.closest?.('[data-input-scope]');
     if(inputScope){
         activeInputScope = inputScope.dataset.inputScope === 'temporary' ? 'temporary' : 'asset';
         selectedAssetIds.clear();
         selectedLocalUploadIds.clear();
-        render();
+        await showManagerTab();
         return;
     }
-    if(target.closest?.('#refreshBtn')){ await loadAll(); return; }
     const textEdit = target.closest?.('[data-text-edit]');
     if(textEdit){
         const [source, id] = String(textEdit.dataset.textEdit || '').split(':', 2);
@@ -4408,6 +4456,7 @@ uploadInput?.addEventListener('change', event => {
 });
 document.querySelectorAll('[data-tab]').forEach(btn => {
     btn.addEventListener('click', () => {
+        if(activeTab === btn.dataset.tab) return;
         activeTab = btn.dataset.tab || 'assets';
         selectedAssetIds.clear();
         selectedWorkflowIds.clear();
@@ -4415,22 +4464,23 @@ document.querySelectorAll('[data-tab]').forEach(btn => {
         selectedLocalIds.clear();
         selectedLocalUploadIds.clear();
         selectedCanvasAssetIds.clear();
-        render();
+        void showManagerTab();
     });
 });
-refreshBtn?.addEventListener('click', () => (activeTab === 'projects' ? projectMedia.load() : loadAll()).catch(err => setStatus(err.message || '加载失败')));
-document.addEventListener('DOMContentLoaded', () => {
-    if(activeTab === 'projects') {
-        render();
-        const loadOtherTabs = event => {
-            const clicked = event.target.closest('[data-tab]');
-            if(!clicked || clicked.dataset.tab === 'projects') return;
-            document.removeEventListener('click', loadOtherTabs);
-            loadAll().catch(err => setStatus(err.message || '加载失败'));
-        };
-        document.addEventListener('click', loadOtherTabs);
-    } else loadAll().catch(err => setStatus(err.message || '加载失败'));
+refreshBtn?.addEventListener('click', () => {
+    // Refresh the visible list now. Other tabs read fresh data when visited.
+    const current = sourceForTab();
+    if(current !== 'projects'){
+        for(const source of loadedSources) if(source !== current) loadedSources.delete(source);
+        if(current !== 'temporary'){
+            localAssetsLoaded = false;
+            temporaryCount = null;
+            ++countRequest;
+        }
+    }
+    void showManagerTab(true);
 });
+document.addEventListener('DOMContentLoaded', () => void showManagerTab());
 
 function renderSelectToggle(prefix, items, selected){
     const all = items.length > 0 && items.every(item=>selected.has(item.id));

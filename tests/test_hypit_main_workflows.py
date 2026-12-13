@@ -293,7 +293,7 @@ class HypitMainWorkflowTests(unittest.TestCase):
             "media": [{"kind": "image", "url": "/api/results/fixture.png"}],
         }
         storage = mock.Mock()
-        storage.get_canvas_task.return_value = private_task
+        storage.get_canvas_task_summary.return_value = private_task
         runner = mock.Mock()
         runner.get.return_value = public_flow
 
@@ -302,6 +302,7 @@ class HypitMainWorkflowTests(unittest.TestCase):
             response = asyncio.run(main.studio_task_status("run-private"))
 
         self.assertEqual(response["run_id"], public_flow["run_id"])
+        storage.get_canvas_task.assert_not_called()
         self.assertEqual(response["media"], public_flow["media"])
         self.assertEqual(response["result"]["images"], public_flow["media"])
         self.assertNotIn("accepted_snapshot", response)

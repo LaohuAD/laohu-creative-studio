@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -41,6 +42,9 @@ SENSITIVE_SNAPSHOT_KEYS = {
     "api_key", "apikey", "authorization", "cookie", "secret", "token",
     "access_token", "refresh_token", "password", "signature", "signed_url",
 }
+CANVAS_SNAPSHOT_META_PREFIX = "__laohu_canvas_snapshot_refs__"
+CANVAS_SNAPSHOT_META_FORMAT = "laohu.canvas-private-snapshots.v1"
+CANVAS_SNAPSHOT_SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 
 
 class StorageError(RuntimeError):
@@ -117,8 +121,10 @@ class ProjectStorage:
         self.manifest_path = self.data_dir / "storage_manifest.json"
         self._lock = threading.RLock()
         self._index_lookup_cache = {}
+        self._canvas_task_lookup_cache = None
         self._startup_task_statuses = None
         self.check_project_references = None
+        self.on_task_status = None
 
     def layout(self) -> dict[str, Path]:
         return {
@@ -188,6 +194,204 @@ class ProjectStorage:
         value["updated_at"] = now_ms()
         self._write_json(path, value)
         self._index_lookup_cache.pop(path, None)
+        if path == self.canvas_task_index_path:
+            self._canvas_task_lookup_cache = None
+            self._startup_task_statuses = None
+
+    @staticmethod
+    def _canvas_snapshot_meta_key(index: dict[str, Any], *, create: bool = False) -> str | None:
+        candidates = [key for key in index
+                      if key.startswith((CANVAS_SNAPSHOT_META_PREFIX, "__laohu_canvas_private_snapshots__"))]
+        if candidates:
+            value = index[candidates[0]]
+            if len(candidates) != 1 or not isinstance(value, dict) or value.get("format") != CANVAS_SNAPSHOT_META_FORMAT:
+                raise StorageError("任务快照索引版本不兼容或有多套引用，已停止读写。")
+            return candidates[0]
+        if not create:
+            return None
+        key = CANVAS_SNAPSHOT_META_PREFIX
+        index[key] = {"format": CANVAS_SNAPSHOT_META_FORMAT, "refs": []}
+        return key
+
+    def _canvas_snapshot_refs(self, index: dict[str, Any]) -> list[str | None]:
+        items = index.get("items")
+        if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+            raise StorageError("画布任务索引条目格式损坏，已阻止写入；请从备份恢复。")
+        key = self._canvas_snapshot_meta_key(index)
+        if key is None:
+            return [None] * len(items)
+        meta = index.get(key)
+        refs = meta.get("refs") if isinstance(meta, dict) else None
+        if not isinstance(refs, list) or len(refs) != len(items):
+            raise StorageError("画布任务快照引用格式损坏，已阻止写入；请从备份恢复。")
+        # 早期索引只有顺序数组。新写入同时绑定任务身份，防止重排后读到其他任务的快照。
+        if "task_ids" in meta and meta["task_ids"] != [item.get("id") for item in items]:
+            raise StorageError("任务与快照的编号不匹配，请从备份恢复。")
+        checked = []
+        for item, ref in zip(items, refs):
+            if ref is not None and "private_snapshot" in item:
+                raise StorageError("任务同时包含内联快照和文件引用，已阻止写入。")
+            if ref is not None and (not isinstance(ref, str) or not CANVAS_SNAPSHOT_SHA256_RE.fullmatch(ref)):
+                raise StorageError("画布任务快照引用格式损坏，已阻止写入；请从备份恢复。")
+            checked.append(ref)
+        return checked
+
+    def _set_canvas_snapshot_refs(self, index: dict[str, Any], refs: list[str | None]) -> None:
+        key = self._canvas_snapshot_meta_key(index, create=True)
+        index[key].update(format=CANVAS_SNAPSHOT_META_FORMAT, refs=refs,
+                          task_ids=[item["id"] for item in index["items"]])
+
+    @property
+    def canvas_task_snapshots_dir(self) -> Path:
+        return self.indexes_dir / "canvas_task_snapshots"
+
+    def _store_canvas_task_snapshot(self, value: Any) -> str:
+        """内容相同的快照共用一份文件，写完后再发布引用。"""
+        directory = self.canvas_task_snapshots_dir
+        directory.mkdir(parents=True, exist_ok=True)
+        temporary = directory / f".{uuid.uuid4().hex}.tmp"
+        digest = hashlib.sha256()
+        try:
+            with temporary.open("xb") as stream:
+                encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False).encode()
+                digest.update(encoded)
+                stream.write(encoded)
+                stream.flush()
+                os.fsync(stream.fileno())
+            snapshot_hash = digest.hexdigest()
+            target = directory / f"{snapshot_hash}.json"
+            if target.exists():
+                self._read_canvas_task_snapshot(snapshot_hash)
+            else:
+                try:
+                    os.link(temporary, target)
+                except FileExistsError:
+                    self._read_canvas_task_snapshot(snapshot_hash)
+                except OSError:
+                    # 部分移动磁盘不支持硬链接。临时文件在同目录，完整落盘后再替换。
+                    if target.exists():
+                        self._read_canvas_task_snapshot(snapshot_hash)
+                    else:
+                        os.replace(temporary, target)
+            return snapshot_hash
+        except (OSError, TypeError, ValueError) as exc:
+            raise StorageError("无法保存画布任务私有快照，原任务索引未更新。") from exc
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _read_canvas_task_snapshot(self, snapshot_hash: str) -> Any:
+        if not isinstance(snapshot_hash, str) or not CANVAS_SNAPSHOT_SHA256_RE.fullmatch(snapshot_hash):
+            raise StorageError("画布任务快照引用无效，已阻止读取。")
+        path = self.canvas_task_snapshots_dir / f"{snapshot_hash}.json"
+        try:
+            raw = path.read_bytes()
+            if sha256_bytes(raw) != snapshot_hash:
+                raise ValueError("摘要不一致")
+            return json.loads(raw)
+        except (OSError, ValueError) as exc:
+            raise StorageError("画布任务私有快照损坏或缺失，请从备份恢复。") from exc
+
+    @classmethod
+    def _sanitize_snapshot_in_place(cls, value: Any) -> Any:
+        """在旧索引的内存副本中移除敏感字段，避免再次复制整棵历史记录。"""
+        if isinstance(value, dict):
+            for key in list(value):
+                normalized = cls._snapshot_key(key)
+                if normalized in SENSITIVE_SNAPSHOT_KEYS or normalized.endswith("_api_key"):
+                    del value[key]
+                else:
+                    value[key] = cls._sanitize_snapshot_in_place(value[key])
+        elif isinstance(value, list):
+            for position, item in enumerate(value):
+                value[position] = cls._sanitize_snapshot_in_place(item)
+        elif isinstance(value, str) and value.lower().startswith(("bearer ", "basic ")):
+            return "[redacted]"
+        return value
+
+    def _backup_canvas_task_index(self, expected_signature, expected_hash: str) -> Path:
+        source = self.canvas_task_index_path
+        self.backups_dir.mkdir(parents=True, exist_ok=True)
+        backup = self.backups_dir / f"canvas_tasks-{expected_hash[:16]}-{uuid.uuid4().hex}.json"
+        temporary = backup.with_name(f".{backup.name}.tmp")
+        try:
+            with source.open("rb") as incoming, temporary.open("xb") as outgoing:
+                shutil.copyfileobj(incoming, outgoing, length=1024 * 1024)
+                outgoing.flush()
+                os.fsync(outgoing.fileno())
+            if (sha256_file(temporary) != expected_hash
+                    or self._index_signature(source) != expected_signature
+                    or sha256_file(source) != expected_hash):
+                raise StorageError("迁移期间画布任务索引被外部修改，已停止迁移；原文件保留。")
+            os.replace(temporary, backup)
+            return backup
+        except StorageError:
+            raise
+        except OSError as exc:
+            raise StorageError("无法安全备份画布任务索引，已停止迁移；原文件保留。") from exc
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _atomic_migrate_canvas_task_index(self, index: dict[str, Any], expected_signature,
+                                          expected_hash: str) -> None:
+        path = self.canvas_task_index_path
+        temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        index["version"] = SCHEMA_VERSION
+        index["updated_at"] = now_ms()
+        try:
+            encoded = json.dumps(index, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            with temporary.open("x", encoding="utf-8", newline="\n") as stream:
+                stream.write(encoded)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            if (self._index_signature(path) != expected_signature
+                    or sha256_file(path) != expected_hash):
+                raise StorageError("迁移期间画布任务索引被外部修改，已停止迁移；原文件保留。")
+            os.replace(temporary, path)
+            self._index_lookup_cache.pop(path, None)
+            self._canvas_task_lookup_cache = None
+            self._startup_task_statuses = None
+        except StorageError:
+            raise
+        except (OSError, TypeError, ValueError) as exc:
+            raise StorageError("无法原子迁移画布任务索引；原文件保留，请检查备份。") from exc
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _migrate_inline_canvas_task_snapshots(self) -> dict[str, Any]:
+        path = self.canvas_task_index_path
+        before = self._index_signature(path)
+        if before is None:
+            return self._load_index(path)
+        try:
+            original_hash = sha256_file(path)
+        except OSError as exc:
+            raise StorageError("无法读取画布任务索引；原文件已保留。") from exc
+        if self._index_signature(path) != before:
+            raise StorageError("读取期间画布任务索引被外部修改，已停止迁移；原文件保留。")
+        index = self._load_index(path)
+        if (self._index_signature(path) != before
+                or sha256_file(path) != original_hash):
+            raise StorageError("读取期间画布任务索引被外部修改，已停止迁移；原文件保留。")
+        items = index["items"]
+        if any(not isinstance(item, dict) for item in items):
+            raise StorageError("画布任务索引条目格式损坏，已阻止写入；请从备份恢复。")
+        refs = self._canvas_snapshot_refs(index)
+        if not any("private_snapshot" in item for item in items):
+            return index
+
+        # 原索引逐字节备份并验证通过后，再准备替换索引。
+        self._backup_canvas_task_index(before, original_hash)
+        for position, item in enumerate(items):
+            if "private_snapshot" in item:
+                snapshot = self._sanitize_snapshot_in_place(item.pop("private_snapshot"))
+                refs[position] = self._store_canvas_task_snapshot(snapshot)
+            digest = refs[position]
+            if digest is not None and sha256_file(self.canvas_task_snapshots_dir / f"{digest}.json") != digest:
+                raise StorageError("快照校验失败，已保留原任务索引。")
+        self._set_canvas_snapshot_refs(index, refs)
+        self._atomic_migrate_canvas_task_index(index, before, original_hash)
+        return index
 
     @staticmethod
     def _snapshot_key(value: Any) -> str:
@@ -355,6 +559,23 @@ class ProjectStorage:
             self._save_index(self.run_index_path, index)
             return dict(item)
 
+    def _notify_task_status(self, item):
+        """Publish only routing metadata after a successful save, in commit order."""
+        if self.on_task_status is None:
+            return
+        try:
+            result = item.get("result") if isinstance(item.get("result"), dict) else {}
+            private = item.get("private_snapshot") if isinstance(item.get("private_snapshot"), dict) else {}
+            context = private.get("trusted_context")
+            self.on_task_status(
+                item["id"], item["status"], item.get("kind") or item.get("type"),
+                result.get("slot") or private.get("slot"),
+                context.get("purpose") if isinstance(context, dict) else None,
+            )
+        except Exception:
+            # A transient display failure must never make a saved submission look unaccepted.
+            logging.getLogger(__name__).warning("任务状态联动暂时不可用")
+
     def create_canvas_task(self, task: dict[str, Any]) -> dict[str, Any]:
         task_id = str((task or {}).get("id") or "").strip()
         if not task_id:
@@ -367,18 +588,74 @@ class ProjectStorage:
         value["updated_at"] = timestamp
         with self._lock:
             index = self._load_index(self.canvas_task_index_path)
-            existing = next((item for item in index["items"] if item.get("id") == task_id), None)
-            if existing:
-                return dict(existing)
+            refs = self._canvas_snapshot_refs(index)
+            existing_position = next((position for position, item in enumerate(index["items"])
+                                      if item.get("id") == task_id), None)
+            if existing_position is not None:
+                existing = copy.deepcopy(index["items"][existing_position])
+                return self._materialize_canvas_task(existing, refs[existing_position])
+            has_snapshot = "private_snapshot" in value
+            snapshot = value.pop("private_snapshot") if has_snapshot else None
+            snapshot_ref = self._store_canvas_task_snapshot(snapshot) if has_snapshot else None
             index["items"].append(value)
+            if self._canvas_snapshot_meta_key(index) is not None or has_snapshot:
+                refs.append(snapshot_ref)
+                self._set_canvas_snapshot_refs(index, refs)
             self._save_index(self.canvas_task_index_path, index)
-            return dict(value)
+            result = copy.deepcopy(value)
+            if has_snapshot:
+                result["private_snapshot"] = snapshot
+            self._notify_task_status(result)
+            return result
 
     def get_canvas_task(self, task_id: str) -> dict[str, Any] | None:
         task_id = str(task_id or "").strip()
         if not task_id:
             return None
-        return self._lookup_index_item(self.canvas_task_index_path, task_id)
+        entry = self._lookup_canvas_task_entry(task_id)
+        if entry is None:
+            return None
+        item, snapshot_ref = entry
+        return self._materialize_canvas_task(item, snapshot_ref)
+
+    def get_canvas_task_summary(self, task_id: str) -> dict[str, Any] | None:
+        """读取任务状态与结果，不加载或返回私有快照。"""
+        task_id = str(task_id or "").strip()
+        if not task_id:
+            return None
+        entry = self._lookup_canvas_task_entry(task_id)
+        if entry is None:
+            return None
+        item, _snapshot_ref = entry
+        item.pop("private_snapshot", None)
+        return item
+
+    def _lookup_canvas_task_entry(self, task_id: str) -> tuple[dict[str, Any], str | None] | None:
+        with self._lock:
+            path = self.canvas_task_index_path
+            signature = self._index_signature(path)
+            cached = self._canvas_task_lookup_cache
+            if cached is None or cached[0] != signature:
+                index = self._load_index(path)
+                refs = self._canvas_snapshot_refs(index)
+                by_id = {}
+                for position, item in enumerate(index["items"]):
+                    if not isinstance(item, dict):
+                        raise StorageError("画布任务索引条目格式损坏，已阻止读取。")
+                    by_id.setdefault(item.get("id"), (item, position))
+                cached = self._canvas_task_lookup_cache = (signature, by_id, refs)
+            indexed = cached[1].get(task_id)
+            if indexed is None:
+                return None
+            item, position = indexed
+            return copy.deepcopy(item), cached[2][position]
+
+    def _materialize_canvas_task(self, item: dict[str, Any], snapshot_ref: str | None) -> dict[str, Any]:
+        if snapshot_ref is not None:
+            if "private_snapshot" in item:
+                raise StorageError("画布任务同时包含内联快照和内部引用，已阻止读取。")
+            item["private_snapshot"] = self._read_canvas_task_snapshot(snapshot_ref)
+        return item
 
     @staticmethod
     def _index_signature(path):
@@ -433,7 +710,7 @@ class ProjectStorage:
             self._startup_task_statuses = None
             return self._lookup_index_item(self.canvas_task_index_path, task_id, self._settings_task_status)
 
-    def update_canvas_task(self, task_id: str, **changes: Any) -> dict[str, Any]:
+    def update_canvas_task(self, task_id: str, *, include_snapshot: bool = True, **changes: Any) -> dict[str, Any]:
         task_id = str(task_id or "").strip()
         if not task_id:
             raise StorageError("画布任务缺少 ID")
@@ -443,22 +720,35 @@ class ProjectStorage:
         }
         with self._lock:
             index = self._load_index(self.canvas_task_index_path)
-            item = next((entry for entry in index["items"] if entry.get("id") == task_id), None)
-            if not item:
+            refs = self._canvas_snapshot_refs(index)
+            position = next((position for position, entry in enumerate(index["items"])
+                             if entry.get("id") == task_id), None)
+            if position is None:
                 raise StorageError("画布任务不存在")
+            item = index["items"][position]
+            previous_status = item.get("status")
             for key, value in changes.items():
                 if key in allowed:
                     item[key] = self._sanitize_snapshot(value)
             item["updated_at"] = now_ms()
+            result = copy.deepcopy(item)
+            if include_snapshot:
+                self._materialize_canvas_task(result, refs[position])
+            else:
+                result.pop("private_snapshot", None)
+            if self._canvas_snapshot_meta_key(index) is not None:
+                self._set_canvas_snapshot_refs(index, refs)
             self._save_index(self.canvas_task_index_path, index)
-            return dict(item)
+            if item.get("status") != previous_status:
+                self._notify_task_status(result)
+            return result
 
     def recover_interrupted_canvas_tasks(self) -> list[dict[str, Any]]:
-        recovered = []
         with self._lock:
-            signature = self._index_signature(self.canvas_task_index_path)
-            index = self._load_index(self.canvas_task_index_path)
-            for item in index["items"]:
+            index = self._migrate_inline_canvas_task_snapshots()
+            refs = self._canvas_snapshot_refs(index)
+            recovered_positions = []
+            for position, item in enumerate(index["items"]):
                 if str(item.get("status") or "") not in {"queued", "running"}:
                     continue
                 item["status"] = "recoverable"
@@ -467,10 +757,12 @@ class ProjectStorage:
                     "如果记录了上游任务 ID，请使用原任务查询入口继续恢复。"
                 )
                 item["updated_at"] = now_ms()
-                recovered.append(dict(item))
-            if recovered:
+                recovered_positions.append(position)
+            if recovered_positions:
                 self._save_index(self.canvas_task_index_path, index)
-            elif signature == self._index_signature(self.canvas_task_index_path):
+                return [self._materialize_canvas_task(copy.deepcopy(index["items"][position]), refs[position])
+                        for position in recovered_positions]
+            else:
                 # Startup already scanned every task. Retain only the fields used by
                 # settings-canvas status checks, without retaining private snapshots.
                 summaries = {}
@@ -478,8 +770,8 @@ class ProjectStorage:
                     task_id = item.get("id")
                     if task_id and task_id not in summaries:
                         summaries[task_id] = self._settings_task_status(item)
-                self._startup_task_statuses = signature, summaries
-        return recovered
+                self._startup_task_statuses = self._index_signature(self.canvas_task_index_path), summaries
+        return []
 
     def _asset_relative(self, path: Path) -> str:
         relative = os.path.relpath(path.absolute(), self.assets_dir.absolute())
@@ -680,8 +972,7 @@ class ProjectStorage:
         return f"/api/results/{urllib.parse.quote(str(result_id or ''), safe='')}"
 
     def get_material(self, material_id: str) -> dict[str, Any] | None:
-        index = self._load_index(self.material_index_path)
-        return next((dict(item) for item in index["items"] if item.get("id") == material_id), None)
+        return self._lookup_index_item(self.material_index_path, material_id)
 
     def material_path(self, material_id: str) -> Path | None:
         item = self.get_material(material_id)
@@ -970,8 +1261,10 @@ class ProjectStorage:
         if not canvas_id:
             raise StorageError("画布 ID 不能为空")
         with self._lock:
-            index = self._load_index(self.result_index_path)
-            item = next((entry for entry in index["items"] if entry.get("id") == result_id), None)
+            # Most origin checks during a library read are already up to date.
+            # Share the signature-checked lookup and only load a writable index
+            # when a source actually needs to change.
+            item = self.get_result(result_id)
             if not item:
                 raise StorageError("生成结果不存在")
             current = item.get("source_canvas") if isinstance(item.get("source_canvas"), dict) else {}
@@ -985,6 +1278,13 @@ class ProjectStorage:
                 "kind": str((canvas or {}).get("kind") or current.get("kind") or "smart"),
             }
             if current != next_source:
+                index = self._load_index(self.result_index_path)
+                item = next((entry for entry in index["items"] if entry.get("id") == result_id), None)
+                if not item:
+                    raise StorageError("生成结果不存在")
+                current = item.get("source_canvas") or {}
+                if current.get("id") and current["id"] != canvas_id:
+                    return {**item, "url": self.result_url(result_id)}
                 item["source_canvas"] = next_source
                 item["updated_at"] = now_ms()
                 self._save_index(self.result_index_path, index)

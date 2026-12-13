@@ -146,7 +146,7 @@ class StudioMusicGenerationBridge:
                 "client_operation_id": operation_id}
 
     def _save_association_state(self, run_id: str, error: bool) -> None:
-        task = self.storage.get_canvas_task(run_id)
+        task = self.storage.get_canvas_task_summary(run_id)
         if not isinstance(task, Mapping):
             return
         result = copy.deepcopy(task.get("result") if isinstance(task.get("result"), Mapping) else {})
@@ -157,8 +157,10 @@ class StudioMusicGenerationBridge:
             }
         else:
             result.pop("music_association_error", None)
+        if result == (task.get("result") or {}):
+            return
         try:
-            self.storage.update_canvas_task(run_id, result=result)
+            self.storage.update_canvas_task(run_id, result=result, include_snapshot=False)
         except Exception:
             return
 
@@ -311,7 +313,7 @@ class StudioMusicGenerationBridge:
         public["media"] = self._public_media(flow.get("media"), purpose)
         public["steps"] = self._public_steps(flow.get("steps"))
         public["error"] = self._safe_error(error_category)
-        task = self.storage.get_canvas_task(str(flow.get("run_id") or "")) or {}
+        task = self.storage.get_canvas_task_summary(str(flow.get("run_id") or "")) or {}
         result = task.get("result") if isinstance(task.get("result"), Mapping) else {}
         association_failed = bool(result.get("music_association_error"))
         public.update({"module_id": "music", "project_id": str(context.get("project_id") or ""),

@@ -39,12 +39,27 @@
     .hypit-toolbar-actions{display:flex;align-items:center;gap:7px}
     .hypit-icon-button{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;min-height:34px;padding:0;border:1px solid var(--studio-line,var(--sp-line));border-radius:9px;background:var(--studio-surface,var(--sp-card));color:var(--studio-muted,var(--sp-muted));cursor:pointer}
     .hypit-icon-button svg{width:15px;height:15px}.hypit-icon-button:hover{border-color:var(--studio-accent,var(--sp-accent));color:var(--studio-accent,var(--sp-accent))}.hypit-icon-button:focus-visible{outline:2px solid var(--studio-accent,var(--sp-accent));outline-offset:2px}
-    #nativeStudio{width:100%;flex:1;border:0;background:var(--sp-page)}
+    #nativeStudio{width:100%;flex:1;min-height:0;border:0;background:var(--sp-page)}
+    body .hypit-header{padding:9px clamp(12px,2vw,24px);box-shadow:var(--desk-shadow);background:var(--studio-material,var(--sp-surface))}
+    body .hypit-heading{flex:1;min-width:0;display:grid;gap:2px}
+    body .hypit-heading strong{font:500 12px/1.25 var(--studio-font-ui);color:var(--studio-muted)}
+    body .hypit-heading span{font:600 16px/1.4 var(--studio-font-ui);color:var(--studio-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    body .hypit-project-controls{max-width:100%;min-width:0}
+    body .hypit-header select{min-width:0;font-size:13px}
+    body .hypit-heading:has(span:empty) strong{font-size:16px;color:var(--studio-text)}
+    body #empty{gap:10px}
+    body #empty h1{font-size:21px}
+    @media(max-width:650px){
+      body .hypit-project-controls{width:auto}
+      body .hypit-header:has(#run:not([hidden])) .hypit-heading{flex-basis:100%}
+      body .hypit-header:has(#run:not([hidden])) .hypit-project-controls{width:100%;justify-content:space-between}
+    }
     #empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px;gap:14px;text-align:center}
     #empty h1{font-size:24px;margin:0}#empty p{max-width:560px;color:var(--sp-muted);line-height:1.8;margin:0}#status{font-size:13px;color:var(--sp-muted)}
     @media(max-width:650px){.hypit-header{gap:8px;padding:12px}.hypit-heading{width:100%}.hypit-project-controls{width:100%;justify-content:flex-end}.hypit-header select{max-width:min(240px,calc(100vw - 160px))}.hypit-toolbar-actions{gap:5px}}
   </style>
     <link rel="stylesheet" href="/static/css/studio-theme-palettes.css?v=2026.11.19.garden">
+    <link rel="stylesheet" href="/static/css/studio-workspace.css">
 </head>
 <body>
   <header class="hypit-header">

@@ -70,7 +70,7 @@
     try{
       if(!id) throw new Error(text('缺少项目 ID','Missing project ID'));
       const [project,files,runtime]=await Promise.all([api(`/api/studio/projects/${encodeURIComponent(id)}?module=hypit`),api(prefix+'/files'),api('/api/studio/hypit/runtime')]);
-      el('projectName').textContent=project.project.name;
+      el('projectName').title=el('projectName').textContent=project.project.name;
       const selected=el('run').value;
       const sources=files.files.filter(p=>p.endsWith('.svrun'));
       if(JSON.stringify(sources)!==JSON.stringify([...el('run').options].map(o=>o.value))){

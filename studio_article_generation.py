@@ -160,7 +160,7 @@ class StudioArticleGenerationBridge:
                 "purpose": context["purpose"]}
 
     def _save_association_state(self, run_id: str, error: bool) -> dict[str, Any] | None:
-        task = self.storage.get_canvas_task(run_id)
+        task = self.storage.get_canvas_task_summary(run_id)
         if not isinstance(task, Mapping):
             return None
         result = copy.deepcopy(task.get("result") if isinstance(task.get("result"), Mapping) else {})
@@ -171,8 +171,10 @@ class StudioArticleGenerationBridge:
             }
         else:
             result.pop("article_association_error", None)
+        if result == (task.get("result") or {}):
+            return task
         try:
-            saved = self.storage.update_canvas_task(run_id, result=result)
+            saved = self.storage.update_canvas_task(run_id, result=result, include_snapshot=False)
         except Exception:
             return None
         return saved if isinstance(saved, dict) else None
@@ -240,7 +242,7 @@ class StudioArticleGenerationBridge:
         association_succeeded = True
         if str(flow.get("status") or "").lower() == "succeeded":
             association_succeeded = self._associate(flow)
-        task = self.storage.get_canvas_task(run_id) or {}
+        task = self.storage.get_canvas_task_summary(run_id) or {}
         result = task.get("result") if isinstance(task.get("result"), Mapping) else {}
         response = copy.deepcopy(dict(flow))
         association_error = result.get("article_association_error")

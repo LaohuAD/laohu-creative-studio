@@ -8,6 +8,7 @@ const canvasModelClient = CanvasModelClient.create({request:(...args)=>fetch(...
 const params = new URLSearchParams(location.search);
 const canvasId = params.get('id') || '';
 const isHypitSettingsMode = canvasId === 'hypit-settings' && params.get('mode') === 'hypit-settings';
+const isLive2dSettingsMode = canvasId === 'live2d-settings' && params.get('mode') === 'live2d-settings';
 const isMotionSettingsMode = canvasId === 'motion-settings' && params.get('mode') === 'motion-settings';
 const isArticleSettingsMode = canvasId === 'article-settings' && params.get('mode') === 'article-settings';
 const isMusicSettingsMode = canvasId === 'music-settings' && params.get('mode') === 'music-settings';
@@ -15,7 +16,7 @@ const isScriptSettingsMode = canvasId === 'script-settings' && params.get('mode'
 const isNovelSettingsMode = canvasId === 'novel-settings' && params.get('mode') === 'novel-settings';
 const isCanvasSettingsMode = canvasId === 'canvas-settings' && params.get('mode') === 'canvas-settings';
 const isTextOptimizationSettingsMode = isScriptSettingsMode || isNovelSettingsMode;
-const isSettingsCanvasMode = isHypitSettingsMode || isMotionSettingsMode || isArticleSettingsMode || isMusicSettingsMode || isTextOptimizationSettingsMode;
+const isSettingsCanvasMode = isHypitSettingsMode || isMotionSettingsMode || isLive2dSettingsMode || isArticleSettingsMode || isMusicSettingsMode || isTextOptimizationSettingsMode;
 const supportsOutputPorts = isSettingsCanvasMode || isCanvasSettingsMode;
 const isSettingsCanvasEmbedded = isSettingsCanvasMode && params.get('embedded') === '1';
 const isCanvasSettingsEmbedded = isCanvasSettingsMode && params.get('embedded') === '1';
@@ -24,6 +25,7 @@ const HYPIT_OUTPUT_KINDS = {text:'text', image:'image', video:'video', audio:'au
 const hypitCanvasTools = document.getElementById('hypitCanvasTools');
 const hypitOutputDrawerToggle = document.getElementById('hypitOutputDrawerToggle');
 const hypitOutputDrawer = document.getElementById('hypitOutputDrawer');
+let settingsOutputReady = false;
 const sourceProjectId = params.get('project') || '';
 const CANVAS_LIST_PROJECT_KEY = 'canvasListCurrentProjectId';
 const shell = document.getElementById('shell');
@@ -67,6 +69,9 @@ const SMART_NODE_TYPES = SMART_NODE_CONTRACT.NODE_TYPES;
 const SMART_NODE_SCHEMA_VERSION = SMART_NODE_CONTRACT.SCHEMA_VERSION;
 const minimap = document.getElementById('minimap');
 const minimapContent = document.getElementById('minimapContent');
+const mapOverview = document.getElementById('mapOverview');
+const mapPercent = document.getElementById('mapPercent');
+const canvasStartHint = document.getElementById('canvasStartHint');
 const smartArrangeBtn = document.getElementById('smartArrangeBtn');
 const imageEditModal = document.getElementById('imageEditModal');
 const smartLogModal = document.getElementById('smartLogModal');
@@ -153,8 +158,10 @@ let mentionInsertMode = 'token';
 let panState = null;
 let didPan = false;
 let portDragState = null;
+const SHIFT_DOUBLE_CLICK_MS = 420;
 let shiftNodeClickCandidate = null;
 let lastShiftConnectionDragAt = 0;
+let shiftFocusClick = null;
 let runningHubConnectionQueue = null;
 let connectionEraseState = null;
 let smartMediaTransformState = null;
@@ -173,6 +180,9 @@ let hypitServerSignatureSnapshot = null;
 let apiProviders = [];
 let modelCapabilityCatalog = {schema_version:0, providers:[]};
 let canvasModelManagementCatalog = {options:[], catalog:null, catalog_revision:'', selection_contract_version:0};
+let capabilityCatalogETag = '';
+let managementCatalogETag = '';
+let managementReadGeneration = 0;
 let canvasModelManagementCatalogError = '';
 const hypitSlotModelOptions = new Map();
 const hypitSlotModelOptionLoads = new Map();
@@ -281,6 +291,17 @@ let canvasFocusWasSuspended = false;
 let canvasEditableRestoreTimer = 0;
 const UNDO_LIMIT = 40;
 const undoStack = [];
+const redoStack = [];
+let redoBaseline = '';
+function clearRedo(){
+    redoStack.length=0;
+    redoBaseline='';
+}
+function resetCanvasHistory(){
+    undoStack.length=0;
+    clearRedo();
+    discardPendingUndo();
+}
 let undoSuppressed = false;
 let pendingUndoSnapshot = null;
 let runningHubWorkflowCache = {};
@@ -311,6 +332,7 @@ function smartCascadePathForCtx(ctx=null){
 function capturePendingUndo(){ pendingUndoSnapshot = snapshotForUndo(); }
 function commitPendingUndo(){
     if(pendingUndoSnapshot){
+        clearRedo();
         undoStack.push(pendingUndoSnapshot);
         if(undoStack.length > UNDO_LIMIT) undoStack.shift();
         pendingUndoSnapshot = null;
@@ -329,24 +351,39 @@ function snapshotForUndo(){
 function pushUndo(){
     if(undoSuppressed) return;
     if(!canvas) return;
+    clearRedo();
     undoStack.push(snapshotForUndo());
     if(undoStack.length > UNDO_LIMIT) undoStack.shift();
 }
-function performUndo(){
-    if(!undoStack.length){ toast(tr('smart.toastNoUndo')); return; }
-    const snap = undoStack.pop();
-    undoSuppressed = true;
-    nodes = snap.nodes;
-    if(canvas) canvas.connections = snap.connections;
-    selectedId = snap.selectedId;
-    selectedIds = snap.selectedIds;
-    selectedImage = snap.selectedImage;
-    activeComposerSubject = null;
-    lastComposerNodeId = '';
-    render();
-    scheduleSave();
-    undoSuppressed = false;
-    toast(tr('smart.toastUndone'));
+function performUndo(){ stepCanvasHistory(false); }
+function performRedo(){ stepCanvasHistory(true); }
+function stepCanvasHistory(redo){
+    if(!canvas || dragState || resizeState || portDragState || selectionState || connectionEraseState || pendingUndoSnapshot) return;
+    // Text edits, completed tasks and remote merges may change content without
+    // pushing an undo entry. Never replay a stale snapshot over those changes.
+    if(redoStack.length && redoBaseline!==JSON.stringify([nodes,canvas.connections || []])) clearRedo();
+    const source=redo ? redoStack : undoStack;
+    const destination=redo ? undoStack : redoStack;
+    if(!source.length){ toast(tr(redo?'smart.toastNoRedo':'smart.toastNoUndo')); return; }
+    destination.push(snapshotForUndo());
+    const snap=source.pop();
+    undoSuppressed=true;
+    try{
+        nodes=snap.nodes;
+        canvas.nodes=nodes;
+        canvas.connections=snap.connections;
+        selectedId=snap.selectedId;
+        selectedIds=snap.selectedIds;
+        selectedImage=snap.selectedImage;
+        activeComposerSubject=null;
+        lastComposerNodeId='';
+        render();
+        scheduleSave();
+        redoBaseline=redoStack.length ? JSON.stringify([nodes,canvas.connections || []]) : '';
+    }finally{
+        undoSuppressed=false;
+    }
+    toast(tr(redo?'smart.toastRedone':'smart.toastUndone'));
 }
 let comfyWorkflowCache = {};
 let cropState = null;
@@ -427,7 +464,7 @@ let panoramaState = {
 };
 window.__smartCanvasPanoramaState = panoramaState;
 let viewport = {x:0, y:0, scale:1};
-let smartFocusTransitionTimer = 0;
+let focusMotion = null;
 let settings = {
     engine:'api',
     apiKind:'image',
@@ -983,9 +1020,8 @@ function smartStableHighResPreviewUrl(img){
     if(!original) return '';
     return smartMediaPreviewUrl({url:original, kind:'image'}, 2048) || displayMediaUrl({url:original});
 }
-function smartImageNearViewport(img){
+function smartImageNearViewport(img,shellRect){
     if(!img?.isConnected || !shell) return false;
-    const shellRect = shell.getBoundingClientRect();
     const rect = img.getBoundingClientRect();
     const margin = 220;
     return rect.right >= shellRect.left - margin && rect.left <= shellRect.right + margin
@@ -994,12 +1030,13 @@ function smartImageNearViewport(img){
 function syncSmartSelectedImageResolution(root=null){
     const selectedImages = [];
     const wantHighRes = smartViewportWantsHighRes();
+    const viewRect=wantHighRes && shell?.getBoundingClientRect();
     smartNodeElementsForHighResSync(root).forEach(scope => {
         scope.querySelectorAll?.('img[data-preview-src][data-original-src]').forEach(img => {
             if(img.dataset.previewKind === 'video') return;
             const preview = img.dataset.previewSrc || '';
             const original = img.dataset.originalSrc || '';
-            if(!wantHighRes || !smartImageNearViewport(img)){
+            if(!wantHighRes || !smartImageNearViewport(img,viewRect)){
                 delete img.dataset.selectedHighResTarget;
                 if(preview && img.getAttribute('src') !== preview) img.src = preview;
                 return;
@@ -1024,9 +1061,11 @@ function syncSmartSelectedImageResolution(root=null){
         if(seq !== smartSelectedHighResSeq || smartImageEditorIsOpen()) return;
         await Promise.all(selectedImages.map(item => preloadSmartSelectedHighRes(item.target)));
         if(seq !== smartSelectedHighResSeq || smartImageEditorIsOpen()) return;
+        if(!smartViewportWantsHighRes()) return;
+        const currentRect=shell.getBoundingClientRect();
         selectedImages.forEach(({img, target}) => {
             if(!img.isConnected || img.dataset.selectedHighResTarget !== target) return;
-            if(!smartViewportWantsHighRes() || !smartImageNearViewport(img)) return;
+            if(!smartImageNearViewport(img,currentRect)) return;
             if(smartSelectedHighResLoaded.has(target) && img.getAttribute('src') !== target) img.src = target;
         });
     }, SMART_SELECTED_HIGH_RES_DELAY);
@@ -1097,18 +1136,20 @@ function mediaItemForStorage(item){
     return clean;
 }
 function canvasForStorage(){
-    const clean = JSON.parse(JSON.stringify(canvas || {}));
+    const clean = {...canvas};
     if(isSettingsCanvasMode){delete clean.test_statuses;delete clean.testStatuses;clean.settings={};}
     else if(isCanvasSettingsMode) clean.settings={};
     else clean.settings = settingsForStorage(canvasDefaultSmartSettings || initialSmartSettings);
     // 日志预览的临时节点（编辑器打开期间临时塞进 nodes）绝不能被持久化，否则刷新后会留下幽灵节点。
     if(Array.isArray(clean.nodes)) clean.nodes = clean.nodes.filter(node => node.id !== SMART_LOG_PREVIEW_NODE_ID);
-    (clean.nodes || []).forEach(node => {
+    // Numbering makes the detached deep copy. Only edit nested data on that copy.
+    const snapshot=canvasSyncIncomingSnapshot(clean);
+    (snapshot.nodes || []).forEach(node => {
         if(Array.isArray(node.images)) node.images = node.images.map(mediaItemForStorage);
         if(node.runSettings) node.runSettings = settingsForStorage(node.runSettings);
         if(isSmartDirectorNode(node)) node.timelinePlaying = false;
     });
-    return clean;
+    return snapshot;
 }
 function apiErrorMessage(data, fallback='请求失败'){
     if(!data) return fallback;
@@ -2043,6 +2084,7 @@ function persistActiveSmartSettings(){
             }
         }
     }
+    if(imageSettingsView?.subject === subject) imageSettingsView = null;
     subject.runSettings = settingsForStorage(settings);
     rememberRecentSmartSettings(settings, subject);
     rememberManualExecutionSettings(subject, settings);
@@ -2160,9 +2202,10 @@ function syncSelectionUi(){
     if(selectedImage.nodeId) touchedIds.add(selectedImage.nodeId);
     world.classList.toggle('smart-multi-selected', ids.length > 1);
     smartArrangeBtn?.classList.toggle('visible', ids.length > 0);
-    smartNodeElementsByIds(touchedIds).forEach(el => {
+    const touchedElements=smartNodeElementsByIds(touchedIds);
+    touchedElements.forEach(el => {
         const id = el.dataset.id || '';
-        el.classList.toggle('selected', isNodeSelected(id));
+        el.classList.toggle('selected', nextIds.has(id));
         el.querySelectorAll('.thumb-item,.image-wrap').forEach(item => {
             const targetNodeId = item.dataset.refNodeId || id;
             const index = Number(item.dataset.refImageIndex ?? item.dataset.imageIndex ?? 0);
@@ -2171,9 +2214,22 @@ function syncSelectionUi(){
     });
     smartSelectionUiNodeIds = nextIds;
     smartSelectionUiImage = {nodeId:selectedImage.nodeId || '', index:Number(selectedImage.index ?? -1)};
-    syncSmartSelectedImageResolution(world);
+    scheduleSmartImageResolutionSync(world);
     syncRunButtonState();
-    scheduleConnectionLayerRefresh();
+    for(const edge of new Set([...touchedIds].flatMap(id=>edgesByNode.get(id) || []))){
+        const {from,to,connIndex}=edge.line.dataset;
+        const selected=nextIds.has(from) || nextIds.has(to) ||
+            connIndex.split(',').some(i=>nextIds.has(canvas?.connections?.[i]?.to));
+        edge.line.classList.toggle('conn-selected',selected);
+    }
+    if(productionHoverId || nodes.some(n=>n.production?.role==='segment')) highlightProductionLane(productionHoverId);
+    CanvasNodeView.layoutOverlays(world,viewport.scale,shell.clientWidth,{elements:touchedElements});
+}
+function refreshCanvasSelection(){
+    // Multi-image toolbars depend on which thumbnail is active.
+    if(smartSelectionUiImage.index>0 || selectedImage.index>0){ render(); return; }
+    syncSelectionUi();
+    updateComposer();
 }
 function isNodeSelected(id){
     return selectedId === id || selectedIds.includes(id);
@@ -2511,10 +2567,9 @@ function createImageCompareNode(point, options={}){
 function imageCompareInputs(node){
     const inputs = {left:null, right:null};
     if(!node) return inputs;
-    upstreamConnectionsForKinds(node, ['input', 'flow']).forEach(connection => {
-        let slot = connectionTargetFieldKey(connection).toLowerCase();
-        if(!['left','right'].includes(slot)) slot = inputs.left ? 'right' : 'left';
-        if(inputs[slot]) return;
+    const slots = SMART_NODE_CONTRACT.imageCompareSlots(upstreamConnectionsForKinds(node, ['input', 'flow']), node.id);
+    Object.entries(slots).forEach(([slot, connection]) => {
+        if(!connection) return;
         const image = outputImagesForConnection(connection)
             .find(item => mediaKindForItem(item) === 'image' && item?.url);
         if(image) inputs[slot] = imageForDisplay(image);
@@ -2615,12 +2670,8 @@ function bindImageCompare(nodeEl, node){
 }
 function angleControlInputImage(node){
     if(!node) return null;
-    const incoming = (canvas?.connections || [])
-        .filter(connection => connection?.to === node.id && ['input','flow'].includes(String(connection.kind || 'flow')))
-        .map(connection => nodes.find(item => item.id === connection.from))
-        .filter(Boolean);
-    for(const source of incoming){
-        const image = (source.images || []).find(item => mediaKindForItem(item) === 'image' && item.url);
+    for(const connection of upstreamConnectionsForKinds(node, ['input','flow'])){
+        const image = outputImagesForConnection(connection).find(item => mediaKindForItem(item) === 'image' && item.url);
         if(image) return imageForDisplay(image);
     }
     return null;
@@ -2662,7 +2713,9 @@ function bindAngleControl(nodeEl, node){
     const update = (key, value) => {
         const min = key === 'horizontalAngle' ? -180 : key === 'verticalAngle' ? -45 : 0;
         const max = key === 'horizontalAngle' ? 180 : key === 'verticalAngle' ? 60 : 8;
-        const number = Math.max(min, Math.min(max, Number(value)));
+        const step = key === 'zoom' ? .5 : 1;
+        const raw = String(value).trim() === '' ? node[key] ?? (key === 'zoom' ? 5 : 0) : Number(value);
+        const number = Math.max(min, Math.min(max, Math.round(raw / step) * step));
         if(!Number.isFinite(number)) return;
         node[key] = number;
         nodeEl.querySelectorAll(`[data-angle-param="${key}"], [data-angle-param-number="${key}"]`).forEach(input => {
@@ -2679,17 +2732,15 @@ function bindAngleControl(nodeEl, node){
         if(event.button !== 0) return;
         event.preventDefault();
         preview.setPointerCapture?.(event.pointerId);
-        preview.__angleDrag = {x:event.clientX, y:event.clientY};
+        preview.__angleDrag = {x:event.clientX, y:event.clientY, horizontal:Number(node.horizontalAngle || 0), vertical:Number(node.verticalAngle || 0)};
     });
     preview?.addEventListener('pointermove', event => {
         const drag = preview.__angleDrag;
         if(!drag) return;
         const dx = event.clientX - drag.x;
         const dy = event.clientY - drag.y;
-        drag.x = event.clientX;
-        drag.y = event.clientY;
-        update('horizontalAngle', Number(node.horizontalAngle || 0) + dx * .7);
-        update('verticalAngle', Number(node.verticalAngle || 0) - dy * .55);
+        update('horizontalAngle', drag.horizontal + dx * .7);
+        update('verticalAngle', drag.vertical - dy * .55);
     });
     const stopDrag = () => { preview.__angleDrag = null; };
     preview?.addEventListener('pointerup', stopDrag);
@@ -2852,14 +2903,6 @@ function addNodeToSmartGroup(group, child){
 function smartGroupContainingNode(nodeId){
     if(!nodeId) return null;
     return nodes.find(n => isSmartGroupNode(n) && Array.isArray(n.items) && n.items.includes(nodeId)) || null;
-}
-// 节点所属的“分组作用域”ID：成员返回其分组，分组本体返回自身，否则空。
-// 用于按分组汇总创作关系虚线。
-function smartGroupScopeId(nodeId){
-    const group = smartGroupContainingNode(nodeId);
-    if(group) return group.id;
-    const node = nodes.find(n => n.id === nodeId);
-    return isSmartGroupNode(node) ? node.id : '';
 }
 // 汇总分组内所有图片成员的图片，按阅读顺序（先行后列：成员当前 y 再 x）排成一维序列。
 // 返回 [{nodeId, index, source, item}]——source 是成员节点里真实的图片对象（写回自然尺寸用），
@@ -3356,6 +3399,7 @@ function hypitSlotName(slot){
 }
 function settingsCanvasModuleId(){
     if(isMotionSettingsMode)return 'motion';
+    if(isLive2dSettingsMode)return 'live2d';
     if(isArticleSettingsMode)return 'article';
     if(isMusicSettingsMode)return 'music';
     if(isScriptSettingsMode)return 'script';
@@ -3448,6 +3492,25 @@ function hypitOutputAccessibleLabel(node){
     const state=hypitOutputPresentation(node);
     return `${hypitSlotLabel(node.hypitSlot)} · ${state.label}`;
 }
+function whisperOutputBody(node, status){
+    if(node.hypitSlot!=='text' || (!isCanvasSettingsMode && status!=='passed'))return '';
+    const sourceId=hypitIncomingConnections(node.id)[0]?.from;
+    const source=nodes.find(item=>item.id===sourceId);
+    if(source?.type!==SMART_NODE_TYPES.textGenerator || source.runSettings?.textProvider!=='ai-money'
+        || source.runSettings?.textModel!=='whisper-1')return '';
+    const taskId=isCanvasSettingsMode
+        ? source.resultVersions?.[source.activeResultVersion]?.id
+        : hypitOutputStatusEntry(node).run_id;
+    const task=source.creationTasks?.find(item=>item.id===taskId && item.runStatus==='succeeded');
+    if(task?.runSettings?.textProvider!=='ai-money' || task.runSettings.textModel!=='whisper-1')return '';
+    if(isCanvasSettingsMode){
+        const current=textGenerationRequestForNode(source);
+        if(current.message.trim() || current.audios.length!==1 || current.audios[0]!==task.runSnapshot?.audios?.[0])return '';
+    }
+    const media=task.images?.find(item=>item.kind==='text' && (item.resultId||item.result_id));
+    const text=SMART_NODE_CONTRACT.textContentForMediaItem(media);
+    return text.trim() ? `<pre class="media-text-preview hypit-whisper-result" tabindex="0" aria-label="${escapeAttr(capabilityUiText('Whisper 转写结果','Whisper transcript'))}">${escapeHtml(text)}</pre>` : '';
+}
 function hypitObserveRecipeChanges(){
     const currentIds=new Set();
     nodes.filter(isHypitOutputNode).forEach(node=>{
@@ -3462,9 +3525,14 @@ function hypitObserveRecipeChanges(){
         hypitServerPassedSignatures.delete(id);
     });
 }
+function isSettingsOutputControl(target){
+    return !!target?.closest?.('#hypitCanvasTools,#hypitOutputDrawer');
+}
 function toggleHypitOutputDrawer(open){
     if(!supportsOutputPorts||!hypitOutputDrawer||!hypitOutputDrawerToggle)return;
     const next=typeof open==='boolean'?open:hypitOutputDrawer.hasAttribute('hidden');
+    if(next&&!settingsOutputReady)return;
+    if(next)updateOutputDrawerLabels();
     hypitOutputDrawer.toggleAttribute('hidden',!next);
     hypitOutputDrawerToggle.setAttribute('aria-expanded',String(next));
 }
@@ -3479,12 +3547,19 @@ function toggleHypitInputLock(nodeId){
     return true;
 }
 if(supportsOutputPorts){
+    for(const control of [hypitCanvasTools,hypitOutputDrawer]){
+        for(const type of ['mousedown','click','dblclick','contextmenu','wheel']){
+            control?.addEventListener(type,event=>event.stopPropagation());
+        }
+    }
     hypitOutputDrawerToggle?.addEventListener('click',()=>toggleHypitOutputDrawer());
     hypitOutputDrawer?.addEventListener('click',event=>{
         const close=event.target.closest('[data-hypit-drawer-close]');
-        if(close){toggleHypitOutputDrawer(false);return;}
         const button=event.target.closest('[data-hypit-slot]');
-        if(button)addHypitOutput(button.dataset.hypitSlot);
+        if(close || (button && !button.disabled && addHypitOutput(button.dataset.hypitSlot))){
+            toggleHypitOutputDrawer(false);
+            hypitOutputDrawerToggle?.focus({preventScroll:true});
+        }
     });
 }
 function updateHypitModeUi(){
@@ -3497,10 +3572,11 @@ function updateHypitModeUi(){
     hypitCanvasTools?.removeAttribute('hidden');
     const title=document.getElementById('smartTitle');
     if(title)title.textContent=isMotionSettingsMode?capabilityUiText('动画生成配置','Animation generation setup'):
+        isLive2dSettingsMode?capabilityUiText('虚拟形象生成配置','Avatar generation setup'):
         isArticleSettingsMode?capabilityUiText('文章生成配置','Article generation setup'):
         isMusicSettingsMode?capabilityUiText('音乐生成配置','Music generation setup'):
-        isScriptSettingsMode?capabilityUiText('剧本文本优化配置','Script text optimization setup'):
-        isNovelSettingsMode?capabilityUiText('小说文本优化配置','Novel text optimization setup'):
+        isScriptSettingsMode?capabilityUiText('短剧模型配置','Short drama model settings'):
+        isNovelSettingsMode?capabilityUiText('小说模型配置','Novel model settings'):
         capabilityUiText('视频克隆流程设置','Video Cloning flow settings');
     document.title=title?.textContent||document.title;
     updateOutputDrawerLabels();
@@ -3508,23 +3584,51 @@ function updateHypitModeUi(){
 function updateOutputDrawerLabels(){
     const drawerTitle=hypitOutputDrawer?.querySelector('.hypit-output-drawer-head strong');
     const drawerHelp=hypitOutputDrawer?.querySelector('.hypit-output-drawer-head span');
+    const existingSlots=new Set(nodes.filter(isHypitOutputNode).map(node=>node.hypitSlot));
+    const canAdd=HYPIT_OUTPUT_SLOTS.some(slot=>!existingSlots.has(slot));
     if(drawerTitle)drawerTitle.textContent=capabilityUiText('输出端口',drawerTitle.dataset.hypitLabelEn||'Output ports');
-    if(drawerHelp)drawerHelp.textContent=capabilityUiText('只添加对应输出端口；重复选择会定位已有端口',drawerHelp.dataset.hypitLabelEn||'Adds only this output port; selecting it again focuses the existing one.');
-    if(hypitOutputDrawer)hypitOutputDrawer.setAttribute('aria-label',capabilityUiText(isCanvasSettingsMode?'画布输出端口':isMotionSettingsMode?'动画输出端口':isArticleSettingsMode?'文章输出端口':isMusicSettingsMode?'音乐输出端口':isTextOptimizationSettingsMode?'文本优化输出端口':'视频克隆输出端口',isCanvasSettingsMode?'Canvas output ports':isMotionSettingsMode?'Animation output ports':isArticleSettingsMode?'Article output ports':isMusicSettingsMode?'Music output ports':isTextOptimizationSettingsMode?'Text optimization output ports':(hypitOutputDrawer.dataset.hypitAriaLabelEn||'Video Cloning output ports')));
+    if(drawerHelp)drawerHelp.textContent=canAdd
+        ?capabilityUiText('点击未添加的用途可创建端口，点击已添加的用途可定位。','Choose an available port to add it, or an added port to locate it.')
+        :capabilityUiText('本板块可用端口已全部添加，点击可定位。','All ports for this module are already added. Select one to locate it.');
+    if(hypitOutputDrawer){
+        const portLabels = {
+            canvas: ['画布输出端口', 'Canvas output ports'],
+            motion: ['动画输出端口', 'Animation output ports'],
+            live2d: ['虚拟形象输出端口', 'Avatar output ports'],
+            article: ['文章输出端口', 'Article output ports'],
+            music: ['音乐输出端口', 'Music output ports'],
+            script: ['短剧输出端口', 'Short drama output ports'],
+            novel: ['小说输出端口', 'Novel output ports'],
+            hypit: ['视频克隆输出端口', hypitOutputDrawer.dataset.hypitAriaLabelEn || 'Video Cloning output ports'],
+        };
+        const moduleId = isCanvasSettingsMode ? 'canvas' : settingsCanvasModuleId();
+        hypitOutputDrawer.setAttribute('aria-label', capabilityUiText(...portLabels[moduleId]));
+    }
     const close=hypitOutputDrawer?.querySelector('[data-hypit-drawer-close]');if(close)close.setAttribute('aria-label',capabilityUiText('关闭',close.dataset.hypitLabelEn||'Close'));
     if(hypitOutputDrawerToggle){
         let label=capabilityUiText('添加输出端口',hypitOutputDrawerToggle.dataset.hypitLabelEn||'Add output port');
         if(isCanvasSettingsMode)label=capabilityUiText('添加默认输出端口','Add default output port');
-        else if(isTextOptimizationSettingsMode)label=capabilityUiText('添加文本输出','Add text output');
         const text=hypitOutputDrawerToggle.querySelector('span');
         if(text)text.textContent=label;
+        hypitOutputDrawerToggle.disabled=!settingsOutputReady;
         hypitOutputDrawerToggle.setAttribute('aria-label',label);
-        hypitOutputDrawerToggle.setAttribute('title',label);
+        hypitOutputDrawerToggle.title=settingsOutputReady?label:capabilityUiText('正在读取设置画布','Loading settings canvas');
     }
     hypitOutputDrawer?.querySelectorAll('[data-hypit-slot]').forEach(button=>{
         const slot=button.dataset.hypitSlot,span=button.querySelector('span');
-        button.hidden=isTextOptimizationSettingsMode?slot!=='text':isMusicSettingsMode&&!['music','image'].includes(slot);
+        const existing=existingSlots.has(slot);
         if(span)span.textContent=hypitSlotName(slot);
+        const label=existing?capabilityUiText('已添加','Added'):
+            existingSlots.size?capabilityUiText('可添加','Available'):'';
+        let status=button.querySelector('small');
+        if(label){
+            if(!status){status=document.createElement('small');button.append(status);}
+            status.textContent=label;
+        }else{
+            status?.remove();
+        }
+        if(existing)button.title=capabilityUiText('定位到已有输出端口','Focus the existing output port');
+        else button.removeAttribute('title');
     });
 }
 function updateCanvasSettingsModeUi(){
@@ -3774,17 +3878,23 @@ async function runHypitExecutionNode(node,requestId=''){
     return operation;
 }
 function addHypitOutput(slot){
-    const allowedSlots=isTextOptimizationSettingsMode?new Set(['text']):isMusicSettingsMode?new Set(['music','image']):new Set(HYPIT_OUTPUT_SLOTS);
-    if(!supportsOutputPorts||!allowedSlots.has(slot)||!canvas)return null;
-    const existing=nodes.find(node=>isHypitOutputNode(node)&&node.hypitSlot===slot);
-    if(existing){selectedId=existing.id;selectedIds=[];render();focusSmartNodeInViewport(existing.id);return existing;}
-    pushUndo();
-    const workflowNodes=nodes.filter(node=>!isHypitOutputNode(node));
-    const rightEdge=workflowNodes.reduce((max,node)=>Math.max(max,nodeRect(node).x+nodeRect(node).width),180);
-    const node={id:uid('hypit-output'),type:'smart-hypit-output',hypitSlot:slot,outputKind:HYPIT_OUTPUT_KINDS[slot],x:rightEdge+180,y:100+HYPIT_OUTPUT_SLOTS.indexOf(slot)*205,w:300,h:150,images:[],created_at:Date.now()};
-    appendSmartNodes(node);
-    canvas.nodes=nodes;selectedId=node.id;selectedIds=[];
-    render();scheduleSave();focusSmartNodeInViewport(node.id);
+    if(!supportsOutputPorts||!settingsOutputReady||!HYPIT_OUTPUT_SLOTS.includes(slot)||!canvas)return null;
+    let node=nodes.find(item=>isHypitOutputNode(item)&&item.hypitSlot===slot);
+    if(!node){
+        pushUndo();
+        const workflowNodes=nodes.filter(item=>!isHypitOutputNode(item));
+        const rightEdge=workflowNodes.reduce((max,item)=>Math.max(max,nodeRect(item).x+nodeRect(item).width),180);
+        node={id:uid('hypit-output'),type:'smart-hypit-output',hypitSlot:slot,outputKind:HYPIT_OUTPUT_KINDS[slot],x:rightEdge+180,y:100+HYPIT_OUTPUT_SLOTS.indexOf(slot)*205,w:300,h:150,images:[],created_at:Date.now()};
+        appendSmartNodes(node);
+        canvas.nodes=nodes;
+    }
+    selectedId=node.id;
+    selectedIds=[];
+    selectedImage={nodeId:'',index:-1};
+    if(zoomPreviewState)exitZoomPreview();
+    render();
+    focusSmartNodeInViewport(node.id);
+    scheduleSave();
     return node;
 }
 function updateHypitOutputStatuses(){
@@ -3806,13 +3916,10 @@ function connectInputToHypitOutput(fromId,outputId,options={}){
     }
     const current=hypitIncomingConnections(output.id);
     if(current.length===1&&current[0].from===source.id)return false;
-    pushUndo();
+    if(!pendingUndoSnapshot) pushUndo();
     canvas.connections=canvas.connections.filter(edge=>edge.to!==output.id||!['input','flow'].includes(edge.kind||'flow'));
     canvas.connections.push({id:uid('edge'),from:source.id,to:output.id,kind:'input',...(options.targetFieldKey?{targetFieldKey:options.targetFieldKey}:{})});
-    nodes.forEach(node=>{
-        if(!isSmartExecutionNode(node))return;
-        node.inputNodeIds=inputNodesFor(node).map(item=>item.id);
-    });
+    output.inputNodeIds=[source.id];
     warmTextSettingsModelOptions();
     render();scheduleSave();
     return true;
@@ -3820,9 +3927,10 @@ function connectInputToHypitOutput(fromId,outputId,options={}){
 function disconnectHypitOutput(outputId){
     const output=nodes.find(node=>node.id===outputId);
     if(!isHypitOutputNode(output))return false;
-    const before=canvas.connections.length;
+    if(!hypitIncomingConnections(outputId).length)return false;
+    pushUndo();
     canvas.connections=canvas.connections.filter(edge=>edge.to!==outputId||!['input','flow'].includes(edge.kind||'flow'));
-    if(canvas.connections.length===before)return false;
+    output.inputNodeIds=[];
     render();scheduleSave();return true;
 }
 function removeHypitOutput(nodeId){
@@ -3836,7 +3944,7 @@ function removeHypitOutput(nodeId){
     render();scheduleSave();return true;
 }
 async function prepareHypitReset(){
-    if(!isSettingsCanvasMode||!['hypit-settings','motion-settings','article-settings','music-settings','script-settings','novel-settings'].includes(canvasId)||!canvas)return false;
+    if(!isSettingsCanvasMode||!['hypit-settings','motion-settings','live2d-settings','article-settings','music-settings','script-settings','novel-settings'].includes(canvasId)||!canvas)return false;
     hypitResetPending=true;clearTimeout(saveTimer);saveTimer=null;canvasSyncSaveQueued=false;
     const started=Date.now();
     while(canvasSyncInFlight&&Date.now()-started<15000)await hypitSleep(40);
@@ -3857,7 +3965,7 @@ function applyHypitReset(snapshot){
     viewport={...(snapshot.viewport||{x:0,y:0,scale:1})};viewport.scale=safeScale(viewport.scale);
     canvas.viewport={...viewport};selectedId='';selectedIds=[];selectedImage={nodeId:'',index:-1};
     hypitServerPassedSignatures.clear();hypitObservedRecipeSignatures.clear();
-    hypitServerSignatureSnapshot=null;hypitServerSignaturesNeedSeed=false;undoStack.length=0;
+    hypitServerSignatureSnapshot=null;hypitServerSignaturesNeedSeed=false;resetCanvasHistory();
     canvasSyncRememberBase(canvas);canvasSyncClearDraft();applyViewport();render();
     hypitResetPending=false;
     return true;
@@ -3921,7 +4029,7 @@ function applyCanvasSettingsReset(snapshot,preferences){
     canvas=canvasSyncIncomingSnapshot(snapshot);
     nodes=[];canvas.nodes=nodes;canvas.connections=[];canvas.logs=[];canvas.settings={};
     viewport={...(snapshot.viewport||{x:0,y:0,scale:1})};viewport.scale=safeScale(viewport.scale);canvas.viewport={...viewport};
-    selectedId='';selectedIds=[];selectedImage={nodeId:'',index:-1};undoStack.length=0;
+    selectedId='';selectedIds=[];selectedImage={nodeId:'',index:-1};resetCanvasHistory();
     canvasSyncRememberBase(canvas);canvasSyncClearDraft();applyViewport();render();
     canvasSettingsResetPending=false;
     return true;
@@ -3983,21 +4091,135 @@ function arrangeSelectedSmartNodes(){
     render();scheduleSave();
     toast(capabilityUiText('已按附近宫格对齐选中节点','Selected nodes aligned to nearby grid cells'));
 }
-function applyViewport(){
-    world.style.transform = `translate3d(${viewport.x}px, ${viewport.y}px, 0) scale(${viewport.scale})`;
-    world.style.setProperty('--group-title-zoom', String(1 / Math.max(.01, viewport.scale)));
-    CanvasNodeView.layoutOverlays(world,viewport.scale,shell.clientWidth);
-    // world 被 transform:scale 缩放后，其内部带 backdrop-filter 的卡片（参数设置/合成卡等）
-    // 会被部分浏览器（Chrome/Edge 等 Blink 内核）当作独立合成层先按 1x 栅格化、再整体缩放，
-    // 缩小时位图被降采样 → 组件发虚。缩放态下关闭这些 backdrop-filter（底色本身已接近不透明，
-    // 观感几乎无差），让卡片随矢量重新栅格化，保持清晰。
-    world.classList.toggle('canvas-scaled', Math.abs(viewport.scale - 1) > 0.001);
-    shell.style.backgroundSize = '24px 24px';
-    shell.style.backgroundPosition = '0 0';
-    renderMinimap();
-    scheduleSmartImageResolutionSync(world, 120);
-    const active = activeComposerNode();
-    if(active && composer?.classList?.contains('open')) positionComposerForNode(active);
+let viewportFrame=0;
+let wheelZoomTimer=0, wheelShellRect=null;
+// Track only headers that have been laid out for the current zoom. Off-screen
+// cards stay mounted (including media playback and pending editors).
+let overlayScale=0, overlayScreenWidth=0;
+const alignedHeaders = new Set();
+function syncCanvasBackdrop(){
+    // Avoid switching hundreds of backdrop filters on and off across 100%.
+    world.classList.toggle('canvas-scaled',nodes.length>=100 || Math.abs(viewport.scale-1)>.001);
+}
+function layoutViewportHeaders({width,height}){
+    const scale=viewport.scale;
+    if(scale!==overlayScale || width!==overlayScreenWidth){
+        alignedHeaders.clear();
+        overlayScreenWidth=width;
+        overlayScale=scale;
+        scaleGroupTitles();
+        syncCanvasBackdrop();
+    }
+    const elements=[];
+    for(const [id,{rect}] of minimapMarkers){
+        const el=canvasNodeElements.get(id);
+        if(!el) continue;
+        const selected=smartSelectionUiNodeIds.has(id);
+        if(!selected && alignedHeaders.has(id)) continue;
+        const x=rect.x*scale+viewport.x, y=rect.y*scale+viewport.y;
+        if(!selected && (x>width+160 || y>height+160 || x+rect.width*scale < -160 || y+rect.height*scale < -160)) continue;
+        elements.push(el);
+        alignedHeaders.add(id);
+    }
+    CanvasNodeView.layoutOverlays(world,scale,width,{elements});
+}
+function scaleGroupTitles(){
+    // Keep the drag handle within its group even in a full-height overview.
+    const zoom=String(1 / Math.max(.2, viewport.scale));
+    world.querySelectorAll('.smart-group-drag-bar').forEach(bar=>bar.style.setProperty('--group-title-zoom',zoom));
+}
+function applyViewportTransform(){
+    const {x,y,scale}=viewport;
+    world.style.transform = world.classList.contains('extended-canvas')
+        ? `translate(${x}px, ${y}px) scale(${scale})`
+        : `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
+}
+function layoutZoomControls({width,height}){
+    // At close range keep the few visible labels at reading size. In overview
+    // let the world transform carry passive labels until the gesture settles.
+    const {scale,x,y}=viewport;
+    const liveHeaderLimit=40;
+    const ids=new Set();
+    for(const [id,{rect:r}] of minimapMarkers){
+        if(r.x*scale+x>width || r.y*scale+y>height || (r.x+r.width)*scale+x<0 || (r.y+r.height)*scale+y<0) continue;
+        ids.add(id);
+        if(ids.size>liveHeaderLimit){
+            ids.clear();
+            break;
+        }
+    }
+    if(smartSelectionUiNodeIds.size<=liveHeaderLimit){
+        for(const id of smartSelectionUiNodeIds) ids.add(id);
+    }
+    if(selectedId) ids.add(selectedId);
+    const editingId=document.activeElement?.dataset?.nodeTitleInput;
+    if(editingId) ids.add(editingId);
+    const elements=[];
+    for(const id of ids){
+        const el=canvasNodeElements.get(id);
+        if(!el) continue;
+        elements.push(el);
+        alignedHeaders.delete(id);
+    }
+    if(elements.length) CanvasNodeView.layoutOverlays(world,scale,width,{elements});
+}
+function applyViewport({wheel=false}={}){
+    focusMotion=null;
+    if(wheel){
+        if(!wheelZoomTimer){
+            clearTimeout(smartImageResolutionSyncTimer);
+            clearTimeout(smartSelectedHighResTimer);
+            ++smartSelectedHighResSeq;
+        }
+        clearTimeout(wheelZoomTimer);
+        wheelZoomTimer=setTimeout(()=>applyViewport(),120);
+    }else{
+        clearTimeout(wheelZoomTimer);
+        wheelZoomTimer=0;
+        wheelShellRect=null;
+        // Multiple pointer samples can arrive before a single display refresh.
+        if(!panState) applyViewportTransform();
+    }
+    if(!viewportFrame) viewportFrame=requestAnimationFrame(drawViewportFrame);
+}
+function measureViewport(){
+    return {
+        width:shell.clientWidth, height:shell.clientHeight,
+        mapWidth:minimapContent?.clientWidth || 170, mapHeight:minimapContent?.clientHeight || 108
+    };
+}
+function drawViewportFrame(now){
+    viewportFrame=0;
+    wheelShellRect=null;
+    // Read geometry once before the transform invalidates the whole media tree.
+    const size=measureViewport();
+    const moving=viewportGestureActive();
+    if(focusMotion){
+        const {start,target,at}=focusMotion;
+        const t=Math.max(0,Math.min(1,(now-at)/280));
+        const progress=1-(1-t)**3;
+        for(const key of ['x','y','scale']){
+            viewport[key]=t===1 ? target[key] : start[key]+(target[key]-start[key])*progress;
+        }
+        if(t===1){
+            focusMotion=null;
+            scheduleViewportSave();
+        }else viewportFrame=requestAnimationFrame(drawViewportFrame);
+    }
+    // Only selected toolbars need the card's new screen coordinate for clamping.
+    const toolbar=smartSelectionUiNodeIds.size>0;
+    if(moving && toolbar) applyViewportTransform();
+    if(wheelZoomTimer || focusMotion) layoutZoomControls(size);
+    else{
+        layoutViewportHeaders(size);
+        if(!panState && !smartMinimapDrag) scheduleSmartImageResolutionSync(world,120);
+    }
+    if(moving && !toolbar) applyViewportTransform();
+    renderMinimap({viewportOnly:true,size});
+    if(composer?.classList?.contains('open')) positionComposerForNode(activeComposerNode(),size);
+}
+function viewportGestureActive(){
+    return Boolean(panState || smartMinimapDrag || wheelZoomTimer || focusMotion);
 }
 function screenToWorld(event){
     const rect = shell.getBoundingClientRect();
@@ -4019,21 +4241,71 @@ function viewportCenter(){
         y:(shell.clientHeight / 2 - viewport.y) / viewport.scale
     };
 }
-function renderMinimap(){
+// Keep the marker DOM and world-space bounds across pans. A full render replaces
+// the index, while drags and image measurements update only the affected entries.
+const minimapMarkers = new Map();
+const minimapMarkerLayer = document.createElement('div');
+minimapMarkerLayer.style.cssText='position:absolute;inset:0;transform-origin:0 0;pointer-events:none';
+minimapContent?.insertBefore(minimapMarkerLayer,minimapViewport);
+let markerProjection = null;
+let minimapBounds = null;
+function renderMinimap({viewportOnly=false,changedIds=null,size=measureViewport()}={}){
     if(!minimapContent || !minimapViewport) return;
     smartArrangeBtn?.classList.toggle('visible', selectedNodeIds().length > 0);
-    const width = minimapContent.clientWidth || 170;
-    const height = minimapContent.clientHeight || 108;
-    const viewW = shell.clientWidth / viewport.scale;
-    const viewH = shell.clientHeight / viewport.scale;
+    const percent = Math.round(viewport.scale * 100) + '%';
+    if(mapPercent && mapPercent.textContent !== percent) mapPercent.textContent = percent;
+    if(mapOverview){
+        mapOverview.disabled = !nodes.length && !zoomPreviewState;
+        mapOverview.setAttribute('aria-pressed', String(!!zoomPreviewState));
+    }
+    if(canvasStartHint) canvasStartHint.hidden = supportsOutputPorts || !!nodes.length || !!zoomPreviewState;
+    const {mapWidth:width,mapHeight:height}=size;
+    const viewW = size.width / viewport.scale;
+    const viewH = size.height / viewport.scale;
     const viewX = -viewport.x / viewport.scale;
     const viewY = -viewport.y / viewport.scale;
-    const rects = nodes.filter(n => n.id !== SMART_LOG_PREVIEW_NODE_ID).map(nodeRect);
-    rects.push({x:viewX, y:viewY, width:viewW, height:viewH});
-    const minX = Math.min(...rects.map(r => r.x), -200);
-    const minY = Math.min(...rects.map(r => r.y), -200);
-    const maxX = Math.max(...rects.map(r => r.x + r.width), viewX + viewW + 200);
-    const maxY = Math.max(...rects.map(r => r.y + r.height), viewY + viewH + 200);
+    const previous = markerProjection;
+    if(!viewportOnly || !minimapBounds){
+        if(!changedIds || !minimapBounds){
+            const current=new Set();
+            for(const node of nodes){
+                if(node.id===SMART_LOG_PREVIEW_NODE_ID) continue;
+                current.add(node.id);
+                let dot=minimapMarkers.get(node.id)?.dot;
+                if(!dot){
+                    dot=document.createElement('div');
+                    dot.className='minimap-node';
+                    minimapMarkerLayer.appendChild(dot);
+                }
+                minimapMarkers.set(node.id,{node,dot,rect:nodeRect(node)});
+            }
+            for(const [id,marker] of minimapMarkers){
+                if(!current.has(id)){ marker.dot.remove(); minimapMarkers.delete(id); }
+            }
+        }else{
+            for(const id of changedIds){
+                const marker=minimapMarkers.get(id);
+                if(marker) marker.rect=nodeRect(marker.node);
+            }
+        }
+        const bounds={left:-200,top:-200,right:-Infinity,bottom:-Infinity};
+        for(const {rect:r} of minimapMarkers.values()){
+            bounds.left=Math.min(bounds.left,r.x);
+            bounds.top=Math.min(bounds.top,r.y);
+            bounds.right=Math.max(bounds.right,r.x+r.width);
+            bounds.bottom=Math.max(bounds.bottom,r.y+r.height);
+        }
+        minimapBounds=bounds;
+        const extended=bounds.right-bounds.left>8192 || bounds.bottom-bounds.top>8192;
+        if(world.classList.contains('extended-canvas')!==extended){
+            world.classList.toggle('extended-canvas',extended);
+            applyViewportTransform();
+        }
+    }
+    const minX = Math.min(minimapBounds.left,viewX);
+    const minY = Math.min(minimapBounds.top,viewY);
+    const maxX = Math.max(minimapBounds.right,viewX+viewW+200);
+    const maxY = Math.max(minimapBounds.bottom,viewY+viewH+200);
     const scale = Math.min(width / Math.max(1, maxX - minX), height / Math.max(1, maxY - minY));
     const offsetX = (width - (maxX - minX) * scale) / 2;
     const offsetY = (height - (maxY - minY) * scale) / 2;
@@ -4044,13 +4316,32 @@ function renderMinimap(){
         width:Math.max(4, r.width * scale),
         height:Math.max(4, r.height * scale)
     });
-    const nodeHtml = rects.slice(0, -1).map(r => {
-        const p = project(r);
-        return `<div class="minimap-node" style="left:${p.left}px;top:${p.top}px;width:${p.width}px;height:${p.height}px"></div>`;
-    }).join('');
-    const view = project({x:viewX, y:viewY, width:viewW, height:viewH});
-    minimapContent.innerHTML = `${nodeHtml}<div id="minimapViewport" class="smart-minimap-viewport" style="left:${view.left}px;top:${view.top}px;width:${view.width}px;height:${view.height}px"></div>`;
-    minimapViewport = document.getElementById('minimapViewport');
+    const place = (dot,r) => {
+        const p=project(r);
+        dot.style.cssText=`left:${p.left}px;top:${p.top}px;width:${p.width}px;height:${p.height}px`;
+    };
+    place(minimapViewport,{x:viewX,y:viewY,width:viewW,height:viewH});
+    if(viewportOnly && previous && (viewportGestureActive() || previous.scale===scale)){
+        // Project the entire layer from its last settled coordinates. The live
+        // projection above remains authoritative for minimap clicks and drags.
+        const ratio=scale/previous.scale;
+        const dx=offsetX+(previous.minX-minX)*scale-previous.offsetX*ratio;
+        const dy=offsetY+(previous.minY-minY)*scale-previous.offsetY*ratio;
+        minimapMarkerLayer.style.transform=`translate(${dx}px,${dy}px) scale(${ratio})`;
+        return;
+    }
+    minimapMarkerLayer.style.transform='';
+    markerProjection=smartMinimapState;
+    const moved = !previous || previous.scale!==scale || previous.minX!==minX || previous.minY!==minY
+        || previous.offsetX!==offsetX || previous.offsetY!==offsetY;
+    if(moved || (!viewportOnly && !changedIds)){
+        for(const {dot,rect} of minimapMarkers.values()) place(dot,rect);
+    }else if(changedIds){
+        for(const id of changedIds){
+            const marker=minimapMarkers.get(id);
+            if(marker) place(marker.dot,marker.rect);
+        }
+    }
 }
 function minimapEventToWorld(event){
     if(!smartMinimapState) renderMinimap();
@@ -4068,7 +4359,7 @@ function centerViewportOnWorldPoint(point){
     viewport.x = shell.clientWidth / 2 - point.x * viewport.scale;
     viewport.y = shell.clientHeight / 2 - point.y * viewport.scale;
     applyViewport();
-    scheduleSave();
+    scheduleViewportSave();
 }
 function fitAllNodesViewport(targetNodes=nodes){
     if(!targetNodes.length){
@@ -4087,14 +4378,14 @@ function fitAllNodesViewport(targetNodes=nodes){
     const pad = 160;
     const width = Math.max(1, maxX - minX + pad * 2);
     const height = Math.max(1, maxY - minY + pad * 2);
-    const nextScale = Math.max(0.06, Math.min(0.82, (shell.clientWidth - 80) / width, (shell.clientHeight - 80) / height));
+    const nextScale = Math.min(0.82, Math.max(1,shell.clientWidth-80)/width, Math.max(1,shell.clientHeight-80)/height);
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
     viewport.scale = nextScale;
     viewport.x = shell.clientWidth / 2 - cx * viewport.scale;
     viewport.y = shell.clientHeight / 2 - cy * viewport.scale;
     applyViewport();
-    scheduleSave();
+    scheduleViewportSave();
 }
 function enterZoomPreview(){
     if(zoomPreviewState) return;
@@ -4117,7 +4408,7 @@ function exitZoomPreview(point=null){
         viewport.y = prev.y;
     }
     applyViewport();
-    scheduleSave();
+    scheduleViewportSave();
     return true;
 }
 function exitZoomPreviewToNode(nodeId){
@@ -4142,7 +4433,7 @@ function exitZoomPreviewToNode(nodeId){
     viewport.x = shell.clientWidth / 2 - cx * viewport.scale;
     viewport.y = shell.clientHeight / 2 - cy * viewport.scale;
     applyViewport();
-    scheduleSave();
+    scheduleViewportSave();
     return true;
 }
 function toggleZoomPreview(){
@@ -4507,6 +4798,10 @@ function requestHypitModelOptions(slot){
             const activeRevision = String(modelCapabilityCatalog.catalog_revision || '');
             if(generation !== hypitModelOptionGeneration) return;
             if(responseRevision && activeRevision && responseRevision !== activeRevision){
+                // A different tab may have enabled a model while this node was open.
+                // Refreshing the catalog invalidates old slot requests and redraws the active node.
+                await refreshSmartConfigFromSettings();
+                if(generation !== hypitModelOptionGeneration) return;
                 throw new Error(capabilityUiText('模型目录已更新，请重试读取','The model catalog changed; retry loading candidates'));
             }
             hypitSlotModelOptions.set(slot, {status:'ready', options:payload.options, catalogRevision:responseRevision});
@@ -4530,8 +4825,7 @@ function requestHypitModelOptions(slot){
     return promise;
 }
 function warmTextSettingsModelOptions(){
-    const supportsTextSlot=isTextOptimizationSettingsMode||isMotionSettingsMode||isArticleSettingsMode||isHypitSettingsMode;
-    if(!isSettingsCanvasMode||!supportsTextSlot||!nodes.some(node=>node?.type===SMART_NODE_TYPES.textGenerator))return false;
+    if(!isSettingsCanvasMode||!nodes.some(node=>node?.type===SMART_NODE_TYPES.textGenerator))return false;
     void requestHypitModelOptions('text');
     return true;
 }
@@ -4592,20 +4886,36 @@ function updateHypitModelOptionCatalogRevision(revision){
     if(hypitModelOptionCatalogRevision && next && next !== hypitModelOptionCatalogRevision) invalidateHypitModelOptions();
     if(next) hypitModelOptionCatalogRevision = next;
 }
+// Only reuse this page's last validated catalog. Older servers without ETags
+// still return the full payload and use the structural comparison below.
+async function readCanvasCatalog(url,etag,fallback){
+    const response=await fetch(url,{cache:'no-store',headers:etag?{'If-None-Match':etag}:{}});
+    if(response.status===304 && etag)return {unchanged:true};
+    if(!response.ok)throw new Error(await smartResponseErrorMessage(response,fallback));
+    return {payload:await response.json(),etag:response.headers?.get?.('ETag')||''};
+}
+function canvasCatalogChanged(previous,next,previousTag,nextTag){
+    if(nextTag)return previousTag!==nextTag;
+    return JSON.stringify(previous)!==JSON.stringify(next);
+}
 async function loadCanvasModelManagementCatalog(){
     if(!isCanvasSettingsMode)return {changed:false,ok:true};
-    const beforeCatalog=JSON.stringify(canvasModelManagementCatalog||{});
+    const generation=++managementReadGeneration;
     const beforeError=String(canvasModelManagementCatalogError||'');
-    canvasModelManagementCatalogError='';
     try{
-        const response=await fetch('/api/studio/canvas/model-management-catalog',{cache:'no-store'});
-        const payload=await response.json().catch(()=>({}));
-        if(!response.ok)throw new Error(payload?.detail?.message||payload?.detail||`HTTP ${response.status}`);
+        const result=await readCanvasCatalog('/api/studio/canvas/model-management-catalog',managementCatalogETag,'模型管理目录读取失败');
+        if(generation!==managementReadGeneration)return {changed:false,ok:false};
+        canvasModelManagementCatalogError='';
+        if(result.unchanged)return {changed:!!beforeError,ok:true};
+        const payload=result.payload;
         if(!Array.isArray(payload?.options)||!String(payload?.catalog_revision||''))throw new Error(capabilityUiText('服务没有返回有效的模型管理目录','The server did not return a valid model management catalog'));
-        canvasModelManagementCatalog={options:payload.options,catalog:payload.catalog&&Array.isArray(payload.catalog.providers)?payload.catalog:null,catalog_revision:String(payload.catalog_revision),selection_contract_version:payload.selection_contract_version||0};
-        const changed=beforeCatalog!==JSON.stringify(canvasModelManagementCatalog)||beforeError!=='';
+        const next={options:payload.options,catalog:payload.catalog&&Array.isArray(payload.catalog.providers)?payload.catalog:null,catalog_revision:String(payload.catalog_revision),selection_contract_version:payload.selection_contract_version||0};
+        const changed=!!beforeError||canvasCatalogChanged(canvasModelManagementCatalog,next,managementCatalogETag,result.etag);
+        canvasModelManagementCatalog=next;
+        managementCatalogETag=result.etag;
         return {changed,ok:true};
     }catch(error){
+        if(generation!==managementReadGeneration)return {changed:false,ok:false};
         canvasModelManagementCatalogError=String(error?.message||error);
         return {changed:beforeError!==canvasModelManagementCatalogError,ok:false};
     }
@@ -4692,6 +5002,8 @@ async function updateCanvasModelEnablement(optionId,enabled,input){
         const payload=await response.json().catch(()=>({}));
         if(!response.ok){responseStatus=response.status;throw new Error(payload?.detail?.message||payload?.detail||`HTTP ${response.status}`);}
         if(payload.option_id!==optionId||payload.enabled!==!!enabled||!payload.catalog_revision)throw new Error(capabilityUiText('服务未确认模型启用状态','The server did not confirm model enablement'));
+        ++managementReadGeneration;
+        managementCatalogETag='';
         canvasModelManagementCatalog.options=canvasModelManagementCatalog.options.map(item=>item.option_id===optionId?{...item,enabled:!!enabled}:item);
         canvasModelManagementCatalog.catalog_revision=String(payload.catalog_revision);
         renderDynamicParams();
@@ -5810,7 +6122,8 @@ function capabilityPickerBadgeLabels(variant, nodeType=''){
         if(roles.has('reference_audio')) add('音频参考', 'Audio reference');
         if(roles.has('prompt') && (hasOperation('text_to_video') || hasOperation('multimodal_to_video'))) add('文生视频', 'Text to video');
     } else if(nodeType === 'image_generation'){
-        if(roles.has('reference')) add(roleMax.get('reference') > 1 ? '多图参考' : '图像编辑', roleMax.get('reference') > 1 ? 'Multi-reference' : 'Image edit');
+        if(operations.has('layer_decomposition') && roleMax.get('reference') === 1) add('单图拆分', 'Single-image split');
+        else if(roles.has('reference')) add(roleMax.get('reference') > 1 ? '多图参考' : '图像编辑', roleMax.get('reference') > 1 ? 'Multi-reference' : 'Image edit');
         if(roles.has('prompt') && !roles.has('reference')) add('文生图', 'Text to image');
     }
     return badges.slice(0, 4);
@@ -5843,7 +6156,7 @@ function renderCapabilityPickerStage(stage, index, label, options, emptyText, or
         <div class="capability-picker-stage-options" data-capability-picker-options="${escapeAttr(stage)}" data-capability-picker-order-scope="${escapeAttr(orderInfo?.scope||'')}">${options || `<div class="capability-picker-empty">${escapeHtml(emptyText)}</div>`}</div>
     </section>`;
 }
-function renderCapabilityModelPicker(selection, descriptor=null){
+function renderCapabilityModelPicker(selection, descriptor=null, committed=selection){
     selection = selection || {};
     const pickerSubject=activeSettingsSubject();
     descriptor = descriptor || executionSelectionDescriptor(pickerSubject);
@@ -5871,26 +6184,31 @@ function renderCapabilityModelPicker(selection, descriptor=null){
             ? `RunningHub · ${selectedRegion === 'cn' ? 'CN' : 'AI'}`
             : capabilityPickerProviderLabel(selectedProviderId, selectedProfile))
         : capabilityUiText('选择平台','Choose a provider');
-    // 摘要与选择顺序保持一致：模型 · 平台 · 运行模式。
-    const summaryParts = [selectedFamilyLabel, selectedProviderLabel, selectedVariantLabel];
-    const summaryTitle = selectedProfile?.model_id
-        ? `${summaryParts.join(' · ')} · ${selectedProfile.model_id}`
+    // 前两栏只筛选候选，节点摘要和运行模式高亮始终对应已提交的选择。
+    const current = committed?.savedProfile || committed?.profile || selectedProfile;
+    const summaryParts = current && committed !== selection ? [
+        capabilityFamilyLabel(committed.family) || current.family_name || current.model_id,
+        current.provider_id === 'runninghub' ? `RunningHub · ${(current.region || committed.region || runningHubRegion(settings)) === 'cn' ? 'CN' : 'AI'}`
+            : capabilityPickerProviderLabel(current.provider_id, current),
+        capabilityVariantLabel(current)
+    ] : [selectedFamilyLabel, selectedProviderLabel, selectedVariantLabel];
+    const summaryTitle = current?.model_id
+        ? `${summaryParts.join(' · ')} · ${current.model_id}`
         : summaryParts.join(' · ');
     const families = smartOrderedItems(
         selection.families || [],
         familyScope,
         family => family.family_id
     );
-    const usableFamilies = families.filter(family => {
+    const familyOptions = families.map(family => {
         const profiles = (family.compatible_variants || family.variants || []).filter(profile => capabilityProfileVisibleInPicker(profile, nodeType, pickerInputState.inputCounts));
-        if(!profiles.length) return false;
+        if(!profiles.length) return '';
         // A family with no configured provider/region must not appear as a selectable model.
         const platforms = capabilityPickerPlatformEntries(profiles, nodeType);
-        return platforms.some(entry => capabilityPickerVariantGroups({...family, compatible_variants:profiles}, entry.id).length > 0);
-    });
-    const familyOptions = usableFamilies.map(family => {
+        if(!platforms.some(entry => capabilityPickerVariantGroups({...family, compatible_variants:profiles}, entry.id).length > 0)) return '';
         const label = capabilityFamilyLabel(family);
-        const searchText = [label, family.family_id, family.family_name, family.display_name_en, (family.providers || []).map(item => item.name).join(' ')].filter(Boolean).join(' · ');
+        const searchText = [label, family.family_id, family.family_name, family.display_name_en,
+            ...(family.providers || []).map(item => item.name), ...profiles.map(capabilityVariantLabel)].filter(Boolean).join(' · ');
         return renderCapabilityPickerOption('family', family.family_id, label, searchText, family.family_id === selectedFamily?.family_id, {family:family.family_id,preferenceScope:familyScope});
     }).join('');
     const variants = smartOrderedItems(
@@ -5911,8 +6229,11 @@ function renderCapabilityModelPicker(selection, descriptor=null){
             const profile = profiles[0] || variant.representative || variant;
             const label = capabilityVariantLabel(variant) || profile.model_id || variant.key;
             const value = profile.model_id || variant.model_id || variant.key;
-            const searchText = [label, variant.variant_id, variant.variant_name, variant.variant_name_en, variant.model_id, ...profiles.flatMap(item => [item.model_id, item.provider_id, item.provider_name])].filter(Boolean).join(' · ');
-            return renderCapabilityPickerOption('variant', value, label, searchText, variant.key === selectedVariantKey, {
+            const searchText = [selectedFamilyLabel, label, variant.variant_id, variant.variant_name, variant.variant_name_en, variant.model_id, ...profiles.flatMap(item => [item.model_id, item.provider_id, item.provider_name])].filter(Boolean).join(' · ');
+            const active = committed === selection ? variant.key === selectedVariantKey
+                : variant.key === committed.selectedVariantKey && profile.provider_id === current?.provider_id
+                    && profile.model_id === current?.model_id && (profile.region || '') === (current?.region || '');
+            return renderCapabilityPickerOption('variant', value, label, searchText, active, {
                 family:selectedFamily?.family_id || '', model:value, provider:profile.provider_id || '', variantKey:variant.key, region:profile.region || selectedRegion,
                 optionId:profile.option_id||'',operation:profile.operation||'',
                 preferenceId:variant.key,
@@ -5925,14 +6246,15 @@ function renderCapabilityModelPicker(selection, descriptor=null){
     const platformSourceProfiles = ((selection.allCompatibleVariants && selection.allCompatibleVariants.length)
         ? selection.allCompatibleVariants
         : (selection.platformProfiles || [])).filter(profile => capabilityProfileVisibleInPicker(profile, nodeType, pickerInputState.inputCounts));
-    const platforms = capabilityPickerPlatformEntries(platformSourceProfiles, nodeType).filter(entry => {
+    const platforms = capabilityPickerPlatformEntries(platformSourceProfiles, nodeType).flatMap(entry => {
         const scopedProfiles = platformSourceProfiles.filter(profile => {
             if(profile.provider_id !== entry.id) return false;
             if(entry.id !== 'runninghub') return true;
             const scoped = window.SmartModelCapabilities?.profileForRegion?.(profile, entry.region);
             return Boolean(scoped);
         });
-        return capabilityPickerVariantGroups({...selection.family, compatible_variants:scopedProfiles}, entry.id).length > 0;
+        const variants = capabilityPickerVariantGroups({...selection.family, compatible_variants:scopedProfiles}, entry.id);
+        return variants.length ? [{...entry, variants}] : [];
     });
     const platformPreferenceScope=smartPreferenceScopeKey('platforms',nodeType);
     const platformOptions = platforms.map(entry => {
@@ -5942,7 +6264,8 @@ function renderCapabilityModelPicker(selection, descriptor=null){
         const label = providerId === 'runninghub'
             ? `RunningHub · ${region === 'cn' ? 'CN' : 'AI'}`
             : (entry.provider?.name || providerId);
-        const searchText = [label, providerId, region, entry.provider?.protocol, profile?.model_id, capabilityVariantLabel(profile)].filter(Boolean).join(' · ');
+        const searchText = [selectedFamilyLabel, label, providerId, region, entry.provider?.protocol,
+            profile?.model_id, ...entry.variants.map(capabilityVariantLabel)].filter(Boolean).join(' · ');
         return renderCapabilityPickerOption('platform', providerId, label, searchText, providerId === selectedProviderId && region === selectedRegion, {
             family:selectedFamily?.family_id || '', model:profile?.model_id || '', provider:providerId, variantKey:selectedVariantKey, region,
             preferenceId:providerId==='runninghub'?`${providerId}@${region||'global'}`:providerId,
@@ -5976,7 +6299,7 @@ function renderCapabilityModelPicker(selection, descriptor=null){
     return `<div class="smart-control capability-model-picker capability-model-picker-control" data-capability-model-picker data-capability-subject-id="${escapeAttr(pickerSubject?.id||'')}" data-control-key="capability-model-picker-control">
         <button class="smart-pill capability-model-picker-pill" type="button" title="${escapeAttr(summaryTitle)}" aria-label="${escapeAttr(title)}"><i data-lucide="boxes"></i><span class="capability-model-picker-value">${summaryParts.map((part, index) => `${index ? '<span class="capability-model-picker-separator" aria-hidden="true">·</span>' : ''}<span>${escapeHtml(part)}</span>`).join('')}</span><i data-lucide="chevron-down" class="pill-caret"></i></button>
         <div class="smart-popover capability-model-picker-popover" data-picker-columns="${managementMarkup?4:3}">
-            <div class="capability-model-picker-head"><strong>${escapeHtml(title)}</strong><code class="capability-picker-selected-id" data-capability-picker-selected-id title="${escapeAttr(selectedProfile?.model_id || '')}">${escapeHtml(selectedProfile?.model_id || '')}</code><span>${escapeHtml(tr('smart.modelPickerFiltered') || capabilityUiText('按能力筛选','Filtered by capability'))}</span></div>
+            <div class="capability-model-picker-head"><strong>${escapeHtml(title)}</strong><code class="capability-picker-selected-id" data-capability-picker-selected-id title="${escapeAttr(current?.model_id || '')}">${escapeHtml(current?.model_id || '')}</code><span>${escapeHtml(tr('smart.modelPickerFiltered') || capabilityUiText('按能力筛选','Filtered by capability'))}</span></div>
             <label class="capability-model-picker-search"><i data-lucide="search"></i><input type="search" data-capability-picker-search aria-label="${escapeAttr(searchLabel)}" placeholder="${escapeAttr(searchLabel)}" autocomplete="off"></label>
             <div class="capability-model-picker-stages">
                 ${renderCapabilityPickerStage('family', 1, capabilityUiText('模型','Model'), familyOptions, emptyText,{scope:familyScope})}
@@ -6105,7 +6428,13 @@ function commitCapabilityPickerSelectionIdentity(node,profile,optionId){
     if(isCanvasSettingsMode&&(!exactOption||!operation))return false;
     // 旧正式目录可能没有 option_id；有 operation 时仍记录精确 operation，
     // 没有任一稳定身份字段时保留旧正式选择行为，不因新管理身份约束阻断它。
-    if(!exactOption&&!operation)return !isCanvasSettingsMode;
+    if(!exactOption&&!operation){
+        if(node.modelSelection){
+            pushUndo();
+            delete node.modelSelection;
+        }
+        return true;
+    }
     const previous=node.modelSelection&&typeof node.modelSelection==='object'?node.modelSelection:{};
     const sameContract=String(previous.option_id||'')===exactOption
         &&String(previous.connection_id||'')===provider
@@ -6382,6 +6711,7 @@ function capabilityParameterLabel(key, spec, profile=null){
         target_speed:'播放速度', persona_name:'歌手角色名称', stem_type:'音轨类型',
         draft_task_id:'样片任务 ID', prompt:'提示词', source_video:'参考视频', width:'宽度', height:'高度',
         draft:'生成480p样片', omni_reference_task_type:'视频任务类型', max_images:'最多输出图片数（含底图）',
+        num_layers:'图层数（含背景）', layers:'图层描述（每行一层，背景在先）',
         text_recognition:'文字识别', safety_identifier:'安全标识'
     };
     const knownEn = {
@@ -6400,6 +6730,7 @@ function capabilityParameterLabel(key, spec, profile=null){
         target_speed:'Playback Speed', persona_name:'Persona Name', stem_type:'Stem Type',
         draft_task_id:'Draft task ID', prompt:'Prompt', source_video:'Reference video', width:'Width', height:'Height',
         draft:'Generate 480p draft', omni_reference_task_type:'Video task type',
+        num_layers:'Layers including background', layers:'Layer descriptions (one per line, background first)',
         max_images:'Maximum output images (including base)', text_recognition:'Text recognition',
         safety_identifier:'Safety identifier'
     };
@@ -7384,7 +7715,7 @@ function rhUsableFields(fields){
     const list = Array.isArray(fields) ? fields : [];
     if(!list.length) return [];
     const enabled = list.filter(f => f.enabled === true);
-    return enabled.length ? enabled : list;
+    return list.some(field => Object.hasOwn(field, 'enabled')) ? enabled : list;
 }
 function rhActiveFields(sourceSettings=settings){
     const ref = selectedRunningHubRef(sourceSettings);
@@ -8170,6 +8501,11 @@ function mountCanvasModelConfigPickers(subject){
         onCommit:payload => canvasCommitModelSelection(subject, payload)
     });
 }
+// 查看已有图片时，面板补全的跨模型默认值仅用于展示，不能改变共享创作的签名。
+let imageSettingsView = null;
+function unchangedImageSettingsView(subject){
+    return imageSettingsView?.subject === subject && imageSettingsView.value === JSON.stringify(settings);
+}
 function renderDynamicParams({preserveState=true}={}){
     if(canvasExpandedTextField?.kind==='system'){
         if(!closeCanvasTextField({restoreFocus:false})){
@@ -8178,7 +8514,10 @@ function renderDynamicParams({preserveState=true}={}){
         }
     }
     const editableState = preserveState ? captureCanvasEditableState(document.activeElement) : null;
-    renderDynamicParamsContent({preserveState});
+    const subject = activeComposerNode();
+    const viewing = subject && unchangedImageSettingsView(subject);
+    renderDynamicParamsContent({preserveState, viewing});
+    if(viewing && activeComposerNode() === subject) imageSettingsView.value = JSON.stringify(settings);
     syncModelPromptFields();
     syncRunButtonState();
     if(editableState) restoreCanvasEditableState(editableState);
@@ -8211,7 +8550,7 @@ function restoreCapabilityPickerScroll(snapshot){
         });
     });
 }
-function renderDynamicParamsContent({preserveState=true}={}){
+function renderDynamicParamsContent({preserveState=true, viewing=false}={}){
     if(!dynamicParams) return;
     const keepOpen = preserveState ? openControlState() : null;
     const pickerScroll = preserveState ? capabilityPickerScrollSnapshot() : null;
@@ -8280,7 +8619,7 @@ function renderDynamicParamsContent({preserveState=true}={}){
     // 保留原有节点弹层和布局；公共控件仅作为独立模块的接入能力，不替换画布界面。
     // mountCanvasModelConfigPickers(subject); // 独立模块宿主使用，画布不在此处替换界面。
     updatePromptPlaceholder();
-    persistActiveSmartSettings();
+    if(!viewing) persistActiveSmartSettings();
     if(window.lucide) lucide.createIcons();
     const active = activeComposerNode();
     if(active && composer?.classList?.contains('open')) positionComposerForNode(active);
@@ -8412,7 +8751,14 @@ function renderApiParams(){
     const parameterIntent = {};
     const descriptor = executionSelectionDescriptor(activeSettingsSubject());
     const draft = capabilityPickerDraft(activeSettingsSubject(), descriptor);
-    const selection = resolveCapabilityFamilyPickerSelection('image_generation', inputCounts, draft.familyId ?? settings.imageFamilyId, draft.model ?? settings.model, '', inputRoles, parameterIntent, draft.provider ?? settings.provider_id, '', draft.region || '');
+    // Browsing another platform must not persist its first model as the node's selection.
+    const resolveImageSelection = path => resolveCapabilityFamilyPickerSelection(
+        'image_generation', inputCounts, path.familyId ?? settings.imageFamilyId,
+        path.model ?? settings.model, '', inputRoles, parameterIntent,
+        path.provider ?? settings.provider_id, '', path.region || ''
+    );
+    const selection = resolveImageSelection({});
+    const pickerSelection = draft.familyId ? resolveImageSelection(draft) : selection;
     applyCapabilityPickerSelection(settings, descriptor, selection);
     if(!settings.provider_id){
         if(selection.profile?.provider_id) settings.provider_id = selection.profile.provider_id;
@@ -8426,7 +8772,7 @@ function renderApiParams(){
         ? ''
         : `${renderSizePickerControl('', true)}${renderQualityControl()}${renderCountVisualControl()}`;
     dynamicParams.innerHTML = renderExecutionConfigPanel(`
-        ${renderCapabilityModelPicker(selection, descriptor)}
+        ${renderCapabilityModelPicker(pickerSelection, descriptor, selection)}
         ${capabilityFamilySelectionNote(selection)}
         ${capabilityVariantSelectionNote(selection)}
         ${profileControls.markup || compatibleControls}
@@ -8989,13 +9335,19 @@ function syncRunningHubInputBindings(node){
     if(activeSettingsSubject()?.id === node.id) settings.rhInputBindings = {...sourceSettings.rhInputBindings};
 }
 function closeRunningHubFieldPicker(cancelPending=false){
+    if(runningHubFieldPicker?.reposition) window.removeEventListener('resize', runningHubFieldPicker.reposition);
     runningHubFieldPicker?.remove?.();
     runningHubFieldPicker = null;
     runningHubFieldPickerOpeningEvent = null;
     runningHubFieldPickerOpeningStamp = null;
     if(cancelPending){
+        const changed = runningHubConnectionQueue?.changed;
         runningHubConnectionQueue = null;
-        discardPendingUndo();
+        if(changed){
+            commitPendingUndo();
+            render();
+            scheduleSave();
+        } else discardPendingUndo();
     }
 }
 function runningHubFieldPickerOpenedByDropClick(event){
@@ -9043,6 +9395,7 @@ function advanceRunningHubConnectionQueue(){
         sourceMediaIndex:entry.sourceMediaIndex
     }, queue.event);
     if(outcome === true){
+        queue.changed = true;
         queue.index += 1;
         advanceRunningHubConnectionQueue();
         return;
@@ -9055,9 +9408,6 @@ function connectImageCompareInput(fromId, toId, options={}){
     const from = nodes.find(node => node.id === fromId);
     const to = nodes.find(node => node.id === toId);
     if(!from || !to || to.type !== SMART_NODE_TYPES.imageCompare) return false;
-    let refs = runningHubSourceRefs(from, options);
-    if(!refs.length) refs = imagesForNode(from);
-    if(!refs.some(item => mediaKindForItem(item) === 'image' && item?.url)) return false;
     const preferred = String(options?.targetFieldKey || '').trim().toLowerCase();
     const slot = SMART_NODE_CONTRACT.imageCompareTargetSlot(canvas?.connections || [], toId, preferred);
     if(!slot){
@@ -9074,7 +9424,7 @@ function hypitUnmatchedRunningHubFieldPlan(fields, connections=[], targetId=''){
     })).filter(choice=>choice.key);
     if(!choices.length)return {mode:'none',choices:[]};
     const occupied=new Set((connections||[])
-        .filter(connection=>!targetId||connection?.to===targetId)
+        .filter(connection=>SMART_NODE_CONTRACT.isWorkflowConnection(connection)&&(!targetId||connection?.to===targetId))
         .map(connection=>connectionTargetFieldKey(connection))
         .filter(Boolean));
     const available=choices.filter(choice=>!occupied.has(choice.key));
@@ -9084,13 +9434,14 @@ function hypitUnmatchedRunningHubFieldPlan(fields, connections=[], targetId=''){
 function connectInputNodeWithTargetField(fromId, toId, options={}, event=null){
     const from = nodes.find(node => node.id === fromId);
     const to = nodes.find(node => node.id === toId);
+    if(from?.type === SMART_NODE_TYPES.imageCompare) return false;
     if(to?.type === SMART_NODE_TYPES.imageCompare) return connectImageCompareInput(fromId, toId, options);
     if(!from||!to||options.targetFieldKey)return connectInputNode(fromId,toId,options);
     if(to.type!==SMART_NODE_TYPES.aiApp)return connectInputNode(fromId,toId,options);
     const allowHypitUnmatchedInput=isSettingsCanvasMode;
     const fields = rhActiveFields(smartSettingsForNode(to));
     const sourceRefs = runningHubSourceRefs(from, options);
-    if(!sourceRefs.length && (isSmartImageNode(from) || isSmartMaterialNode(from) || isSmartResultGroupNode(from))){
+    if(!sourceRefs.length && !options.sourceResultId && !options.sourceMediaKey && (isSmartImageNode(from) || isSmartMaterialNode(from) || isSmartResultGroupNode(from))){
         const fallbackRefs = imagesForNode(from);
         sourceRefs.push(...fallbackRefs.filter(ref => {
             const sourceUrl = ref?.url || ref?.localUrl || ref?.sourceUrl || ref?.originalLocalUrl || ref?.path || ref?.src || ref?.uri || '';
@@ -9120,30 +9471,45 @@ function connectInputNodeWithTargetField(fromId, toId, options={}, event=null){
     const picker = document.createElement('div');
     picker.className = 'smart-rh-field-picker';
     const kindLabel = kind === 'text' ? capabilityUiText('文本','text') : kind === 'video' ? capabilityUiText('视频','video') : kind === 'audio' ? capabilityUiText('音频','audio') : kind === 'image' ? capabilityUiText('图片','image') : capabilityUiText('未知类型','unknown type');
-    const sourceName = String(sourceRefs[0]?.name || from.title || from.label || SMART_NODE_CONTRACT.titleForType(from.type)).trim();
+    const number = canvasNodeDisplayNumber(from.displayNumber);
+    const sourceName = (number ? '#' + number + ' ' : '') + String(sourceRefs[0]?.name || from.title || from.label || SMART_NODE_CONTRACT.titleForType(from.type)).trim();
     const pickerTitle = unmatchedHypitInput
         ? capabilityUiText(`为“${sourceName}”明确选择输入字段；实际输入类型由流程测试校验`, `Choose an input field for “${sourceName}”; the flow test will validate the actual input type`)
         : capabilityUiText(`选择“${sourceName}”对应的${kindLabel}输入`, `Choose the ${kindLabel} input for “${sourceName}”`);
     picker.innerHTML = `<div class="smart-rh-field-picker-title">${escapeHtml(pickerTitle)}</div>${plan.choices.map(choice => `<button type="button" data-rh-target-field="${escapeAttr(choice.key)}"><i data-lucide="${kind === 'text' ? 'file-text' : kind === 'video' ? 'film' : kind === 'audio' ? 'audio-lines' : 'image'}"></i><span>${escapeHtml(choice.label)}</span>${choice.occupied ? `<small>${escapeHtml(capabilityUiText('替换','Replace'))}</small>` : ''}</button>`).join('')}`;
+    const incoming = () => (canvas?.connections || []).filter(edge => edge.to === toId && SMART_NODE_CONTRACT.isWorkflowConnection(edge));
+    const originalInputs = JSON.stringify(incoming());
+    const appIdentity = state => JSON.stringify([runningHubRegion(state), state.rhConfigKey, state.rhAppId]);
+    const originalApp = appIdentity(smartSettingsForNode(to));
     const point = event ? {x:event.clientX + 10, y:event.clientY + 10} : {x:window.innerWidth / 2, y:window.innerHeight / 2};
-    picker.style.left = `${Math.max(12, Math.min(window.innerWidth - 250, point.x))}px`;
-    picker.style.top = `${Math.max(12, Math.min(window.innerHeight - 220, point.y))}px`;
+    const position = () => {
+        picker.style.left = `${Math.max(12, Math.min(window.innerWidth - picker.offsetWidth - 12, point.x))}px`;
+        picker.style.top = `${Math.max(12, Math.min(window.innerHeight - picker.offsetHeight - 12, point.y))}px`;
+    };
     picker.querySelectorAll('[data-rh-target-field]').forEach(button => {
         button.onclick = click => {
             click.preventDefault();
             click.stopPropagation();
             const targetFieldKey = button.dataset.rhTargetField || '';
-            const previous = targetFieldKey&&(canvas?.connections || []).find(connection => connection.to === toId && connectionTargetFieldKey(connection) === targetFieldKey);
-            if(previous && plan.mode === 'replace'){
-                canvas.connections = canvas.connections.filter(connection => connection !== previous);
-                const stillConnected = canvas.connections.some(connection => connection.from === previous.from && connection.to === toId && (connection.kind || 'flow') === 'input');
-                if(!stillConnected) to.inputNodeIds = (to.inputNodeIds || []).filter(id => id !== previous.from);
+            const current = incoming();
+            const previous = current.find(edge => connectionTargetFieldKey(edge) === targetFieldKey);
+            const live = smartSettingsForNode(to);
+            if(!nodes.includes(from) || !nodes.includes(to) || appIdentity(live) !== originalApp
+                || JSON.stringify(current) !== originalInputs
+                || !rhActiveFields(live).some(field => rhParamKey(field.nodeId, field.fieldName) === targetFieldKey
+                    && rhInputFieldKind(field) === plan.choices.find(choice => choice.key === targetFieldKey)?.kind)
+                || (!unmatchedHypitInput && runningHubSourceKind(from, options) !== kind)
+                || ((options.sourceResultId || options.sourceMediaKey) && !runningHubSourceRefs(from, options).length)){
+                closeRunningHubFieldPicker(true);
+                toast(capabilityUiText('输入已变化，请重新连线。','Inputs changed. Reconnect the source.'));
+                return;
             }
-            const connected = connectInputNode(fromId, toId, {...options, targetFieldKey});
-            closeRunningHubFieldPicker();
+            const connected = connectInputNode(fromId, toId, {...options, targetFieldKey, replaceInput:previous});
+            closeRunningHubFieldPicker(!connected);
             if(connected){
                 syncRunningHubInputBindings(to);
                 if(runningHubConnectionQueue){
+                    runningHubConnectionQueue.changed = true;
                     runningHubConnectionQueue.index += 1;
                     advanceRunningHubConnectionQueue();
                 } else {
@@ -9155,6 +9521,20 @@ function connectInputNodeWithTargetField(fromId, toId, options={}, event=null){
         };
     });
     document.body.appendChild(picker);
+    picker.reposition = position;
+    window.addEventListener('resize', position);
+    position();
+    picker.querySelector('button')?.focus({preventScroll:true});
+    picker.addEventListener('keydown', event => {
+        if(!['ArrowDown','ArrowUp','Home','End'].includes(event.key)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const choices = Array.from(picker.querySelectorAll('button'));
+        const index = choices.indexOf(document.activeElement);
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? choices.length - 1
+            : (index + (event.key === 'ArrowDown' ? 1 : -1) + choices.length) % choices.length;
+        choices[next]?.focus();
+    });
     runningHubFieldPicker = picker;
     runningHubFieldPickerOpeningEvent = event;
     runningHubFieldPickerOpeningStamp = event ? {
@@ -9814,7 +10194,7 @@ function rhParamValue(field, media=null, sourceSettings=settings, fields=null, r
     if(['image','video','audio'].includes(kind)){
         if(bound?.url) return bound.url;
         const idx = rhFieldIndexes(fields || rhActiveFields(sourceSettings))[key] || 0;
-        const upstreamItem = media?.[kind]?.[idx];
+        const upstreamItem = media?.explicitFields ? null : media?.[kind]?.[idx];
         const up = kind === 'text' ? SMART_NODE_CONTRACT.textContentForMediaItem(upstreamItem) : upstreamItem?.url || '';
         if(up) return up;
         return param?.value ?? (rhCurrentKind(sourceSettings) === 'workflow' ? '' : rhDefaultValue(field));
@@ -10036,7 +10416,20 @@ function rhPrepareMediaBindings(media, sourceSettings, fields, node=null){
     const refs = media?.refs || [];
     const mediaFields = (fields || []).filter(field => ['text','image','video','audio'].includes(rhInputFieldKind(field)));
     sourceSettings.rhInputBindings = runningHubBindingsForNode(node, refs, mediaFields, sourceSettings?.rhInputBindings || {});
-    media.boundByField = SMART_NODE_CONTRACT.runningHubBoundMedia(mediaFields, refs, sourceSettings.rhInputBindings);
+    const explicit = runningHubBindingsFromConnections(node, refs, mediaFields);
+    media.boundByField = SMART_NODE_CONTRACT.runningHubBoundMedia(mediaFields, refs, sourceSettings.rhInputBindings, explicit);
+    if(node?.type === SMART_NODE_TYPES.aiApp){
+        const wired = new Set();
+        for(const edge of upstreamConnectionsForKinds(node, ['input','flow'])){
+            const key = connectionTargetFieldKey(edge);
+            if(!key) continue;
+            if(wired.has(key) || !explicit[key]){
+                throw new Error(capabilityUiText(`请核对输入 ${key} 的连线和来源内容。`, `Check the connection and source for ${key}.`));
+            }
+            wired.add(key);
+        }
+        if(wired.size) media.explicitFields = true;
+    }
     return media;
 }
 function tempShUploadedUrlFor(url, sourceSettings=settings){
@@ -11310,11 +11703,14 @@ function bindDynamicParams(){
                     renderDynamicParams();
                     return;
                 }
+                const previousSettings = settings;
+                settings = cloneSmartSettings(settings);
                 settings[descriptor.familyKey] = button.dataset.capabilityPickerFamily || draft.familyId || settings[descriptor.familyKey] || '';
                 settings[descriptor.modelKey] = chosenProfile.model_id||chosenModel;
                 settings[descriptor.providerKey] = chosenProfile.provider_id||chosenProvider;
                 if(chosenProvider === 'runninghub') settings.rhRegion = normalizeRunningHubRegion(chosenProfile.region||chosenRegion, runningHubRegion(settings));
                 if(!commitCapabilityPickerSelectionIdentity(node,chosenProfile,button.dataset.capabilityPickerOptionId||chosenProfile.option_id||'')){
+                    settings = previousSettings;
                     toast(capabilityUiText('无法保存精确运行模式身份，请刷新目录后重试。','Could not save the exact run mode identity. Refresh the catalog and try again.'));
                     return;
                 }
@@ -11334,7 +11730,8 @@ function bindDynamicParams(){
                 button.closest('[data-capability-model-picker]')?.classList.remove('pinned');
             }
             if(stage === 'variant') ensureExecutionSelectionDefaults(settings, node);
-            renderDynamicParams();
+            if(stage !== 'variant' && picker?.classList.contains('pinned')) rerenderOpenCapabilityPicker(picker, node?.id);
+            else renderDynamicParams();
             if(stage === 'variant'){
                 persistActiveSmartSettings();
                 scheduleSave();
@@ -11824,8 +12221,7 @@ function bindDynamicParams(){
 }
 async function refreshConfigSnapshot(){
     const beforeProviders=JSON.stringify(apiProviders||[]);
-    const beforeCatalog=JSON.stringify(modelCapabilityCatalog||{});
-    const beforeManagement=JSON.stringify(canvasModelManagementCatalog||{});
+    let catalogChanged=false;
     const beforeSettings=JSON.stringify(settings||{});
     const beforeErrors=JSON.stringify({config:window.__smartConfigLoadError||'',catalog:modelCapabilityLoadError||'',management:canvasModelManagementCatalogError||''});
     const managementRequest=isCanvasSettingsMode ? loadCanvasModelManagementCatalog() : null;
@@ -11834,10 +12230,7 @@ async function refreshConfigSnapshot(){
             if(!response.ok)throw new Error(await smartResponseErrorMessage(response,'设置读取失败'));
             return response.json();
         }),
-        fetch('/api/model-capabilities',{cache:'no-store'}).then(async response=>{
-            if(!response.ok)throw new Error(await smartResponseErrorMessage(response,'能力档案加载失败'));
-            return response.json();
-        })
+        readCanvasCatalog('/api/model-capabilities',capabilityCatalogETag,'能力档案加载失败')
     ]);
     let configError='';
     let configAccepted=false;
@@ -11855,8 +12248,14 @@ async function refreshConfigSnapshot(){
             ?String(configResult.reason?.message||configResult.reason||tr('smart.toastApiSettingsFail'))
             :capabilityUiText('设置服务没有返回有效的平台配置。','The settings service did not return a valid provider configuration.');
     }
-    if(catalogResult.status==='fulfilled'&&Array.isArray(catalogResult.value?.providers)){
-        modelCapabilityCatalog=catalogResult.value;
+    if(catalogResult.status==='fulfilled' && catalogResult.value.unchanged){
+        modelCapabilityLoadError='';
+        catalogAccepted=true;
+    }else if(catalogResult.status==='fulfilled'&&Array.isArray(catalogResult.value.payload?.providers)){
+        const {payload,etag}=catalogResult.value;
+        catalogChanged=canvasCatalogChanged(modelCapabilityCatalog,payload,capabilityCatalogETag,etag);
+        modelCapabilityCatalog=payload;
+        capabilityCatalogETag=etag;
         modelCapabilityLoadError='';
         updateHypitModelOptionCatalogRevision(modelCapabilityCatalog.catalog_revision);
         window.dispatchEvent(new Event('canvas-capabilities-ready'));
@@ -11868,8 +12267,7 @@ async function refreshConfigSnapshot(){
     }
     const managementResult=managementRequest ? await managementRequest : {changed:false,ok:true};
     const configChanged=beforeProviders!==JSON.stringify(apiProviders||[]);
-    const catalogChanged=beforeCatalog!==JSON.stringify(modelCapabilityCatalog||{});
-    const managementCatalogChanged=beforeManagement!==JSON.stringify(canvasModelManagementCatalog||{});
+    const managementCatalogChanged=managementResult.changed;
     if(configAccepted)sanitizeSmartApiSelection(settings);
     const settingsChanged=beforeSettings!==JSON.stringify(settings||{});
     const errorsChanged=beforeErrors!==JSON.stringify({config:configError,catalog:modelCapabilityLoadError||'',management:canvasModelManagementCatalogError||''});
@@ -12530,7 +12928,8 @@ async function openPromptTemplatePanel(nodeId='', templateId='', options={}){
     promptTemplateSearch?.focus();
 }
 function closePromptTemplatePanel(){
-    promptTemplatePanel?.classList.remove('open');
+    if(!promptTemplatePanel?.classList.contains('open')) return;
+    promptTemplatePanel.classList.remove('open');
     setSmartNodeOverlayOwner(promptTemplatePanel, '');
     promptTemplateGroupDraft = null;
     syncComposerTemplateButton();
@@ -12990,7 +13389,9 @@ function canvasSyncNormalizeScriptImports(value){
     return normalized;
 }
 function canvasSyncIncomingSnapshot(source){
-    const snapshot = CANVAS_SYNC.clone(source || {});
+    // Normalize the envelope without cloning all media histories twice.
+    // CANVAS_SYNC.assignDisplayNumbers below deep-copies the finished snapshot.
+    const snapshot = {...source};
     // Accept the wire spelling returned by older/fake Canvas adapters, then
     // keep one canonical field so an empty optional index is not a local edit.
     if(!Object.prototype.hasOwnProperty.call(snapshot, 'scriptImports')
@@ -13002,7 +13403,7 @@ function canvasSyncIncomingSnapshot(source){
     if(isSettingsCanvasMode){
         if(Object.prototype.hasOwnProperty.call(snapshot,'test_statuses')||Object.prototype.hasOwnProperty.call(snapshot,'testStatuses')){
             const statuses=snapshot.test_statuses||snapshot.testStatuses;
-            hypitTestStatuses=statuses&&typeof statuses==='object'?statuses:{};
+            hypitTestStatuses=statuses&&typeof statuses==='object'?CANVAS_SYNC.clone(statuses):{};
             // 保存未剥离的服务端原图；后面的canvas snapshot会删除投影字段，不能让该删除连带抹掉权威来源。
             hypitServerSignatureSnapshot=CANVAS_SYNC.clone(snapshot);
             hypitServerSignaturesNeedSeed=true;
@@ -13028,13 +13429,12 @@ function canvasSyncCurrentSnapshot(){
     savePromptDraftForCurrent();
     canvas.nodes = nodes;
     canvas.viewport = {...viewport};
-    const snapshot = canvasSyncIncomingSnapshot(canvasForStorage());
-    snapshot.viewport = {...viewport};
-    return snapshot;
+    return canvasForStorage();
 }
 function canvasSyncRememberBase(snapshot){
     canvasSyncBase = canvasSyncIncomingSnapshot(snapshot);
     canvasSyncRetryBase = null;
+    return canvasSyncBase;
 }
 function canvasSyncDraftKey(){ return `smart_canvas_sync_draft:${canvasId}`; }
 function canvasSyncStoreDraft(localSnapshot, conflicts, remoteSnapshot){
@@ -13063,6 +13463,7 @@ function canvasSyncApplySnapshot(snapshot, options={}){
     if(!snapshot || !canvas) return false;
     const localViewport = {...viewport};
     const normalized = canvasSyncIncomingSnapshot(snapshot);
+    const viewedImage = imageSettingsView && unchangedImageSettingsView(activeComposerNode()) ? imageSettingsView.subject : null;
     // 选择器中尚未提交的 family/provider 草稿不能覆盖已接受的服务器快照。
     // 重新打开时从节点当前 modelSelection 与 runSettings 恢复精确叶子。
     capabilityPickerDrafts.clear();
@@ -13070,6 +13471,20 @@ function canvasSyncApplySnapshot(snapshot, options={}){
     nodes = (Array.isArray(normalized.nodes) ? normalized.nodes : []).map(normalizeLegacySmartNode).filter(Boolean);
     canvas.nodes = nodes;
     canvas.connections = canvasSyncNormalizeConnections(normalized.connections);
+    // Server projection replaces node objects. Keep display-only defaults out of
+    // the saved recipe, and reopen the panel if its actual model has changed.
+    if(viewedImage){
+        const current=activeComposerNode();
+        if(current?.type===viewedImage.type && CANVAS_SYNC.equal(current.runSettings,viewedImage.runSettings)
+            && CANVAS_SYNC.equal(current.modelSelection,viewedImage.modelSelection)){
+            imageSettingsView.subject=current;
+            activeComposerSubject=current;
+        }else{
+            imageSettingsView=null;
+            lastComposerNodeId='';
+            activeComposerSubject=null;
+        }
+    }
     if(normalized.settings && typeof normalized.settings === 'object'){
         settings = {...settings, ...CANVAS_SYNC.clone(normalized.settings)};
         canvasDefaultSmartSettings = CANVAS_SYNC.clone(settings);
@@ -13747,7 +14162,7 @@ function applyMergedServerCanvas(serverCanvas, options={}){
 }
 async function mergeReloadCanvasNow(){
     if(!canvasId) return;
-    if(dragState || selectionState){
+    if(dragState || selectionState || viewportGestureActive()){
         // 用户正在拖拽/框选，稍后再合并，别打断操作
         scheduleCanvasMergeReload(600);
         return;
@@ -13755,6 +14170,7 @@ async function mergeReloadCanvasNow(){
     try {
         const res = await fetch(`/api/canvases/${encodeURIComponent(canvasId)}`);
         if(!res.ok) return;
+        if(viewportGestureActive()){ scheduleCanvasMergeReload(600); return; }
         const data = await res.json();
         if(data && data.canvas) applyMergedServerCanvas(data.canvas, {scheduleSave:true});
     } catch(e) {
@@ -13780,7 +14196,7 @@ function startCanvasMetaPoll(){
     if(canvasMetaPollTimer) return;
     canvasMetaPollTimer = setInterval(async () => {
         if(!canvasId || !canvas) return;
-        if(canvasSyncInFlight || dragState || selectionState) return;
+        if(canvasSyncInFlight || dragState || selectionState || viewportGestureActive()) return;
         try {
             const res = await fetch(`/api/canvases/${encodeURIComponent(canvasId)}/meta`);
             if(!res.ok) return;
@@ -13855,7 +14271,7 @@ function toggleAssetLibrary(open=!assetLibraryOpen){
     assetPanel.classList.toggle('open', assetLibraryOpen);
     assetToggle?.classList.toggle('active', assetLibraryOpen);
     if(assetLibraryOpen) loadAssetLibrary();
-    render();
+    else if(assetPanel.contains(document.activeElement)) shell.focus({preventScroll:true});
 }
 function assetCategoryForMention(){
     const cats = assetCategories('image');
@@ -14503,6 +14919,7 @@ async function loadCanvas({snapshotPromise=null}={}){
         if(snapshotResult?.error)throw snapshotResult.error;
         const snapshot=snapshotResult?.canvas;
         if(!snapshot||typeof snapshot!=='object')throw new Error(capabilityUiText('画布读取失败','Failed to load the canvas'));
+        resetCanvasHistory();
         canvas = canvasSyncIncomingSnapshot(snapshot);
         canvasSyncRememberBase(canvas);
         rememberCanvasListProject(canvas.project || 'default');
@@ -14584,6 +15001,10 @@ async function loadCanvas({snapshotPromise=null}={}){
         resumeSmartPendingTasks();
         resumeJimengPendingNodes();
         startCanvasMetaPoll();
+        if(supportsOutputPorts){
+            settingsOutputReady=true;
+            updateOutputDrawerLabels();
+        }
         window.dispatchEvent(new Event('canvas-ready'));
     } catch(e) { toast(tr('smart.toastCanvasFail')); }
 }
@@ -14612,8 +15033,23 @@ function scheduleSave(){
     if(canvasSyncSaveBlocked||hypitResetPending) return;
     if(isSettingsCanvasMode)updateHypitOutputStatuses();
     CanvasCreation.reconcile(nodes, undefined, canvas?.connections || []);
+    scheduleViewportSave();
+}
+function deferViewportSave(){
+    // A previous wheel save can expire between Shift presses, before focusMotion
+    // exists. Bound the wait even if the browser never delivers mouseup.
+    const clickAt=portDragState?.shiftPressAt || shiftNodeClickCandidate?.at;
+    return viewportGestureActive() || Boolean(clickAt && Date.now()-clickAt<=SHIFT_DOUBLE_CLICK_MS);
+}
+function scheduleViewportSave(){
+    if(canvasSyncSaveBlocked||hypitResetPending) return;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveCanvas, 450);
+    saveTimer = setTimeout(()=>{
+        // A second drag may have started since the last release. Keep pending
+        // edits, but don't serialize the graph in the middle of that gesture.
+        if(deferViewportSave()) scheduleViewportSave();
+        else saveCanvas({automatic:true});
+    },450);
 }
 function syncServerMediaUrls(serverNodes){
     if(!Array.isArray(serverNodes)) return false;
@@ -14648,7 +15084,7 @@ function syncServerNodeNumbers(serverNodes){
 async function saveCanvas(options={}){
     if(!canvasId || !canvas || canvasSyncSaveBlocked || hypitResetPending) return false;
     if(canvasSyncInFlight){ canvasSyncSaveQueued = true; return false; }
-    savePromptDraftForCurrent();
+    const started=performance.now();
     const storageCanvas = canvasSyncCurrentSnapshot();
     if(!storageCanvas) return false;
     const base = canvasSyncRetryBase || canvasSyncBase || storageCanvas;
@@ -14659,6 +15095,15 @@ async function saveCanvas(options={}){
     canvasSyncSaveQueued = false;
     canvasSyncInFlight = true;
     try {
+        // On media-heavy canvases the detached snapshot alone can take a frame.
+        // Give input a turn before encoding it, keeping the same revision guard.
+        if(options.automatic && !isSettingsCanvasMode && performance.now()-started>8){
+            await new Promise(resolve=>setTimeout(resolve,0));
+            if(deferViewportSave()){
+                scheduleViewportSave();
+                return false;
+            }
+        }
         const res = await fetch(`/api/canvases/${encodeURIComponent(canvasId)}`, {
             method:'PUT',
             headers:{'Content-Type':'application/json'},
@@ -14681,7 +15126,7 @@ async function saveCanvas(options={}){
         });
         if(res.ok){
             const data = await res.json().catch(() => ({}));
-            const savedCanvas = canvasSyncIncomingSnapshot(data.canvas || storageCanvas);
+            const savedCanvas = canvasSyncRememberBase(data.canvas || storageCanvas);
             if(syncServerMediaUrls(data.canvas?.nodes) || syncServerNodeNumbers(data.canvas?.nodes)){
                 canvas.nodes = nodes;
                 render();
@@ -14691,7 +15136,6 @@ async function saveCanvas(options={}){
             canvas.revision = Number(data.canvas?.revision || canvas.revision || 1);
             canvas.updated_at = Number(savedCanvas.updated_at || canvas.updated_at || 0);
             canvas.nextNodeNumber = Number(savedCanvas.nextNodeNumber || canvas.nextNodeNumber || 1);
-            canvasSyncRememberBase(savedCanvas);
             canvasSyncSaveBlocked = false;
             canvasSyncConflictState = null;
             canvasSyncUpdateConflictBanner();
@@ -15259,8 +15703,30 @@ function shellPoint(event){
     const rect = shell.getBoundingClientRect();
     return {x:event.clientX - rect.left, y:event.clientY - rect.top};
 }
+function connectionGeometry(fromNode,toNode,isHistory,connection){
+    const fr = nodeRect(fromNode), tr = nodeRect(toNode);
+    const sourcePoint = connection ? resultGroupConnectionSourcePoint(fromNode,connection) : null;
+    const fx = sourcePoint?.x ?? (isHistory ? fr.x + fr.width / 2 : fr.x + fr.width);
+    const fy = sourcePoint?.y ?? (isHistory ? fr.y + fr.height : fr.y + fr.height / 2);
+    const tx = isHistory ? tr.x + tr.width / 2 : tr.x;
+    const ty = isHistory ? tr.y : tr.y + tr.height / 2;
+    const dx = Math.max(50, Math.abs(tx - fx) * 0.45);
+    const dy = Math.max(36, Math.abs(ty - fy) * 0.45);
+    const curve = isHistory
+        ? `M${fx} ${fy} C ${fx} ${fy+dy}, ${tx} ${ty-dy}, ${tx} ${ty}`
+        : `M${fx} ${fy} C ${fx+dx} ${fy}, ${tx-dx} ${ty}, ${tx} ${ty}`;
+    const mx = (fx + tx) / 2, my = (fy + ty) / 2;
+    return {curve,tx,ty,mx,my};
+}
 function renderConnections(){
-    const conns = (canvas?.connections || []).map((conn, index) => ({...conn, index})).filter(c => nodes.some(n => n.id === c.from) && nodes.some(n => n.id === c.to));
+    const byId=new Map(nodes.map(node=>[node.id,node]));
+    const groupOf=new Map();
+    for(const group of nodes){
+        if(!isSmartGroupNode(group) || !Array.isArray(group.items)) continue;
+        for(const id of group.items) if(!groupOf.has(id)) groupOf.set(id,group.id);
+    }
+    const scope=id=>groupOf.get(id) || (isSmartGroupNode(byId.get(id)) ? id : '');
+    const conns = (canvas?.connections || []).map((conn, index) => ({...conn, index})).filter(c => byId.has(c.from) && byId.has(c.to));
     const cascadeKeys = cascadeConnectionKeys();
     const activeCascadeCount = (smartCascadeRunPath?.states && Object.values(smartCascadeRunPath.states).filter(state => state && state !== 'done').length) || 0;
     const reduceMotion = activeCascadeCount > 24;
@@ -15270,8 +15736,8 @@ function renderConnections(){
     const items = [];
     conns.forEach(conn => {
         const kind = conn.kind || 'flow';
-        const toScope = kind === 'story' ? smartGroupScopeId(conn.to) : '';
-        if(toScope && toScope === smartGroupScopeId(conn.from) && conn.to !== toScope) return;
+        const toScope = kind === 'story' ? scope(conn.to) : '';
+        if(toScope && toScope === scope(conn.from) && conn.to !== toScope) return;
         // 终点是某分组的成员：把同一来源连到该分组各成员的线合并成一条到分组的线。
         const isMemberTarget = toScope && toScope !== conn.to;
         if(isMemberTarget){
@@ -15286,10 +15752,9 @@ function renderConnections(){
         }
     });
     const paths = items.map(item => {
-        const fromNode = nodes.find(n => n.id === item.from);
-        const toNode = nodes.find(n => n.id === item.toId);
+        const fromNode = byId.get(item.from);
+        const toNode = byId.get(item.toId);
         if(!fromNode || !toNode) return '';
-        const fr = nodeRect(fromNode), tr = nodeRect(toNode);
         const kind = item.kind;
         const isStory = kind === 'story';
         const isHistory = kind === 'history';
@@ -15303,20 +15768,10 @@ function renderConnections(){
         else if(states.some(s => s !== 'done')) cascadeState = states.find(s => s !== 'done');
         else if(states.length) cascadeState = 'done';
         const isCascade = !isStory && !isHistory && !isResult && (edgeKeys.some(k => cascadeKeys.has(k)) || Boolean(cascadeState) || isInsertPreview);
-        const isPendingLine = !isCascade && item.targets.some(t => nodes.find(n => n.id === t)?.pending);
+        const isPendingLine = !isCascade && item.targets.some(t => byId.get(t)?.pending);
         const isSelectedLine = selectedConnIds.size > 0 && (selectedConnIds.has(item.from) || selectedConnIds.has(item.toId) || item.targets.some(t => selectedConnIds.has(t)));
         const sourceConnection = item.connections?.length === 1 ? item.connections[0] : null;
-        const sourcePoint = sourceConnection ? resultGroupConnectionSourcePoint(fromNode, sourceConnection) : null;
-        const fx = sourcePoint?.x ?? (isHistory ? fr.x + fr.width / 2 : fr.x + fr.width);
-        const fy = sourcePoint?.y ?? (isHistory ? fr.y + fr.height : fr.y + fr.height / 2);
-        const tx = isHistory ? tr.x + tr.width / 2 : tr.x;
-        const ty = isHistory ? tr.y : tr.y + tr.height / 2;
-        const dx = Math.max(50, Math.abs(tx - fx) * 0.45);
-        const dy = Math.max(36, Math.abs(ty - fy) * 0.45);
-        const curve = isHistory
-            ? `M${fx} ${fy} C ${fx} ${fy+dy}, ${tx} ${ty-dy}, ${tx} ${ty}`
-            : `M${fx} ${fy} C ${fx+dx} ${fy}, ${tx-dx} ${ty}, ${tx} ${ty}`;
-        const mx = (fx + tx) / 2, my = (fy + ty) / 2;
+        const {curve,tx,ty,mx,my} = connectionGeometry(fromNode,toNode,isHistory,sourceConnection);
         const cls = [
             isPendingLine ? 'conn-pending' : '',
             isCascade ? 'conn-cascade' : '',
@@ -15331,7 +15786,7 @@ function renderConnections(){
         const color = isCascade ? '#16a34a' : isHistory ? 'rgba(100,116,139,0.46)' : isResult ? 'rgba(14,116,144,0.62)' : kind === 'input' ? 'rgba(100,116,139,0.62)' : 'rgba(148,163,184,0.62)';
         const opacity = isPendingLine ? '.82' : '1';
         const width = kind === 'input' ? '1.9' : isResult ? '1.7' : '1.6';
-        return `<path class="${cls} conn-line" data-story-from="${isStory?escapeAttr(item.from):''}" data-conn-index="${dataIndex}" d="${curve}" stroke="${color}" stroke-width="${width}" fill="none" opacity="${opacity}"></path><path class="conn-hit" data-conn-index="${dataIndex}" d="${curve}" stroke="transparent" stroke-width="14" fill="none"></path><circle class="conn-end" data-conn-index="${dataIndex}" cx="${tx}" cy="${ty}" r="3.5" fill="${color}" opacity=".66"></circle><g class="conn-cut" data-conn-index="${dataIndex}" transform="translate(${mx} ${my})"><circle r="8" fill="var(--card)" stroke="${color}" stroke-width="1.4"></circle><path d="M-3 -3 L3 3 M3 -3 L-3 3" stroke="${color}" stroke-width="1.5" stroke-linecap="round"></path></g>`;
+        return `<path class="${cls} conn-line" data-from="${escapeAttr(item.from)}" data-to="${escapeAttr(item.toId)}" data-story-from="${isStory?escapeAttr(item.from):''}" data-conn-index="${dataIndex}" d="${curve}" stroke="${color}" stroke-width="${width}" fill="none" opacity="${opacity}"></path><path class="conn-hit" data-conn-index="${dataIndex}" d="${curve}" stroke="transparent" stroke-width="14" fill="none"></path><circle class="conn-end" data-conn-index="${dataIndex}" cx="${tx}" cy="${ty}" r="3.5" fill="${color}" opacity=".66"></circle><g class="conn-cut" data-conn-index="${dataIndex}" transform="translate(${mx} ${my})"><circle r="8" fill="var(--card)" stroke="${color}" stroke-width="1.4"></circle><path d="M-3 -3 L3 3 M3 -3 L-3 3" stroke="${color}" stroke-width="1.5" stroke-linecap="round"></path></g>`;
     }).join('');
     return `<svg class="connection-layer ${reduceMotion ? 'conn-reduce-motion' : ''}" width="6000" height="4000" viewBox="0 0 6000 4000" xmlns="http://www.w3.org/2000/svg">${paths}</svg>`;
 }
@@ -15369,33 +15824,49 @@ function scheduleConnectionLayerRefresh(){
     if(connectionLayerRaf) return;
     connectionLayerRaf = requestAnimationFrame(refreshConnectionLayer);
 }
+// Index the displayed endpoints, including story edges bundled at a group.
+const edgesByNode = new Map();
+const dirtyGeometry = new Set();
 let interactionLayerRaf = 0;
-// 拖动/缩放节点时，每个 mousemove 都全量重建连线 SVG + 小地图会掉帧；
-// 用 requestAnimationFrame 把它们合并成每帧最多刷新一次（节点本身的位移仍是即时的）。
-function scheduleInteractionLayerRefresh(){
+function scheduleInteractionLayerRefresh(id){
+    dirtyGeometry.add(id);
     if(interactionLayerRaf) return;
     interactionLayerRaf = requestAnimationFrame(() => {
         interactionLayerRaf = 0;
-        refreshConnectionLayer();
-        renderMinimap();
+        if(!dirtyGeometry.size) return;
+        const edges = new Set();
+        for(const id of dirtyGeometry){
+            for(const edge of edgesByNode.get(id) || []) edges.add(edge);
+        }
+        if(edges.size && !connectionLayerRaf){
+            const byId = new Map(nodes.map(node=>[node.id,node]));
+            for(const {line,hit,end,cut} of edges){
+                const {from,to,connIndex}=line.dataset;
+                const source=byId.get(from), target=byId.get(to);
+                if(!source || !target) continue;
+                const connection=canvas.connections[connIndex];
+                const {curve,tx,ty,mx,my}=connectionGeometry(source,target,line.classList.contains('conn-history'),connection);
+                line.setAttribute('d',curve);
+                hit.setAttribute('d',curve);
+                end.setAttribute('cx',tx);
+                end.setAttribute('cy',ty);
+                cut.setAttribute('transform',`translate(${mx} ${my})`);
+            }
+        }
+        renderMinimap({changedIds:dirtyGeometry});
+        dirtyGeometry.clear();
     });
 }
-function moveNodeElementsDuringDrag(){
-    if(!dragState) return;
-    const groupItems = dragState.group || [{id:dragState.id}];
-    groupItems.map(item => item.id).forEach(id => {
-        const n = nodes.find(x => x.id === id);
-        const el = world.querySelector(`.image-node[data-id="${CSS.escape(id)}"]`);
-        if(n && el){
-            el.style.left = `${n.x || 0}px`;
-            el.style.top = `${n.y || 0}px`;
-        }
-    });
-    const active = selectedNode();
-    if(active && (dragState.group || [{id:dragState.id}]).some(item => item.id === active.id)){
-        positionComposerForNode(active);
+function moveNodeElementsDuringDrag(draggedNodes){
+    for(const node of draggedNodes){
+        const el=canvasNodeElements.get(node.id);
+        if(!el) continue;
+        el.style.left = `${node.x || 0}px`;
+        el.style.top = `${node.y || 0}px`;
+        scheduleInteractionLayerRefresh(node.id);
     }
-    scheduleInteractionLayerRefresh();
+    const active = draggedNodes.find(node=>node.id===selectedId);
+    if(active && composer.classList.contains('open')) positionComposerForNode(active);
 }
 function updateNodeElementDuringResize(node){
     if(!node) return;
@@ -15406,6 +15877,8 @@ function updateNodeElementDuringResize(node){
     }
     const imgs = isSmartGroupNode(node) ? smartGroupImageRefs(node).map(ref => ref.item) : (node.images || []);
     const layout = imageLayout(imgs, nodeScale(node), node);
+    el.style.left = `${node.x || 0}px`;
+    el.style.top = `${node.y || 0}px`;
     el.style.width = `${layout.width}px`;
     el.style.height = `${layout.height}px`;
     const body = el.querySelector('.node-body');
@@ -15456,9 +15929,9 @@ function updateNodeElementDuringResize(node){
         }
     }
     const active = selectedNode();
-    if(active?.id === node.id) positionComposerForNode(active);
-    CanvasNodeView.layoutOverlays(world,viewport.scale,shell.clientWidth);
-    scheduleInteractionLayerRefresh();
+    if(active?.id === node.id && composer.classList.contains('open')) positionComposerForNode(active);
+    CanvasNodeView.layoutOverlays(world,viewport.scale,shell.clientWidth,{elements:[el]});
+    scheduleInteractionLayerRefresh(node.id);
 }
 function syncSmartGroupMemberElements(group){
     if(!isSmartGroupNode(group)) return;
@@ -16397,9 +16870,10 @@ function openSmartCanvasShortcuts(){
     closeSmartTopPanels('shortcuts');
     smartShortcutModal?.classList.add('open');
     smartShortcutToggle?.classList.add('active');
-    refreshIcons();
+    shell.focus({preventScroll:true});
 }
 function closeSmartCanvasShortcuts(){
+    if(smartShortcutModal?.contains(document.activeElement)) shell.focus({preventScroll:true});
     smartShortcutModal?.classList.remove('open');
     smartShortcutToggle?.classList.remove('active');
 }
@@ -19622,7 +20096,13 @@ function rememberInlineVideoActivations(){
         if(image && mediaKindForItem(image) === 'video') image._inlineVideoActive = true;
     });
 }
+let canvasNodeElements = new Map();
 function render(){
+    dirtyGeometry.clear();
+    if(connectionLayerRaf){
+        cancelAnimationFrame(connectionLayerRaf);
+        connectionLayerRaf=0;
+    }
     if(isSettingsCanvasMode)updateHypitModeUi();
     if(canvas){canvas.connections=canvas.connections||[];if(CanvasProduction.migrateRelations(nodes,canvas.connections))scheduleSave();}
     CanvasCreation.reconcile(nodes, undefined, canvas?.connections || []);
@@ -19644,8 +20124,9 @@ function render(){
     // 移动 DOM 节点会打断输入法合成会话,导致输入中断(即使保留焦点描边也接不上)。
     const promptHadFocus = document.activeElement === promptInput;
     const reusableNodes = new Map();
+    const byId = new Map(nodes.map(node=>[node.id,node]));
     world.querySelectorAll('.image-node').forEach(el => {
-        const node = nodes.find(n => n.id === el.dataset.id);
+        const node = byId.get(el.dataset.id);
         if(smartNodeHasLiveMedia(node)) reusableNodes.set(node.id, el);
     });
     const nodeHtmlEntries = nodes
@@ -19679,11 +20160,12 @@ function render(){
         const isHistory = isHistoryGroupNode(node);
         const isGroup = isImageNode && imgs.length > 1;
         const isPending = ((node.pending || isQueued || isJimengPending) && imgs.length === 0);
-        const body = isHypitOutput ? '' : nodeBodyHtml(node, node.creationId ? {...layout,height:layout.height} : layout);
+        const hypitState = isHypitOutput ? hypitOutputPresentation(node) : null;
+        const body = isHypitOutput ? whisperOutputBody(node,hypitState.status) : nodeBodyHtml(node, node.creationId ? {...layout,height:layout.height} : layout);
         const deleteBtn = (isGroup || isMinimax) ? '' : `<button class="mini-x node-delete" type="button" title="${escapeHtml(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button>`;
         const hint = isSmartGroup ? '双击添加 · 拖入归组 · 选中后生成' : isMinimax ? 'Timeline editing' : isPending ? escapeHtml(tr('smart.hintPending')) : (imgs.length > 1 ? escapeHtml(tr('smart.hintMulti')) : imgs.length ? escapeHtml(tr('smart.hintSingle')) : escapeHtml(tr('smart.hintEmpty')));
-        const hypitStatus = isHypitOutput ? hypitOutputPresentation(node).status : '';
-        const hypitStateLabel = isHypitOutput ? hypitOutputPresentation(node).label : '';
+        const hypitStatus = hypitState?.status || '';
+        const hypitStateLabel = hypitState?.label || '';
         const hypitAriaLabel = isHypitOutput ? hypitOutputAccessibleLabel(node) : '';
         const html = `<div class="image-node ${isHypitOutput ? 'hypit-output-node' : ''} ${node.creationId ? 'creation-node' : ''} ${isEmpty ? 'empty-node' : ''} ${isGroup || isResultGroup ? 'group-node' : ''} ${isHistory ? 'history-group-node' : ''} ${isPrompt ? 'prompt-smart-node' : ''} ${isLoop ? 'loop-smart-node' : ''} ${isMinimax ? 'minimax-smart-node' : ''} ${isAngleControl ? 'angle-control-node' : ''} ${isImageCompare ? 'image-compare-node' : ''} ${isSmartGroup ? 'smart-group-node' : ''} ${isSmartGroup && openSmartGroupArrangeMenuId === node.id ? 'arrange-menu-open' : ''} ${isResultGroup ? 'smart-result-group-node' : ''} ${isExecution ? 'smart-execution-node' : ''} ${failedRunPlaceholder ? 'node-run-failed' : ''} ${isCompactMember ? 'smart-group-member-node' : ''} ${isNodeSelected(node.id) ? 'selected' : ''} ${(dragState?.groupIds?.includes(node.id) || dragState?.id === node.id) ? 'dragging' : ''} ${node.running ? 'node-running' : ''} ${isPending ? 'node-pending' : ''}" data-id="${escapeHtml(node.id)}" ${isHypitOutput ? `data-hypit-slot="${escapeAttr(node.hypitSlot)}" data-hypit-status="${escapeAttr(hypitStatus)}" title="${escapeAttr(hypitStateLabel)}" aria-label="${escapeAttr(hypitAriaLabel)}" role="group"` : ''} style="left:${node.x || 0}px;top:${node.y || 0}px;width:${layout.width}px;height:${layout.height}px">
 
@@ -19704,11 +20186,12 @@ function render(){
     });
     const tpl = document.createElement('template');
     tpl.innerHTML = nodeHtmlEntries.map(entry => entry.html).join('');
-    const renderedNodeEls = new Map();
-    nodeHtmlEntries.forEach(entry => {
-        const fresh = tpl.content.querySelector(`.image-node[data-id="${CSS.escape(entry.node.id)}"]`);
-        if(fresh) renderedNodeEls.set(entry.node.id, fresh);
-    });
+    canvasNodeElements = new Map();
+    for(const el of tpl.content.children) canvasNodeElements.set(el.dataset.id,el);
+    syncCanvasBackdrop();
+    alignedHeaders.clear();
+    smartSelectionUiNodeIds=new Set(selectedNodeIds());
+    smartSelectionUiImage={...selectedImage};
     const nodeListOffsets = CanvasNodeView.nodeListPositions(world);
     const keepEls = new Set();
     reusableNodes.forEach(el => keepEls.add(el));
@@ -19721,7 +20204,7 @@ function render(){
     if(composerEl && !promptHadFocus) world.appendChild(composerEl);
     world.insertAdjacentHTML('beforeend', renderConnections());
     nodeHtmlEntries.forEach(entry => {
-        const fresh = renderedNodeEls.get(entry.node.id);
+        const fresh = canvasNodeElements.get(entry.node.id);
         if(!fresh) return;
         world.appendChild(fresh);
         CanvasNodeView.restoreNodeLists(fresh,nodeListOffsets.get(entry.node.id));
@@ -19734,7 +20217,7 @@ function render(){
     restoreMediaPlaybackStates(mediaStates);
     if(selectedNodeIds().length||productionHoverId)highlightProductionLane(productionHoverId);
     CanvasNodeView.syncRunningEffects(world);
-    CanvasNodeView.layoutOverlays(world,viewport.scale,shell.clientWidth);
+    scaleGroupTitles();
     bindNodeEvents();
     bindConnectionEvents();
     updateComposer();
@@ -19860,7 +20343,22 @@ function measureSmartNodeImages(){
     });
 }
 function bindConnectionEvents(){
+    edgesByNode.clear();
+    const byIndex=new Map();
     world.querySelectorAll('[data-conn-index]').forEach(el => {
+        const index=el.dataset.connIndex;
+        if(!byIndex.has(index)) byIndex.set(index,{});
+        const edge=byIndex.get(index);
+        if(el.classList.contains('conn-line')){
+            edge.line=el;
+            const targets=index.split(',').map(i=>canvas?.connections?.[i]?.to);
+            for(const id of new Set([el.dataset.from,el.dataset.to,...targets])){
+                if(!edgesByNode.has(id)) edgesByNode.set(id,[]);
+                edgesByNode.get(id).push(edge);
+            }
+        }else if(el.classList.contains('conn-hit')) edge.hit=el;
+        else if(el.classList.contains('conn-end')) edge.end=el;
+        else if(el.classList.contains('conn-cut')) edge.cut=el;
         if(el.classList.contains('conn-hit')){
             el.addEventListener('dblclick', e => {
                 e.preventDefault(); e.stopPropagation();
@@ -21449,12 +21947,11 @@ function beginNodeConnectionDrag(event, sourceNodeId=''){
         currentWorld:screenToWorld(event),
         hoverTargetId:'',
         hoverPort:'',
-        moved:false
+        moved:false,
+        startX:event.clientX, startY:event.clientY
     };
-    shell.classList.add('port-dragging');
-    capturePendingUndo();
-    ensurePortDragPathElement();
-    updatePortDragVisual();
+    // Shift+click and Shift+drag share a press. Keep the original target alive
+    // until a real drag needs a path, hit-test changes and an undo snapshot.
     return true;
 }
 function handlePortDrop(drag, e){
@@ -21609,9 +22106,13 @@ async function replaceTextMaterialFromFiles(node, files=[]){
     scheduleSave();
 }
 function bindNodeEvents(){
+    const byId = new Map(nodes.map(node=>[node.id,node]));
     world.querySelectorAll('.image-node').forEach(el => {
         const id = el.dataset.id;
-        const nodeForControls = nodes.find(n => n.id === id);
+        const nodeForControls = byId.get(id);
+        const transcript = el.querySelector('.hypit-whisper-result');
+        transcript?.addEventListener('mousedown', event => event.stopPropagation());
+        transcript?.addEventListener('click', event => event.stopPropagation());
         const textMaterial = nodeForControls?.type === SMART_NODE_TYPES.material
             && (nodeForControls.images || []).length === 1
             && isTextMediaItem(nodeForControls.images[0]);
@@ -21640,18 +22141,13 @@ function bindNodeEvents(){
             e.stopPropagation();
             if(didPan || Date.now() < suppressNodeClickUntil) return;
             const node = nodes.find(n => n.id === id);
-            hideRunTimerForNode(node);
-            const alreadySelected = selectedId === id && selectedIds.length === 0 && selectedImage.nodeId === '';
+            const timerChanged = hideRunTimerForNode(node);
             selectedId = id;
             selectedIds = [];
             selectedImage = {nodeId:'', index:-1};
             if(smartCascadeAnyRunning()) smartCascadeSilentSelection = false;
-            if(alreadySelected){
-                syncSelectionUi();
-                updateComposer();
-                return;
-            }
-            render();
+            if(timerChanged) render();
+            else refreshCanvasSelection();
         };
         if(isSettingsCanvasMode){
             el.querySelector('[data-hypit-input-lock]')?.addEventListener('click',event=>{
@@ -21674,13 +22170,9 @@ function bindNodeEvents(){
             }
         };
         const nodeDrop = el.querySelector('.node-drop');
-        nodeDrop?.addEventListener('mousedown', e => {
-            if(e.button !== 0) return;
-            e.preventDefault();
-            e.stopPropagation();
-        }, true);
         nodeDrop?.addEventListener('click', e => {
             e.preventDefault(); e.stopPropagation();
+            if(e.shiftKey || e.altKey || Date.now()<suppressNodeClickUntil) return;
             hideRunTimerForNode(nodes.find(n => n.id === id));
             selectedId = id;
             selectedIds = [];
@@ -21874,7 +22366,7 @@ function bindNodeEvents(){
                 e.preventDefault();
                 e.stopPropagation();
                 e.stopImmediatePropagation();
-                if(Date.now() < suppressImageClickUntil) return;
+                if(Date.now() < suppressImageClickUntil || Date.now() < suppressNodeClickUntil) return;
                 const target = thumbTarget();
                 const owner = nodes.find(n => n.id === id);
                 if(mediaKindForItem(target.image || {}) === 'video'){
@@ -21955,23 +22447,29 @@ function bindNodeEvents(){
             e.preventDefault(); e.stopPropagation();
             window.getSelection?.()?.removeAllRanges?.();
             if(document.activeElement?.blur) document.activeElement.blur();
-            let node = nodes.find(n => n.id === id);
-            if(!node) return;
-            capturePendingUndo();
-            if(e.altKey) node = duplicateForAltDrag(node, e.shiftKey);
-            let dragIds = [node.id];
-            if(isSmartGroupNode(node)){
-                const memberIds = smartGroupMembers(node).map(member => member.id);
-                dragIds.push(...memberIds);
-            } else if(selectedIds.includes(node.id)){
-                dragIds = nodes.filter(item => selectedIds.includes(item.id) && !isSmartGroupNode(item)).map(item => item.id);
-            }
-            const group = dragIds.map(dragId => {
-                const n = nodes.find(x => x.id === dragId);
-                return n ? {id:n.id, ox:Number(n.x) || 0, oy:Number(n.y) || 0} : null;
-            }).filter(Boolean);
-            dragState = {id:node.id, startX:e.clientX, startY:e.clientY, ox:node.x || 0, oy:node.y || 0, group, groupIds:group.map(item => item.id), ctrlGroup:Boolean(e.ctrlKey), altDuplicated:Boolean(e.altKey), previewGroupId:''};
-            document.body.classList.add('smart-node-drag');
+            // A click (including the empty upload area) must not clone the graph,
+            // create an Alt copy or change group membership before any movement.
+            dragState = {id,startX:e.clientX,startY:e.clientY,begin:()=>{
+                let node = nodes.find(n => n.id === id);
+                if(!node){ dragState=null; return; }
+                capturePendingUndo();
+                if(e.altKey) node = duplicateForAltDrag(node, e.shiftKey);
+                let dragIds = [node.id];
+                if(isSmartGroupNode(node)){
+                    const memberIds = smartGroupMembers(node).map(member => member.id);
+                    dragIds.push(...memberIds);
+                } else if(selectedIds.includes(node.id)){
+                    const selected = new Set(selectedIds);
+                    dragIds = nodes.filter(item => selected.has(item.id) && !isSmartGroupNode(item)).map(item => item.id);
+                }
+                const lookup = dragIds.length>1 ? new Map(nodes.map(n=>[n.id,n])) : null;
+                const group = dragIds.map(dragId => {
+                    const n = lookup ? lookup.get(dragId) : node;
+                    return n ? {id:n.id, ox:Number(n.x) || 0, oy:Number(n.y) || 0} : null;
+                }).filter(Boolean);
+                dragState = {id:node.id, startX:e.clientX, startY:e.clientY, ox:node.x || 0, oy:node.y || 0, group, groupIds:group.map(item => item.id), ctrlGroup:Boolean(e.ctrlKey), altDuplicated:Boolean(e.altKey), previewGroupId:''};
+                document.body.classList.add('smart-node-drag');
+            }};
         };
         el.querySelectorAll('.node-port').forEach(port => {
             port.addEventListener('mousedown', e => {
@@ -22142,24 +22640,34 @@ function disconnectConnection(index){
     disconnectConnections([index]);
 }
 // 断开一条或多条连线（合并到分组的连线会一次性断开其下所有成员连线）。spec 可为索引数组或逗号分隔字符串。
+function forgetDetachedInput(target, edge){
+    if(!target || !SMART_NODE_CONTRACT.isWorkflowConnection(edge)) return;
+    const field = connectionTargetFieldKey(edge);
+    if(field && target.type === SMART_NODE_TYPES.aiApp){
+        if(target.runSettings?.rhInputBindings) delete target.runSettings.rhInputBindings[field];
+        if(activeSettingsSubject()?.id === target.id && settings.rhInputBindings) delete settings.rhInputBindings[field];
+    }
+    if(canvas.connections.some(item => item.from === edge.from && item.to === edge.to && SMART_NODE_CONTRACT.isWorkflowConnection(item))) return;
+    if(Array.isArray(target.inputNodeIds)) target.inputNodeIds = target.inputNodeIds.filter(id => id !== edge.from);
+    if(isSmartDirectorNode(target)) smartMinimaxDetachSourceRefs(target, edge.from);
+}
 function disconnectConnections(spec){
     if(!canvas || !Array.isArray(canvas.connections)) return;
     const indices = (Array.isArray(spec) ? spec : String(spec).split(','))
+        .filter(v => String(v ?? '').trim())
         .map(v => Number(v))
         .filter(n => Number.isInteger(n) && n >= 0 && n < canvas.connections.length);
     if(!indices.length) return;
-    const set = new Set(indices);
+    if(removeCanvasConnections(new Set(indices))) scheduleSave();
+}
+function removeCanvasConnections(set){
     const removed = canvas.connections.filter((_, i) => set.has(i));
-    if(!removed.length) return;
+    if(!removed.length) return false;
     pushUndo();
     canvas.connections = canvas.connections.filter((_, i) => !set.has(i));
     removed.forEach(conn => {
         const toNode = nodes.find(n => n.id === conn.to);
-        if(toNode && ['input','flow'].includes(conn.kind||'flow') && Array.isArray(toNode.inputNodeIds)){
-            toNode.inputNodeIds = toNode.inputNodeIds.filter(id => id !== conn.from);
-        }
-        const stillConnected = (canvas.connections || []).some(item => item.from === conn.from && item.to === conn.to && ['input','flow'].includes(item.kind || 'flow'));
-        if(['input','flow'].includes(conn.kind||'flow') && isSmartDirectorNode(toNode) && !stillConnected) smartMinimaxDetachSourceRefs(toNode, conn.from);
+        forgetDetachedInput(toNode, conn);
         if(toNode && ['input','flow'].includes(conn.kind || 'flow')) clearDetachedRunInputRefs(toNode);
         if(toNode && ['input','flow'].includes(conn.kind || 'flow') && isGeneratedMaterialNode(toNode)) refreshOpenSmartGenerationInfo(toNode);
         if((conn.kind || 'flow') === 'history'){
@@ -22169,7 +22677,7 @@ function disconnectConnections(spec){
     });
     pruneDisconnectedMentionTokensForAllNodes();
     render();
-    scheduleSave();
+    return true;
 }
 function connectionIndexSpecFromPoint(clientX, clientY){
     const el = document.elementFromPoint(clientX, clientY);
@@ -22195,29 +22703,7 @@ function eraseConnectionsAtClientPoint(clientX, clientY){
 }
 function finishConnectionErase(){
     if(!connectionEraseState || !canvas || !Array.isArray(canvas.connections)) return false;
-    const set = new Set(connectionEraseState.indices || []);
-    if(!set.size) return false;
-    const removed = canvas.connections.filter((_, i) => set.has(i));
-    if(!removed.length) return false;
-    pushUndo();
-    canvas.connections = canvas.connections.filter((_, i) => !set.has(i));
-    removed.forEach(conn => {
-        const toNode = nodes.find(n => n.id === conn.to);
-        if(toNode && ['input','flow'].includes(conn.kind||'flow') && Array.isArray(toNode.inputNodeIds)){
-            toNode.inputNodeIds = toNode.inputNodeIds.filter(id => id !== conn.from);
-        }
-        const stillConnected = (canvas.connections || []).some(item => item.from === conn.from && item.to === conn.to && ['input','flow'].includes(item.kind || 'flow'));
-        if(['input','flow'].includes(conn.kind||'flow') && isSmartDirectorNode(toNode) && !stillConnected) smartMinimaxDetachSourceRefs(toNode, conn.from);
-        if(toNode && ['input','flow'].includes(conn.kind || 'flow')) clearDetachedRunInputRefs(toNode);
-        if(toNode && ['input','flow'].includes(conn.kind || 'flow') && isGeneratedMaterialNode(toNode)) refreshOpenSmartGenerationInfo(toNode);
-        if((conn.kind || 'flow') === 'history'){
-            const group = nodes.find(n => n.id === conn.to && isHistoryGroupNode(n) && n.historyFor === conn.from);
-            demoteHistoryGroupNode(group);
-        }
-    });
-    pruneDisconnectedMentionTokensForAllNodes();
-    render();
-    return true;
+    return removeCanvasConnections(new Set(connectionEraseState.indices || []));
 }
 function eraseConnectionsAtPoint(event){
     return eraseConnectionsAtClientPoint(event.clientX, event.clientY);
@@ -24688,14 +25174,27 @@ function smartNodeFocusBounds(nodeId){
     const node = nodes.find(item => item.id === nodeId);
     if(!node) return null;
     let bounds = nodeRect(node);
-    const nodeEl = world.querySelector(`.image-node[data-id="${CSS.escape(nodeId)}"]`);
+    const nodeEl = canvasNodeElements.get(nodeId);
+    let above=0, below=0;
     const scale = safeScale(viewport.scale);
+    if(nodeEl) CanvasNodeView.layoutOverlays(world,scale,shell.clientWidth,{elements:[nodeEl]});
     const shellRect = shell.getBoundingClientRect();
     const includeElement = element => {
         if(!element || !world.contains(element)) return;
         const style = getComputedStyle(element);
         const rect = element.getBoundingClientRect();
         if(style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity || 1) <= 0.01 || rect.width < 1 || rect.height < 1) return;
+        // Screen-space controls do not grow with the node. Converting their
+        // size to world units in overview makes a second focus give a different fit.
+        if(element.matches('.creation-node > .node-head')){
+            const actions=element.querySelector('.node-actions');
+            above=30+(actions?.offsetHeight ? actions.offsetHeight+10 : 0);
+            return;
+        }
+        if(element===composer && element.classList.contains('screen-ui')){
+            below=14+element.offsetHeight;
+            return;
+        }
         const candidate = {
             x:(rect.left - shellRect.left - viewport.x) / scale,
             y:(rect.top - shellRect.top - viewport.y) / scale,
@@ -24711,44 +25210,50 @@ function smartNodeFocusBounds(nodeId){
     includeElement(nodeEl);
     nodeEl?.querySelectorAll('.node-head,.smart-node-floating-menu,.smart-popover,.model-popover,.capability-param-popover,[role="dialog"]').forEach(includeElement);
     document.querySelectorAll(`[data-smart-node-id="${CSS.escape(nodeId)}"]`).forEach(includeElement);
-    return bounds;
+    return {...bounds,above,below};
 }
 function focusSmartNodeInViewport(nodeId, options={}){
+    // If a wheel batch is pending, use the same transform for DOM measurements
+    // and world coordinates. Never animate from a stale CSS transition target.
+    if(wheelZoomTimer) applyViewportTransform();
     const bounds = smartNodeFocusBounds(nodeId);
     if(!bounds) return false;
+    zoomPreviewState=null;
+    shell.classList.remove('zoom-preview');
     const horizontalReserve = Math.min(180, Math.max(96, shell.clientWidth * 0.14));
     const verticalReserve = Math.min(170, Math.max(110, shell.clientHeight * 0.16));
     const availableW = Math.max(320, shell.clientWidth - horizontalReserve);
     const visibleHeight = Math.max(200, shell.clientHeight - Number(options.bottomInset || 0));
-    const availableH = Math.max(180, visibleHeight - verticalReserve);
+    const below=Math.min(bounds.below,Math.max(0,visibleHeight-bounds.above-160));
+    const availableH = Math.max(80, visibleHeight - Math.max(verticalReserve,bounds.above+below+28));
     const fitScale = Math.min(1.4, availableW / Math.max(1, bounds.width), availableH / Math.max(1, bounds.height));
-    const targetScale = Math.max(0.35, safeScale(fitScale));
-    viewport.scale = targetScale;
-    viewport.x = shell.clientWidth / 2 - (bounds.x + bounds.width / 2) * targetScale;
-    viewport.y = visibleHeight / 2 - (bounds.y + bounds.height / 2) * targetScale;
-    clearTimeout(smartFocusTransitionTimer);
-    shell.classList.remove('smart-focus-transition');
-    void world.offsetWidth;
-    shell.classList.add('smart-focus-transition');
-    applyViewport();
-    smartFocusTransitionTimer = setTimeout(() => {
-        shell.classList.remove('smart-focus-transition');
-        smartFocusTransitionTimer = 0;
-    }, 380);
-    scheduleSave();
+    const targetScale = safeScale(fitScale);
+    const target={
+        scale:targetScale,
+        x:shell.clientWidth/2-(bounds.x+bounds.width/2)*targetScale,
+        y:(visibleHeight+bounds.above-below)/2-(bounds.y+bounds.height/2)*targetScale
+    };
+    clearTimeout(wheelZoomTimer);
+    wheelZoomTimer=0;
+    clearTimeout(smartImageResolutionSyncTimer);
+    clearTimeout(smartSelectedHighResTimer);
+    ++smartSelectedHighResSeq;
+    focusMotion={start:{...viewport},target,at:performance.now()};
+    if(!viewportFrame) viewportFrame=requestAnimationFrame(drawViewportFrame);
     return true;
 }
 function handleSmartNodeShiftDoubleClick(event){
     if(!event.shiftKey) return;
-    if(Date.now() - lastShiftConnectionDragAt < 500) return;
     const nodeEl = event.target?.closest?.('.image-node');
     const ownedOverlay = event.target?.closest?.('[data-smart-node-id]');
     const nodeId = nodeEl?.dataset?.id || ownedOverlay?.dataset?.smartNodeId || '';
     if(!nodeId || (!nodeEl && !nodes.some(node => node.id === nodeId))) return;
-    if(!nodeId) return;
     event.preventDefault();
     event.stopPropagation();
     event.stopImmediatePropagation();
+    if(Date.now() - lastShiftConnectionDragAt < 500) return;
+    // A native dblclick can follow the same pair already handled on mouseup.
+    if(shiftFocusClick?.id===nodeId && Date.now()-shiftFocusClick.at<500) return;
     focusSmartNodeInViewport(nodeId);
 }
 world.addEventListener('dblclick', handleSmartNodeShiftDoubleClick, true);
@@ -25555,7 +26060,7 @@ function savePromptDraftForCurrent(){
     }
     subject.promptDraftHtml = promptInput.innerHTML;
     subject.promptDraftText = promptPlainText();
-    subject.runSettings = cloneSmartSettings(settings);
+    if(!unchangedImageSettingsView(subject)) subject.runSettings = cloneSmartSettings(settings);
 }
 function setPromptDraftForNode(node, text){
     if(!isSmartRunnableNode(node)) return;
@@ -25582,18 +26087,19 @@ function loadPromptDraft(subject){
         setPromptText('');
     }
 }
-function positionComposerForNode(node){
+function positionComposerForNode(node,size){
     if(!node || !composer || !shell) return;
     const rect = nodeRect(node);
     const scale = safeScale(viewport.scale);
     // Only the canvas artwork follows the full zoom range.
     const uiScale = Math.max(.8, Math.min(1, scale / .36));
-    const width = Math.min(node.type === SMART_NODE_TYPES.aiApp ? 620 : 820, (shell.clientWidth - 28) / uiScale);
+    const availableWidth=size?.width ?? shell.clientWidth;
+    const width = Math.min(node.type === SMART_NODE_TYPES.aiApp ? 620 : 820, (availableWidth - 28) / uiScale);
     const screenWidth = width * uiScale;
     const center = viewport.x + (rect.x + rect.width / 2) * scale;
-    const left = Math.max(14, Math.min(center - screenWidth / 2, shell.clientWidth - screenWidth - 14));
+    const left = Math.max(14, Math.min(center - screenWidth / 2, availableWidth - screenWidth - 14));
     const bottom = viewport.y + (rect.y + rect.height) * scale;
-    const room = (shell.clientHeight - bottom - 28) / uiScale;
+    const room = ((size?.height ?? shell.clientHeight) - bottom - 28) / uiScale;
     composer.classList.add('screen-ui');
     composer.classList.remove('composer-side','composer-above');
     composer.style.width = width + 'px';
@@ -25684,6 +26190,8 @@ function updateComposer(){
     const hasPromptInput = promptInputNodesFor(node).length > 0;
     if(switchedNode){
         settings = smartSettingsForNode(subject);
+        imageSettingsView = subject.creationId && subject.type === SMART_NODE_TYPES.imageGenerator
+            ? {subject, value:JSON.stringify(settings)} : null;
         // 节点参数面板属于当前节点。切换节点时同步重绘，避免旧 picker 在
         // 延迟刷新窗口内仍可点选并把上一节点的 leaf 应用到新节点。
         capabilityPickerDrafts.delete(String(subject.id||''));
@@ -26707,9 +27215,25 @@ function addConnection(fromId, toId, kind='flow', options={}){
 function connectInputNode(fromId, toId, options={}){
     const from = nodes.find(n => n.id === fromId);
     const to = nodes.find(n => n.id === toId);
-    if(!from || !to || from.id === to.id) return false;
+    if(!from || !to || from.id === to.id || from.type === SMART_NODE_TYPES.imageCompare) return false;
     if(isHypitOutputNode(to))return connectInputToHypitOutput(fromId,toId,options);
     if(to.type === SMART_NODE_TYPES.imageCompare && !options?.imageCompareResolved) return connectImageCompareInput(fromId, toId, options);
+    const kind = SMART_NODE_CONTRACT.connectionKindForNodes(from, to);
+    if(kind === 'input' && SMART_NODE_CONTRACT.wouldCreateInputCycle(canvas.connections, fromId, toId)){
+        toast(capabilityUiText('这条线会让节点循环引用，已保留原连接。','This connection would create a cycle. Existing inputs are unchanged.'), {tone:'error'});
+        return false;
+    }
+    if(SMART_NODE_CONTRACT.isToolNode(to)){
+        const images = runningHubSourceRefs(from, options).filter(item => mediaKindForItem(item) === 'image' && item.url);
+        if(!images.length){
+            toast(capabilityUiText('请连接已有图片的节点或指定图片结果。','Connect an available image or select an image result.'), {tone:'error'});
+            return false;
+        }
+        if(to.type === SMART_NODE_TYPES.angleControl && upstreamConnectionsForKinds(to, ['input','flow']).length){
+            toast(capabilityUiText('角度控制只使用一张图，请先断开原图。','Angle control uses one image. Disconnect the current image first.'));
+            return false;
+        }
+    }
     const hypitDynamicAppInput=isSettingsCanvasMode&&to.type===SMART_NODE_TYPES.aiApp&&!isHypitOutputNode(from)&&!isHistoryGroupNode(from);
     if(!hypitDynamicAppInput&&!SMART_NODE_CONTRACT.canConnectNodes(from, to)) return false;
     if(to.type === 'smart-loop'){
@@ -26724,7 +27248,15 @@ function connectInputNode(fromId, toId, options={}){
         const canPrompt = Boolean(to.showPrompt) && looksPrompt;
         if(!canImage && !canPrompt) return false;
     }
-    const kind = SMART_NODE_CONTRACT.connectionKindForNodes(from, to);
+    if(kind === 'input' && to.type === SMART_NODE_TYPES.aiApp && options.targetFieldKey){
+        const occupied = (canvas.connections || []).filter(edge => edge.to === toId &&
+            SMART_NODE_CONTRACT.isWorkflowConnection(edge) && connectionTargetFieldKey(edge) === options.targetFieldKey);
+        if(occupied.some(edge => edge !== options.replaceInput)) return false;
+        if(occupied.length){
+            canvas.connections = canvas.connections.filter(edge => edge !== options.replaceInput);
+            forgetDetachedInput(to, options.replaceInput);
+        }
+    }
     if(kind === 'input') to.inputNodeIds = Array.from(new Set([...(to.inputNodeIds || []), from.id]));
     addConnection(from.id, to.id, kind, options);
     if(kind === 'input' && isSmartDirectorNode(to)){
@@ -26929,7 +27461,10 @@ function outputImagesForConnection(connection, consume=false, ctx=smartLoopConte
     if(!source) return [];
     const connectionIndex = (canvas?.connections || []).indexOf(connection);
     const sourceMediaKey = connectionSourceMediaKey(connection);
-    const select = items => (items || []).filter((item, index) => !sourceMediaKey || SMART_NODE_CONTRACT.mediaReferenceKey(item, index) === sourceMediaKey);
+    const sourceResultId = connectionSourceResultId(connection);
+    const select = items => (items || []).filter((item, index) =>
+        (!sourceResultId || String(item.resultId || item.result_id || '') === sourceResultId)
+        && (!sourceMediaKey || SMART_NODE_CONTRACT.matchesConnectionMedia(connection, item, index)));
     const annotate = items => select(items).map(item => ({
         ...item,
         inputSourceNodeId:connection.from,
@@ -26940,8 +27475,9 @@ function outputImagesForConnection(connection, consume=false, ctx=smartLoopConte
     if(isSmartResultGroupNode(source)){
         return annotate(SMART_NODE_CONTRACT.resultGroupMediaForConnection(source, connection, id => nodes.find(item => item.id === id)).filter(hasMentionReferenceContent));
     }
-    if(connection.sourceVersionId) return annotate(CanvasCreation.references(source, connection).map((item,index)=>({
-        ...item,nodeId:item.nodeId||source.id,imageIndex:item.imageIndex??index
+    const sourceVersionId = connection.sourceVersionId || connection.source_version_id;
+    if(sourceVersionId) return annotate(CanvasCreation.references(source, {...connection, sourceVersionId}).map((item,index)=>({
+        ...item,nodeId:item.nodeId||source.id,imageIndex:item.imageIndex??index,inputSourceVersionId:sourceVersionId
     })));
     return annotate(outputImagesForNode(source, consume, ctx));
 }
@@ -31475,7 +32011,7 @@ function finishSelection(event){
     selectionJustFinished = true;
     shell.focus({preventScroll:true});
     selectionBox.style.display = 'none';
-    render();
+    refreshCanvasSelection();
     setTimeout(() => { selectionJustFinished = false; }, 0);
 }
 function groupSelectedNodes(){
@@ -31803,7 +32339,41 @@ function setSpaceCanvasPanReady(ready){
 }
 function isSpaceCanvasPanTarget(target){
     const element = target?.nodeType === 1 ? target : target?.parentElement;
-    return Boolean(element && document.body.contains(element));
+    return Boolean(element && document.body.contains(element) && !isSettingsOutputControl(element));
+}
+function startCanvasPan(event,spacePan=false){
+    didPan=false;
+    focusMotion=null;
+    lastMouseWorld=screenToWorld(event);
+    panState={button:event.button,startX:event.clientX,startY:event.clientY,
+        ox:viewport.x,oy:viewport.y,spacePan};
+    clearTimeout(smartImageResolutionSyncTimer);
+    clearTimeout(smartSelectedHighResTimer);
+    ++smartSelectedHighResSeq;
+}
+function moveCanvasPan(event){
+    const dx=event.clientX-panState.startX, dy=event.clientY-panState.startY;
+    if(!didPan && Math.abs(dx)+Math.abs(dy)>3){
+        // Preserve the original click target (including SVG connection paths)
+        // until this is a drag, not a click or a double click.
+        didPan=true;
+        shell.classList.add('panning');
+    }
+    const x=panState.ox+dx, y=panState.oy+dy;
+    if(viewport.x===x && viewport.y===y) return;
+    viewport.x=x;
+    viewport.y=y;
+    applyViewport();
+}
+function endCanvasPan(event){
+    if(event && event.type!=='pointercancel') moveCanvasPan(event);
+    const moved=viewport.x!==panState.ox || viewport.y!==panState.oy;
+    panState=null;
+    shell.classList.remove('panning','space-panning');
+    // Flush the last sample even when release precedes the queued frame.
+    applyViewport();
+    if(moved) scheduleViewportSave();
+    setTimeout(()=>{if(!panState) didPan=false;},0);
 }
 function beginSpaceCanvasPan(event){
     if(!isSpacePanKeyDown || event.button !== 0 || !isSpaceCanvasPanTarget(event.target)) return false;
@@ -31811,19 +32381,11 @@ function beginSpaceCanvasPan(event){
     event.stopPropagation();
     event.stopImmediatePropagation?.();
     if(panState?.spacePan) return true;
-    didPan = false;
-    panState = {
-        button:0,
-        startX:event.clientX,
-        startY:event.clientY,
-        ox:viewport.x,
-        oy:viewport.y,
-        spacePan:true
-    };
+    startCanvasPan(event,true);
     spacePanClickGuard = true;
     spacePanGestureToken += 1;
     shell.classList.remove('space-pan-ready');
-    shell.classList.add('panning', 'space-panning');
+    shell.classList.add('panning','space-panning');
     return true;
 }
 function moveSpaceCanvasPan(event){
@@ -31831,12 +32393,7 @@ function moveSpaceCanvasPan(event){
     event.preventDefault();
     event.stopPropagation();
     event.stopImmediatePropagation?.();
-    const dx = event.clientX - panState.startX;
-    const dy = event.clientY - panState.startY;
-    if(Math.abs(dx) + Math.abs(dy) > 3) didPan = true;
-    viewport.x = panState.ox + dx;
-    viewport.y = panState.oy + dy;
-    applyViewport();
+    moveCanvasPan(event);
     return true;
 }
 function scheduleSpacePanClickGuardRelease(){
@@ -31857,16 +32414,13 @@ function finishSpaceCanvasPan(event){
     event.preventDefault();
     event.stopPropagation();
     event.stopImmediatePropagation?.();
-    panState = null;
-    shell.classList.remove('panning', 'space-panning');
+    endCanvasPan(event);
     if(event.type === 'pointercancel'){
         spacePanClickGuard = false;
     } else {
         if(isSpacePanKeyDown) shell.classList.add('space-pan-ready');
         scheduleSpacePanClickGuardRelease();
     }
-    scheduleSave();
-    setTimeout(() => { didPan = false; }, 0);
     return true;
 }
 function suppressSpaceCanvasPanClick(event){
@@ -31877,6 +32431,11 @@ function suppressSpaceCanvasPanClick(event){
     spacePanClickGuard = false;
     return true;
 }
+shell.addEventListener('pointerdown',()=>{
+    if(!focusMotion) return;
+    applyViewport();
+    scheduleViewportSave();
+},true);
 window.addEventListener('pointerdown', beginSpaceCanvasPan, true);
 window.addEventListener('mousedown', beginSpaceCanvasPan, true);
 window.addEventListener('pointermove', moveSpaceCanvasPan, true);
@@ -31886,14 +32445,27 @@ window.addEventListener('pointercancel', finishSpaceCanvasPan, true);
 window.addEventListener('mouseup', finishSpaceCanvasPan, true);
 window.addEventListener('click', suppressSpaceCanvasPanClick, true);
 shell.addEventListener('mousedown', e => {
-    if(!zoomPreviewState) return;
+    if(!zoomPreviewState || isSettingsOutputControl(e.target) || e.shiftKey) return;
     if(e.button !== 0) return;
     if(e.target.closest('.composer,.smart-back,.asset-panel,.asset-toggle,.smart-log-toggle,.smart-shortcut-toggle,.smart-workflow-toggle,.log-modal,.shortcut-modal,.image-edit-modal,.create-menu,.smart-minimap')) return;
     e.preventDefault();
     e.stopPropagation();
 }, true);
 shell.addEventListener('click', e => {
-    if(!zoomPreviewState) return;
+    // A mouse drag can end in a native click on the shell. Don't let it
+    // dismiss open editors or bubble to document-wide outside-click handlers.
+    if(didPan){
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+    }
+    if(e.button===0 && e.shiftKey && (shiftNodeClickCandidate || shiftFocusClick || Date.now()-lastShiftConnectionDragAt<500)
+        && e.target.closest('.image-node,[data-smart-node-id]')){
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+    }
+    if(!zoomPreviewState || isSettingsOutputControl(e.target)) return;
     if(e.button !== 0) return;
     if(e.target.closest('.composer,.smart-back,.asset-panel,.asset-toggle,.smart-log-toggle,.smart-shortcut-toggle,.smart-workflow-toggle,.log-modal,.shortcut-modal,.image-edit-modal,.create-menu,.smart-minimap')) return;
     e.preventDefault();
@@ -31931,9 +32503,7 @@ shell.onmousedown = e => {
     }
     if(e.button !== 0 && e.button !== 1) return;
     e.preventDefault();
-    didPan = false;
-    panState = {button:e.button, startX:e.clientX, startY:e.clientY, ox:viewport.x, oy:viewport.y};
-    shell.classList.add('panning');
+    startCanvasPan(e);
 };
 shell.oncontextmenu = e => {
     if(e.shiftKey||portDragState?.kind==='story'){e.preventDefault();e.stopPropagation();return;}
@@ -31958,6 +32528,7 @@ shell.oncontextmenu = e => {
     openCreateMenu(e);
 };
 shell.ondblclick = e => {
+    if(e.shiftKey) return;
     // Toolbar buttons must consume rapid repeated clicks themselves; otherwise
     // the second click bubbles to the canvas and opens the node creation menu.
     if(didPan || e.target.closest('.image-node,.composer,.smart-back,.asset-panel,.asset-toggle,.smart-production-toggle,.smart-agent-toggle,.smart-price-toggle,.smart-log-toggle,.smart-shortcut-toggle,.smart-workflow-toggle,.log-modal,.shortcut-modal,.image-edit-modal,.create-menu')) return;
@@ -31975,9 +32546,14 @@ shell.onclick = e => {
     }
     closeCreateMenu();
     clearSelection();
-    render();
+    refreshCanvasSelection();
 };
+mapOverview?.addEventListener('click', event => {
+    event.stopPropagation();
+    toggleZoomPreview();
+});
 minimap?.addEventListener('mousedown', e => {
+    if(e.target.closest('.map-controls')) return;
     if(e.button !== 0) return;
     if(e.target.closest?.('#smartArrangeBtn')) return;
     e.preventDefault();
@@ -31993,6 +32569,11 @@ smartArrangeBtn?.addEventListener('click', e => {
 });
 function updatePortDragFromPointer(e){
     if(!portDragState) return false;
+    if(!portDragState.moved && portDragState.startX!==undefined){
+        if(Math.hypot(e.clientX-portDragState.startX,e.clientY-portDragState.startY)<5) return false;
+        shell.classList.add('port-dragging');
+        capturePendingUndo();
+    }
     const p = screenToWorld(e);
     portDragState.currentWorld = p;
     portDragState.moved = true;
@@ -32012,21 +32593,24 @@ function updatePortDragFromPointer(e){
     return true;
 }
 function beginShiftConnectionFromPointer(event){
+    shiftFocusClick=null;
+    const previous = shiftNodeClickCandidate;
+    shiftNodeClickCandidate=null;
     if(![0,2].includes(event.button) || !event.shiftKey) return false;
+    if(isSettingsOutputControl(event.target)) return false;
     if(event.button===0&&event.target?.closest?.('.node-port')) return false;
     if(event.target?.closest?.('.input-thumb[data-input-ref-swappable="1"]')) return false;
     const hit = connectionNodeHitAtPoint(event.clientX, event.clientY, event.target);
     if(!hit.nodeId) return false;
-    const previous = shiftNodeClickCandidate;
-    const isDoubleClick = previous
+    const isDoubleClick = event.button===0 && previous
         && previous.nodeId === hit.nodeId
-        && Date.now() - previous.at <= 420
+        && (event.detail===2 || Date.now() - previous.at <= SHIFT_DOUBLE_CLICK_MS)
         && Math.hypot(event.clientX - previous.x, event.clientY - previous.y) <= 10;
-    shiftNodeClickCandidate = null;
     const started = beginNodeConnectionDrag(event, hit.nodeId);
     if(started && portDragState){
         portDragState.kind = event.button===2?'story':'input';
         portDragState.shiftNodeClick = event.button===0;
+        if(portDragState.shiftNodeClick) portDragState.shiftPressAt=Date.now();
         portDragState.shiftNodeDoubleClick = Boolean(isDoubleClick);
     }
     return started;
@@ -32041,20 +32625,23 @@ function handlePortDragPointerMove(e){
 function finishPortDragPointer(e){
     if(!portDragState) return false;
     const drag = portDragState;
+    if(drag.startX!==undefined && !drag.moved) updatePortDragFromPointer(e);
     portDragState = null;
-    shell.classList.remove('port-dragging');
-    clearPortDragVisual();
     if(drag.shiftNodeDoubleClick && !drag.moved){
         shiftNodeClickCandidate = null;
-        discardPendingUndo();
+        shiftFocusClick={id:drag.fromId,at:Date.now()};
         closeCreateMenu();
-        suppressNodeClickUntil = Date.now() + 420;
         focusSmartNodeInViewport(drag.fromId);
         return true;
     }
     if(drag.shiftNodeClick && !drag.moved){
         shiftNodeClickCandidate = {nodeId:drag.fromId, at:Date.now(), x:e.clientX, y:e.clientY};
-    } else if(drag.shiftNodeClick){
+        return true;
+    }
+    if(drag.startX!==undefined && !drag.moved) return true;
+    shell.classList.remove('port-dragging');
+    clearPortDragVisual();
+    if(drag.shiftNodeClick){
         shiftNodeClickCandidate = null;
         lastShiftConnectionDragAt = Date.now();
     }
@@ -32063,7 +32650,20 @@ function finishPortDragPointer(e){
 }
 window.addEventListener('mousemove', handlePortDragPointerMove, true);
 window.addEventListener('mouseup', finishPortDragPointer, true);
+// Keep a background drag alive over text previews and controls that consume
+// mouse events. Space panning has already consumed its own events in capture.
+window.addEventListener('mousemove',event=>{
+    if(!panState) return;
+    event.preventDefault();
+    event.stopPropagation();
+    moveCanvasPan(event);
+},true);
+window.addEventListener('mouseup',event=>{
+    if(!panState || event.button!==panState.button) return;
+    endCanvasPan(event);
+},true);
 window.onmousemove = e => {
+    if(panState) return;
     lastMouseWorld = screenToWorld(e);
     if(smartMinimapDrag){
         e.preventDefault();
@@ -32077,8 +32677,7 @@ window.onmousemove = e => {
         return;
     }
     if(portDragState){
-        e.preventDefault();
-        updatePortDragFromPointer(e);
+        // Already processed by the capture listener, including tiny movements.
         return;
     }
     if(promptResizeState){
@@ -32235,26 +32834,25 @@ window.onmousemove = e => {
         if(thumbDragState.detached) thumbDragState = null;
         else return;
     }
-    if(panState){
-        const dx = e.clientX - panState.startX;
-        const dy = e.clientY - panState.startY;
-        if(Math.abs(dx) + Math.abs(dy) > 3) didPan = true;
-        viewport.x = panState.ox + dx;
-        viewport.y = panState.oy + dy;
-        applyViewport();
-        return;
-    }
     if(!dragState) return;
+    if(dragState.begin){
+        if(Math.hypot(e.clientX-dragState.startX,e.clientY-dragState.startY)<2) return;
+        dragState.begin();
+        if(!dragState) return;
+    }
     const node = nodes.find(n => n.id === dragState.id);
     if(!node) return;
     const moveDx = (e.clientX - dragState.startX) / viewport.scale;
     const moveDy = (e.clientY - dragState.startY) / viewport.scale;
-    (dragState.group || [{id:dragState.id, ox:dragState.ox, oy:dragState.oy}]).forEach(item => {
-        const n = nodes.find(x => x.id === item.id);
-        if(!n) return;
+    const draggedNodes = [];
+    const byId = dragState.group?.length > 1 ? new Map(nodes.map(n=>[n.id,n])) : null;
+    for(const item of dragState.group || [dragState]){
+        const n = byId ? byId.get(item.id) : node;
+        if(!n) continue;
         n.x = item.ox + moveDx;
         n.y = item.oy + moveDy;
-    });
+        draggedNodes.push(n);
+    }
     if(assetLibraryOpen){
         const hit = document.elementFromPoint(e.clientX, e.clientY);
         if(hit && assetPanel?.contains(hit)){
@@ -32265,20 +32863,18 @@ window.onmousemove = e => {
         }
         setAssetDragOver(false);
     }
-    const draggedRect = nodeRect(node);
+    const draggedRect = dragState.ctrlGroup ? nodeRect(node) : null;
     const rawTarget = dragState.ctrlGroup
         ? (['smart-prompt','smart-loop'].includes(node.type)
             ? dragConnectTargetFor(node, screenToWorld(e))
             : rectOverlapNode(node.id, draggedRect.x, draggedRect.y, draggedRect.width, draggedRect.height, dragState.groupIds))
         : null;
     const target = isSmartGroupNode(rawTarget) ? null : rawTarget;
-    setDropHighlight(target?.id || '');
-    moveNodeElementsDuringDrag();
-    const draggedNodes = (dragState.group || [{id:dragState.id}]).map(item => nodes.find(n => n.id === item.id)).filter(Boolean);
+    if(dragState.ctrlGroup) setDropHighlight(target?.id || '');
+    moveNodeElementsDuringDrag(draggedNodes);
     const previewGroup = smartGroupTargetForDraggedNode(node);
     updateSmartGroupDropPreview(previewGroup, draggedNodes);
     updateLoopInsertPreview();
-    if(target) setDropHighlight(target.id);
 };
 window.onmouseup = e => {
     document.body.classList.remove('smart-node-drag');
@@ -32345,21 +32941,15 @@ window.onmouseup = e => {
         if(!thumbDragState.detached) discardPendingUndo();
         thumbDragState = null;
     }
-    if(panState) {
-        const wasSpacePan = Boolean(panState.spacePan);
-        panState = null;
-        shell.classList.remove('panning', 'space-panning');
-        if(wasSpacePan && isSpacePanKeyDown) shell.classList.add('space-pan-ready');
-        scheduleSave();
-        setTimeout(() => { didPan = false; }, 0);
-    }
     if(smartMinimapDrag){
         smartMinimapDrag = false;
+        applyViewport();
     }
     if(dragState){
+        if(dragState.begin){ dragState=null; return; }
         const draggedNode = nodes.find(n => n.id === dragState.id);
         let stateChanged = Boolean(dragState.altDuplicated);
-        const hit = document.elementFromPoint(e.clientX, e.clientY);
+        const hit = assetLibraryOpen && document.elementFromPoint(e.clientX, e.clientY);
         const droppedOnAssetPanel = assetLibraryOpen && hit && assetPanel?.contains(hit);
         if(droppedOnAssetPanel && draggedNode && (draggedNode.images || []).length){
             const imagesToSave = (draggedNode.images || []).filter(img => img?.url);
@@ -32382,8 +32972,8 @@ window.onmouseup = e => {
         const insertHit = draggedNode?.type === 'smart-loop' && dragState.ctrlGroup && (dragState.group || []).length <= 1
             ? insertionConnectionForNode(draggedNode)
             : null;
-        const draggedRect = draggedNode ? nodeRect(draggedNode) : null;
-        const groupTarget = draggedNode && (dragState.group || []).length <= 1 && draggedRect
+        const draggedRect = dragState.ctrlGroup && draggedNode ? nodeRect(draggedNode) : null;
+        const groupTarget = dragState.ctrlGroup && draggedNode && (dragState.group || []).length <= 1 && draggedRect
             ? rectOverlapNode(draggedNode.id, draggedRect.x, draggedRect.y, draggedRect.width, draggedRect.height, dragState.groupIds)
             : null;
         // 拖入分组：单个节点、多选（批量拖入）或整个分组（其成员会并入目标分组）都允许并入主分组下的目标分组。
@@ -32423,64 +33013,65 @@ window.onmouseup = e => {
             restoreDraggedNodePosition();
             if(selectedId === draggedNode.id) selectedId = '';
             render();
-        } else if(draggedNode && (dragState.group || []).length <= 1){
-            const r = nodeRect(draggedNode);
-            const target = rectOverlapNode(draggedNode.id, r.x, r.y, r.width, r.height, dragState.groupIds);
-            if(target && isSmartGroupNode(target)){
-                if((dragState.group || []).some(item => {
-                    const n = nodes.find(x => x.id === item.id);
-                    return n && (Math.abs((Number(n.x) || 0) - item.ox) > 1 || Math.abs((Number(n.y) || 0) - item.oy) > 1);
-                })) stateChanged = true;
-            } else if(target && dragState.ctrlGroup && !isSmartGroupNode(target) && canAutoConnectDraggedNode(draggedNode, target)){
-                stateChanged = true;
-                connectInputNode(draggedNode.id, target.id);
-                if(!dragState.thumbDetached) restoreDraggedNodePosition();
-                if(selectedId === draggedNode.id) selectedId = '';
-                render();
-            } else if((dragState.group || []).some(item => {
-                const n = nodes.find(x => x.id === item.id);
-                return n && (Math.abs((Number(n.x) || 0) - item.ox) > 1 || Math.abs((Number(n.y) || 0) - item.oy) > 1);
-            })){
-                stateChanged = true;
-            }
-        } else if((dragState.group || []).some(item => {
+        } else if(groupTarget && !isSmartGroupNode(groupTarget) && canAutoConnectDraggedNode(draggedNode, groupTarget)){
+            stateChanged = true;
+            connectInputNode(draggedNode.id, groupTarget.id);
+            if(!dragState.thumbDetached) restoreDraggedNodePosition();
+            if(selectedId === draggedNode.id) selectedId = '';
+            render();
+        } else if((dragState.group || [dragState]).some(item => {
             const n = nodes.find(x => x.id === item.id);
-            return n && (Math.abs((Number(n.x) || 0) - item.ox) > 1 || Math.abs((Number(n.y) || 0) - item.oy) > 1);
-        }) || (draggedNode && (Math.abs((draggedNode.x || 0) - dragState.ox) > 1 || Math.abs((draggedNode.y || 0) - dragState.oy) > 1))){
+            return n && (Math.abs((Number(n.x)||0)-item.ox)>1 || Math.abs((Number(n.y)||0)-item.oy)>1);
+        })){
             stateChanged = true;
         }
         if(dragState.thumbDetached) stateChanged = true;
         // 拖出（没落到任何分组上）：普通节点退出所在分组；子分组退出时把它并入过的成员从主分组里撤掉。
         if(!smartGroupTarget){
-            draggedNodes.forEach(member => {
-                if(pruneSmartGroupMembershipsForNode(member)) stateChanged = true;
-            });
-            if(stateChanged) render();
+            let membershipChanged = false;
+            for(const member of draggedNodes){
+                if(pruneSmartGroupMembershipsForNode(member)) membershipChanged = true;
+            }
+            if(membershipChanged){
+                stateChanged = true;
+                render();
+            }
         }
         if(stateChanged) commitPendingUndo();
         else discardPendingUndo();
         if(stateChanged || dragState.thumbDetached) suppressNodeClickUntil = Date.now() + 180;
         clearDropHighlight();
         clearSmartGroupDropPreview();
+        if(loopInsertPreview) scheduleConnectionLayerRefresh();
         loopInsertPreview = null;
+        const movedElements = (dragState.group || [dragState]).map(item=>canvasNodeElements.get(item.id)).filter(Boolean);
+        for(const el of movedElements) el.classList.remove('dragging');
         dragState = null;
-        scheduleSave();
-        scheduleConnectionLayerRefresh();
+        if(stateChanged){
+            CanvasNodeView.layoutOverlays(world,viewport.scale,shell.clientWidth,{elements:movedElements,selectedOnly:true});
+            scheduleSave();
+        }
     }
 };
 shell.addEventListener('wheel', e => {
     if(e.target.closest('.composer,.smart-back,.image-edit-modal,.asset-panel,.asset-toggle,.smart-log-toggle,.smart-shortcut-toggle,.smart-price-toggle,.smart-workflow-toggle,.workflow-transfer-panel,.price-comparison-panel,.log-modal,.shortcut-modal,.prompt-node-segments,.prompt-node-text,.prompt-node-llm,.smart-group-list,.minimax-library-list,.minimax-ref-track,[data-thumb-scroll],.media-text-preview,.media-text-inline-editor')) return;
     e.preventDefault();
-    const rect = shell.getBoundingClientRect();
+    if(!e.deltaY) return;
+    const rect = wheelShellRect ||= shell.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     const before = {x:(sx - viewport.x) / viewport.scale, y:(sy - viewport.y) / viewport.scale};
     const factor = Math.exp(-e.deltaY * 0.001);
+    const oldX=viewport.x, oldY=viewport.y;
     viewport.scale = safeScale(viewport.scale * factor);
     viewport.x = sx - before.x * viewport.scale;
     viewport.y = sy - before.y * viewport.scale;
-    applyViewport();
-    scheduleSave();
+    if(panState){
+        panState.ox+=viewport.x-oldX;
+        panState.oy+=viewport.y-oldY;
+    }
+    applyViewport({wheel:true});
+    scheduleViewportSave();
 }, {passive:false});
 shell.ondragover = e => setSmartDropCopyEffect(e, true);
 document.addEventListener('dragover', e => {
@@ -32522,8 +33113,16 @@ window.addEventListener('blur', invalidateCanvasNodeClipboardOnFocusLoss);
 document.addEventListener('visibilitychange', () => {
     if(document.visibilityState === 'hidden') invalidateCanvasNodeClipboardOnFocusLoss();
 });
+function canvasAcceptsShortcut(event){
+    const target=event.target;
+    if(event.defaultPrevented || isEditableTarget(event.target) || event.isComposing || event.keyCode===229) return false;
+    if(target!==document.body && target!==window && target!==document && !shell.contains(target)) return false;
+    if(target.closest?.('[role="dialog"],dialog,.modal,.asset-panel,.create-menu,.shortcut-modal,.log-modal')) return false;
+    return !imageEditModal.classList.contains('open') &&
+        !document.querySelector('dialog[open],.smart-text-editor-modal.open,.generation-info-modal.open');
+}
 window.addEventListener('paste', e => {
-    if(isEditableTarget(e.target)) return;
+    if(!canvasAcceptsShortcut(e)) return;
     const intent = loadSmartClipboardIntent();
     const hasNodeClipboard = Boolean(nodeClipboard?.nodes?.length);
     // A canvas copy is an explicit in-app action. It wins over stale files that
@@ -32584,8 +33183,7 @@ window.addEventListener('paste', e => {
 });
 // 部分桌面浏览器将 Command+C 直接转成原生 copy 事件，仍沿用节点复制。
 window.addEventListener('copy', event => {
-    if(event.defaultPrevented || isEditableTarget(event.target) || window.getSelection()?.toString()) return;
-    if(document.querySelector('dialog[open]') || !selectedNodeIds().length) return;
+    if(!canvasAcceptsShortcut(event) || window.getSelection()?.toString() || !selectedNodeIds().length) return;
     event.preventDefault();
     const clipboard = copySelectedNodes();
     try {
@@ -32596,84 +33194,81 @@ window.addEventListener('copy', event => {
     } catch(_) {}
 });
 window.addEventListener('keydown', e => {
+    if(e.defaultPrevented || e.isComposing || e.keyCode===229) return;
+    if(imageEditModal.classList.contains('open')){
+        if(e.key==='Escape') closeImageEditor();
+        else if(imageEditMode==='preview' && !isEditableTarget(e.target) && ['ArrowLeft','ArrowRight'].includes(e.key)){
+            e.preventDefault();
+            const direction=e.key==='ArrowLeft' ? -1 : 1;
+            if(!seekPreviewVideoFrames(direction)) navigatePreviewImage(direction);
+        }
+        return;
+    }
     const key = String(e.key || '').toLowerCase();
-    if((e.code === 'Space' || e.key === ' ') && !e.ctrlKey && !e.metaKey && !e.altKey && !canvasTextEditableForTarget(e.target)){
+    const command = e.ctrlKey || e.metaKey;
+    if(!command && !e.altKey && key==='a' && assetLibraryOpen && e.target.closest?.('.asset-panel') && !isEditableTarget(e.target)){
+        e.preventDefault();
+        if(!e.repeat) toggleAssetLibrary(false);
+        return;
+    }
+    if(!canvasAcceptsShortcut(e) || e.altKey) return;
+    if(!command && (e.code === 'Space' || e.key === ' ') && !canvasTextEditableForTarget(e.target) && !isSettingsOutputControl(e.target)){
         e.preventDefault();
         setSpaceCanvasPanReady(true);
         return;
     }
-    if(key === 'r' && !isEditableTarget(e.target)) isRKeyDown = true;
-    if(imageEditModal.classList.contains('open') && imageEditMode === 'preview' && !isEditableTarget(e.target)){
-        if(e.key === 'ArrowLeft' || e.key === 'ArrowRight'){
-            e.preventDefault();
-            if(!seekPreviewVideoFrames(e.key === 'ArrowLeft' ? -1 : 1)){
-                navigatePreviewImage(e.key === 'ArrowLeft' ? -1 : 1);
-            }
-            return;
-        }
-    }
-    if(!e.ctrlKey && !e.metaKey && !e.altKey && !isEditableTarget(e.target)){
-        if(key === 'z'){
-            if(e.repeat) return;
-            e.preventDefault();
-            toggleZoomPreview();
-            return;
-        }
-        if(key === 'a'){
-            if(e.repeat) return;
-            e.preventDefault();
-            toggleAssetLibrary();
-            return;
-        }
-    }
-    if((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'c' && !isEditableTarget(e.target)){
+    if(!command && key==='r') isRKeyDown=true;
+    if(!command && (key==='z' || key==='a')){
         e.preventDefault();
-        copySelectedMediaToSystemClipboard();
+        if(!e.repeat){
+            if(key==='z') toggleZoomPreview();
+            else toggleAssetLibrary();
+        }
         return;
     }
-    if((e.ctrlKey || e.metaKey) && key === 'c' && !isEditableTarget(e.target)){
-        const selectionText = window.getSelection?.().toString() || '';
-        if(selectionText) return;
+    // Shift+C also works when the browser reserves Ctrl+Shift+C for DevTools.
+    if(e.shiftKey && key === 'c'){
+        e.preventDefault();
+        if(!e.repeat) copySelectedMediaToSystemClipboard();
+        return;
+    }
+    if(command && key==='c'){
+        if(window.getSelection?.().toString() || !selectedNodeIds().length) return;
         e.preventDefault();
         copySelectedNodes();
         return;
     }
-    if(e.key === 'Escape' && imageEditModal.classList.contains('open')){
-        closeImageEditor();
-        return;
-    }
-    if((e.ctrlKey || e.metaKey) && key === 'z' && !isEditableTarget(e.target)){
+    if(command && !e.shiftKey && key==='v' && nodeClipboard?.nodes?.length && loadSmartClipboardIntent()?.kind==='nodes'){
+        // The system clipboard may be empty. An internal node copy still has data.
         e.preventDefault();
-        performUndo();
+        if(!e.repeat) pasteNodes();
         return;
     }
-    const canvasShortcutTarget = !e.defaultPrevented && !e.isComposing && !isEditableTarget(e.target)
-        && (e.target === document.body || e.target === window || e.target === document || shell.contains(e.target))
-        && !e.target.closest?.('[role="dialog"],dialog,.modal,.asset-panel,.create-menu')
-        && !document.querySelector('dialog[open]') && !imageEditModal.classList.contains('open');
-    if(canvasShortcutTarget && (e.ctrlKey || e.metaKey) && key === 'a' && !e.shiftKey && !e.altKey){
+    if(command && key==='z'){
+        e.preventDefault();
+        if(e.shiftKey) performRedo();
+        else performUndo();
+        return;
+    }
+    if(command && key==='a' && !e.shiftKey){
         e.preventDefault();
         selectedIds = nodes.map(node => node.id);
         selectedId = selectedIds.length === 1 ? selectedIds[0] : '';
         selectedImage = {nodeId:'', index:-1};
         shell.focus({preventScroll:true});
-        render();
+        refreshCanvasSelection();
         return;
     }
-    if(canvasShortcutTarget && (e.key === 'Delete' || e.key === 'Backspace') && (selectedId || selectedIds.length)){
+    if((e.key==='Delete' || e.key==='Backspace') && (selectedId || selectedIds.length)){
         e.preventDefault();
         deleteCanvasNodes(selectedNodeIds());
         return;
     }
-    if((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'g' && !isEditableTarget(e.target)){
+    if(command && key==='g'){
         e.preventDefault();
-        const ids = selectedIds.length ? selectedIds.slice() : (selectedId ? [selectedId] : []);
-        const ok = ids.map(id => ungroupNode(id)).some(Boolean);
-        if(ok) return;
-    }
-    if((e.ctrlKey || e.metaKey) && key === 'g' && !e.shiftKey && !isEditableTarget(e.target)){
-        e.preventDefault();
-        groupSelectedNodes();
+        if(e.repeat) return;
+        if(e.shiftKey) selectedNodeIds().forEach(id=>ungroupNode(id));
+        else groupSelectedNodes();
     }
 });
 window.addEventListener('keyup', e => {
@@ -32686,10 +33281,10 @@ window.addEventListener('keyup', e => {
 window.addEventListener('blur', () => {
     isRKeyDown = false;
     setSpaceCanvasPanReady(false);
-    if(panState?.spacePan){
-        panState = null;
+    if(dragState?.begin) dragState=null;
+    if(panState){
+        endCanvasPan();
         spacePanClickGuard = false;
-        shell.classList.remove('panning', 'space-panning');
     }
     const state = captureCanvasEditableState(document.activeElement);
     if(state || canvasEditableWasActive){
@@ -33666,8 +34261,7 @@ window.addEventListener('resize', () => {
     syncRunCostLabels();
     if(cropState) syncImageEditOverflow();
     if(panoramaState.enabled) resizePanoramaViewer();
-    const active = activeComposerNode();
-    if(active && composer?.classList?.contains('open')) positionComposerForNode(active);
+    applyViewport();
 });
 try {
     const apiChannel = new BroadcastChannel('studio-api');

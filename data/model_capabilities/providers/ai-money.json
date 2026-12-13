@@ -3,7 +3,7 @@
   "provider_id": "ai-money",
   "provider_name": "laohu",
   "status": "maintained",
-  "updated_at": "2026-12-07",
+  "updated_at": "2026-12-11",
   "sources": [
     {
       "url": "https://api.lao-hu.com/v1/models",
@@ -3770,6 +3770,446 @@
         "media_type": "image",
         "min": 1,
         "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/image/generations"
+      }
+    },
+    {
+      "model_id": "laohu-image-nb-3",
+      "family_id": "ai-money-nano-banana",
+      "family_name": "Nano Banana",
+      "display_name": "laohu-image-nb-3",
+      "variant_id": "laohu-image-nb-3",
+      "variant_name": "laohu-image-nb-3",
+      "node_type": "image_generation",
+      "operation": "text_or_reference_to_image",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-11"
+        },
+        {
+          "url": "https://api.lao-hu.com/v1/models",
+          "kind": "official_catalog",
+          "checked_at": "2026-12-11"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1,
+          "min_chars": 1,
+          "max_chars": 10000
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 14
+        }
+      },
+      "parameters": {
+        "resolution": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "1K",
+            "2K",
+            "4K",
+            "8K"
+          ],
+          "default": "1K"
+        },
+        "aspect_ratio": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "1:1",
+            "1:4",
+            "1:8",
+            "2:3",
+            "3:2",
+            "3:4",
+            "4:1",
+            "4:3",
+            "4:5",
+            "5:4",
+            "8:1",
+            "9:16",
+            "16:9",
+            "21:9"
+          ],
+          "default": "1:1"
+        },
+        "count": {
+          "level": "optional",
+          "type": "integer",
+          "min": 1,
+          "max": 1,
+          "default": 1
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "resolution": "resolution",
+        "aspect_ratio": "aspect_ratio",
+        "count": "n"
+      },
+      "output": {
+        "media_type": "image",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/image/generations"
+      }
+    },
+    {
+      "model_id": "laohu-image-nb-3-lowprice",
+      "family_id": "ai-money-nano-banana",
+      "family_name": "Nano Banana",
+      "display_name": "laohu-image-nb-3-lowprice",
+      "variant_id": "laohu-image-nb-3-lowprice",
+      "variant_name": "laohu-image-nb-3-lowprice",
+      "node_type": "image_generation",
+      "operation": "text_or_reference_to_image",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-11"
+        },
+        {
+          "url": "https://api.lao-hu.com/v1/models",
+          "kind": "official_catalog",
+          "checked_at": "2026-12-11"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 1,
+          "max": 1,
+          "min_chars": 1,
+          "max_chars": 5000
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 0,
+          "max": 14,
+          "max_bytes": 10485760
+        }
+      },
+      "parameters": {
+        "resolution": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "1K",
+            "2K",
+            "4K",
+            "8K"
+          ],
+          "default": "1K"
+        },
+        "aspect_ratio": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "auto",
+            "1:1",
+            "1:4",
+            "1:8",
+            "2:3",
+            "3:2",
+            "3:4",
+            "4:1",
+            "4:3",
+            "4:5",
+            "5:4",
+            "8:1",
+            "9:16",
+            "16:9",
+            "21:9"
+          ],
+          "default": "auto"
+        },
+        "count": {
+          "level": "optional",
+          "type": "integer",
+          "min": 1,
+          "max": 1,
+          "default": 1
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "resolution": "resolution",
+        "aspect_ratio": "aspect_ratio",
+        "count": "n"
+      },
+      "output": {
+        "media_type": "image",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/image/generations"
+      }
+    },
+    {
+      "model_id": "laohu-image-nb-3-layer-decomposition",
+      "family_id": "ai-money-nano-banana",
+      "family_name": "Nano Banana",
+      "display_name": "laohu-image-nb-3-layer-decomposition",
+      "variant_id": "laohu-image-nb-3-layer-decomposition",
+      "variant_name": "laohu-image-nb-3-layer-decomposition",
+      "node_type": "image_generation",
+      "operation": "layer_decomposition",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-11"
+        },
+        {
+          "url": "https://api.lao-hu.com/v1/models",
+          "kind": "official_catalog",
+          "checked_at": "2026-12-11"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 0,
+          "max": 1,
+          "max_chars": 10000
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 1,
+          "max": 1
+        }
+      },
+      "parameters": {
+        "num_layers": {
+          "level": "optional",
+          "type": "integer",
+          "min": 3,
+          "max": 6,
+          "options": [
+            3,
+            4,
+            5,
+            6
+          ],
+          "source_field": "metadata.num_layers"
+        },
+        "layers": {
+          "level": "optional",
+          "type": "string",
+          "ui_multiline": true,
+          "source_field": "metadata.layers",
+          "description": "每行描述一层，第一行写背景。共 3–6 行，每行最多 500 字。指定层数时须与行数一致。",
+          "description_en": "One layer per line, background first. Use 3–6 lines of up to 500 characters each. Match the layer count if specified."
+        },
+        "resolution": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "1K",
+            "2K",
+            "4K"
+          ],
+          "default": "2K",
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "auto",
+            "1:1",
+            "1:4",
+            "1:8",
+            "2:3",
+            "3:2",
+            "3:4",
+            "4:1",
+            "4:3",
+            "4:5",
+            "5:4",
+            "8:1",
+            "9:16",
+            "16:9",
+            "21:9"
+          ],
+          "default": "auto",
+          "source_field": "metadata.aspect_ratio"
+        },
+        "seed": {
+          "level": "optional",
+          "type": "integer",
+          "source_field": "seed"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "num_layers": "metadata.num_layers",
+        "layers": "metadata.layers",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.aspect_ratio",
+        "seed": "seed"
+      },
+      "output": {
+        "media_type": "image",
+        "min": 3,
+        "max": 6,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/image/generations"
+      }
+    },
+    {
+      "model_id": "laohu-image-nb-3-layer-decomposition-lowprice",
+      "family_id": "ai-money-nano-banana",
+      "family_name": "Nano Banana",
+      "display_name": "laohu-image-nb-3-layer-decomposition-lowprice",
+      "variant_id": "laohu-image-nb-3-layer-decomposition-lowprice",
+      "variant_name": "laohu-image-nb-3-layer-decomposition-lowprice",
+      "node_type": "image_generation",
+      "operation": "layer_decomposition",
+      "status": "confirmed",
+      "version": 3,
+      "evidence_level": "official_documented",
+      "readiness": "ready",
+      "runnable": true,
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-11"
+        },
+        {
+          "url": "https://api.lao-hu.com/v1/models",
+          "kind": "official_catalog",
+          "checked_at": "2026-12-11"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "media_type": "text",
+          "role": "prompt",
+          "min": 0,
+          "max": 1,
+          "max_chars": 10000
+        },
+        "reference": {
+          "media_type": "image",
+          "role": "reference",
+          "min": 1,
+          "max": 1
+        }
+      },
+      "parameters": {
+        "num_layers": {
+          "level": "optional",
+          "type": "integer",
+          "min": 3,
+          "max": 6,
+          "options": [
+            3,
+            4,
+            5,
+            6
+          ],
+          "source_field": "metadata.num_layers"
+        },
+        "layers": {
+          "level": "optional",
+          "type": "string",
+          "ui_multiline": true,
+          "source_field": "metadata.layers",
+          "description": "每行描述一层，第一行写背景。共 3–6 行，每行最多 500 字。指定层数时须与行数一致。",
+          "description_en": "One layer per line, background first. Use 3–6 lines of up to 500 characters each. Match the layer count if specified."
+        },
+        "resolution": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "1K",
+            "2K",
+            "4K"
+          ],
+          "default": "2K",
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "level": "optional",
+          "type": "enum",
+          "options": [
+            "auto",
+            "1:1",
+            "1:4",
+            "1:8",
+            "2:3",
+            "3:2",
+            "3:4",
+            "4:1",
+            "4:3",
+            "4:5",
+            "5:4",
+            "8:1",
+            "9:16",
+            "16:9",
+            "21:9"
+          ],
+          "default": "auto",
+          "source_field": "metadata.aspect_ratio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "num_layers": "metadata.num_layers",
+        "layers": "metadata.layers",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.aspect_ratio"
+      },
+      "output": {
+        "media_type": "image",
+        "min": 3,
+        "max": 6,
         "async": true
       },
       "platform": {

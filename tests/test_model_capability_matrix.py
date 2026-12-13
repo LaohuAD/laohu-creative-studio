@@ -4,6 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import main
+from laohu_protocols import NANO_BANANA_3_LAYERS
 from provider_fixture import ConfiguredProvidersMixin, configured_providers
 
 
@@ -87,7 +88,9 @@ def _profile_fixture(profile):
     model = profile.get("model_id")
     if "custom_subtitle_url" in parameters:
         parameters["custom_subtitle_url"] = "https://media.invalid/dialogue.srt"
-    if model == "mai-transcribe-2.5":
+    if model in NANO_BANANA_3_LAYERS:
+        parameters.update(num_layers=3, layers="背景\n人物\n前景")
+    elif model == "mai-transcribe-2.5":
         parameters["response_format"] = "verbose_json"
     elif model == "typesafe/jev-1.13":
         parameters["questions"] = '{"route":{"type":"choice","instructions":"Choose a team","criteria":{"sales":"Purchases","service":"Repairs"}}}'

@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-CN" data-studio-scale="off">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/static/images/logo.png">
+<title>虚拟形象 · 老胡画梦枋</title>
+<script>if(new URLSearchParams(location.search).has('overlay')) document.documentElement.classList.add('overlay');</script>
+<script src="/static/js/theme.js"></script>
+<script src="/static/js/i18n.js"></script>
+<script src="/static/vendor/js/lucide.js"></script>
+<link rel="stylesheet" href="/static/css/theme.css">
+<link rel="stylesheet" href="/static/css/studio-theme-palettes.css">
+<link rel="stylesheet" href="/static/css/studio-live2d.css?v=2026.12.12.articulation">
+<script type="module" src="/static/js/studio-live2d.js?v=2026.12.12.articulation"></script>
+    <link rel="stylesheet" href="/static/css/studio-workspace.css">
+</head>
+<body>
+<header>
+  <div class="title"><small data-en="Virtual Avatar">虚拟形象</small><h1 id="name">…</h1></div>
+  <div class="row toolbar" id="forms" hidden>
+    <button id="hostForm" aria-pressed="true"><i data-lucide="mic-vocal"></i><span data-en="Presenter">主播</span></button>
+    <button id="petForm" aria-pressed="false"><i data-lucide="paw-print"></i><span data-en="Companion">桌宠</span></button>
+  </div>
+  <div class="row toolbar" id="tools">
+    <button id="checkMotion" hidden aria-pressed="false"><i data-lucide="activity"></i><span data-en="Motion check">动作检查</span></button>
+    <button id="linkWork" aria-pressed="false" hidden><i data-lucide="link-2"></i><span data-en="Link activity">工作联动</span></button>
+    <button id="sheet" hidden><i data-lucide="book-image"></i><span data-en="Reference">设定图</span></button>
+    <button id="recover" class="primary" hidden data-en="Restore avatar clicks">恢复桌宠点击</button>
+    <button id="backdrop" hidden><i data-lucide="layers"></i><span data-en="Studio">摄影棚</span></button>
+    <button id="parameters" hidden aria-expanded="false" aria-controls="inspector"><i data-lucide="sliders-horizontal"></i><span data-en="Parameters">参数</span></button>
+    <button id="output" hidden disabled><i data-lucide="picture-in-picture-2"></i><span data-en="Presenter windows">主播浮窗</span></button>
+  </div>
+</header>
+<main class="waiting">
+  <article>
+    <div id="workspace">
+      <div id="stage">
+        <div id="frameLabel" hidden></div>
+        <canvas id="avatar" width="864" height="1152"></canvas>
+      </div>
+      <div id="petGround" hidden></div>
+      <canvas id="companion" width="540" height="720" hidden></canvas>
+      <canvas id="petBones" hidden></canvas>
+      <section id="motionReport" hidden>
+        <strong id="motionTitle"></strong>
+        <div id="motionResult"></div>
+        <button id="copyMotion" data-en="Copy for Agent">复制给 Agent</button>
+      </section>
+      <img id="petPoster" hidden alt="">
+      <div id="desktopWork" hidden></div>
+      <div id="petTarget" hidden></div>
+      <div id="empty" hidden>
+        <i data-lucide="scan-face"></i>
+        <h2 data-en="Waiting for your avatar">等待角色就位</h2>
+        <p data-en="Your avatar will appear when the Agent saves it.">Agent 保存角色后，会自动显示在这里。</p>
+      </div>
+    </div>
+    <div class="feedback"><span role="status" id="status"></span><a id="relatedAvatar" target="_blank" rel="noopener" hidden></a></div>
+  </article>
+  <aside id="controls" hidden>
+    <div id="manualPanel" hidden>
+      <section><h2><span data-en="Expressions">表情</span><small>1 – 9</small><button type="button" data-close-tool="manual" aria-label="收起面板"><i data-lucide="x" aria-hidden="true"></i></button></h2><div class="choices" id="expression"></div></section>
+      <section><h2 data-en="Poses & gestures">姿势与动作</h2><div class="choices" id="pose"></div></section>
+      <section><label><span data-en="Performance intensity">表演幅度</span><input id="intensity" type="range" min="0" max="100" value="100"></label></section>
+    </div>
+    <section id="cursorPanel" hidden>
+      <h2><span data-en="Cursor tracking">光标跟随</span><button type="button" data-close-tool="cursor" aria-label="收起面板"><i data-lucide="x" aria-hidden="true"></i></button></h2>
+      <p data-en="Move the pointer over the stage to guide the avatar’s gaze.">在画面里移动光标，角色的视线和头部会跟着移动。</p>
+      <label><span data-en="Tracking range">跟随幅度</span><input id="tracking" type="range" min="10" max="150" value="85"></label>
+    </section>
+    <section id="facePanel" hidden>
+      <h2><span data-en="Face, hands & lips">面捕、手势与口型</span><small id="trackingStatus" role="status" data-en="Standby">待机</small><button type="button" data-close-tool="face" aria-label="收起面板"><i data-lucide="x" aria-hidden="true"></i></button></h2>
+      <div class="camera-view">
+        <video muted playsinline></video>
+        <canvas id="landmarks" width="640" height="480"></canvas>
+        <span id="cameraHint" data-en="Camera off · Local processing">摄像头未开启 · 仅在本机处理</span>
+      </div>
+      <button id="camera" class="primary" data-en="Start camera tracking">开启摄像头面捕</button>
+      <button id="hands" aria-pressed="false" aria-describedby="handHint"><i data-lucide="hand"></i><span>开启面捕与手势</span></button>
+      <div id="handHint" hidden>
+        <output id="handStatus" aria-live="polite"></output>
+        <p id="handGuide"></p>
+      </div>
+      <div class="face-actions">
+        <button id="privacy" aria-pressed="false"><i data-lucide="eye-off"></i><span data-en="Privacy">隐私</span></button>
+        <button id="calibrate" disabled><i data-lucide="crosshair"></i><span data-en="Calibrate">校准</span></button>
+        <button id="mirror" aria-pressed="true"><i data-lucide="flip-horizontal-2"></i><span data-en="Mirror">镜像</span></button>
+        <button id="mic" aria-pressed="false"><i data-lucide="mic"></i><span data-en="Mic">麦克风</span></button>
+      </div>
+      <div class="voice">
+        <div class="row"><strong data-en="Vowel sync">5 元音口型</strong><output id="vowel">—</output>
+          <button id="audioFile" data-en="Local audio">音频文件</button>
+        </div>
+        <div id="waveform"></div>
+        <div class="row actions"><button id="play" hidden data-en="Play narration">播放配音</button><button id="clearFile" hidden data-en="Remove local audio">移除试听</button></div>
+        <p id="fileName"></p>
+      </div>
+      <h2><span data-en="Smoothing & gain">平滑与增益</span><button id="cloud" aria-pressed="true" data-en="Landmarks">点云</button></h2>
+      <label class="tune"><span data-en="Smoothing">平滑度</span><output></output><input id="smoothing" type="range" min="0" max="100" value="40"></label>
+      <label class="tune"><span data-en="Head gain">头部增益</span><output></output><input id="headGain" type="range" min="10" max="200" value="115"></label>
+      <label class="tune"><span data-en="Expression gain">表情增益</span><output></output><input id="expressionGain" type="range" min="10" max="200" value="115"></label>
+    </section>
+    <div id="inspector" hidden>
+      <div class="inspect-top">
+        <div class="row segments" id="inspectTabs">
+          <button data-view="realtime" aria-pressed="true" data-en="Live">实时参数</button>
+          <button data-view="layers" aria-pressed="false"><span data-en="Layers">图层</span><span id="layerCount"></span></button>
+          <button data-view="engine" aria-pressed="false" data-en="Engine">引擎</button>
+        </div>
+        <div class="row inspect-tools">
+          <small data-en="Preview only">本页试调</small>
+          <button id="copyParams" data-en="Copy for Agent">复制给 Agent</button>
+          <button id="resetParams" data-en="Reset">重置</button>
+          <button type="button" data-close-tool="parameters" aria-label="收起面板"><i data-lucide="x" aria-hidden="true"></i></button>
+        </div>
+
+      </div>
+      <div id="realtime"></div>
+      <div id="layers" hidden></div>
+      <div id="engine" hidden></div>
+    </div>
+  </aside>
+</main>
+<div id="performance" hidden>
+  <span id="activityLabel" role="status"></span>
+  <span id="petHint"></span>
+</div>
+<footer class="sound row" hidden>
+  <button id="testBody" hidden><i data-lucide="box"></i><span data-en="Try 3D mannequin">试用 3D 素体</span></button>
+  <div id="petActions" class="row" hidden>
+    <button data-act="wave"><i data-lucide="hand"></i><span data-en="Wave">挥手</span></button>
+    <button data-act="jump"><i data-lucide="arrow-up-from-dot"></i><span data-en="Jump">跳跃</span></button>
+    <button data-act="dance"><i data-lucide="music-2"></i><span data-en="Dance">跳舞</span></button>
+    <button data-act="sleep"><i data-lucide="moon"></i><span data-en="Rest">休息</span></button>
+    <button id="morePet" aria-expanded="false"><i data-lucide="ellipsis"></i><span data-en="More">更多动作</span></button>
+    <div id="petMenu" hidden></div>
+  </div>
+  <button id="cursor" aria-controls="cursorPanel" aria-expanded="false"><i data-lucide="mouse-pointer-2"></i><span data-en="Cursor">光标</span></button>
+  <button id="demo" aria-pressed="false"><i data-lucide="play"></i><span data-en="Demo">演示</span></button>
+  <button id="face" aria-controls="facePanel" aria-expanded="false"><i data-lucide="scan-face"></i><span data-en="Face & hands">面捕与手势</span></button>
+  <button id="manual" aria-controls="manualPanel" aria-expanded="false"><i data-lucide="hand"></i><span data-en="Manual">手动</span></button>
+  <span class="dock-divider"></span>
+  <button id="hair" hidden aria-pressed="false"><i data-lucide="wind"></i><span data-en="Hair">头发微调</span></button>
+  <button id="mesh" hidden aria-pressed="false"><i data-lucide="grid-3x3"></i></button>
+  <button id="deformers" hidden aria-pressed="false"><i data-lucide="spline"></i></button>
+  <span class="dock-divider"></span>
+  <button id="framing" hidden></button>
+  <div id="shots" role="group" aria-label="景别" hidden>
+    <button data-shot="wide" data-en="Full">全身</button>
+    <button data-shot="medium" data-en="Waist">半身</button>
+    <button data-shot="close" data-en="Close">近景</button>
+  </div>
+  <button id="zoomReset">100%</button><small id="fps"></small>
+</footer>
+<dialog id="sheetView" aria-labelledby="sheetTitle">
+  <div class="row heading"><h2 id="sheetTitle"></h2><button id="closeSheet" aria-label="关闭"><i data-lucide="x"></i></button></div>
+  <img alt="" id="sheetImage">
+  <a id="credit" rel="noopener noreferrer" target="_blank"></a>
+</dialog>
+<dialog id="dialog" aria-labelledby="heading">
+  <div class="row heading"><h2 id="heading" data-en="Presenter windows">主播浮窗</h2><button id="close" aria-label="关闭"><i data-lucide="x"></i></button></div>
+  <p id="notice" role="alert"></p>
+  <p class="sync-note" data-en="Keep this page open to sync expressions, gestures and lip movements.">保持角色页打开，表情、动作和口型会实时同步。</p>
+  <section>
+    <h3><i data-lucide="monitor"></i><span data-en="Transparent desktop avatar">透明置顶桌宠</span><small id="petState" role="status"></small></h3>
+    <p id="petHelp"></p>
+    <div id="petSize" hidden>
+      <label for="petWidth" data-en="Window size">窗口大小</label>
+      <output for="petWidth" id="petDimensions"></output>
+      <button id="resetPetSize" data-en="Reset size">恢复默认</button>
+      <input type="range" id="petWidth" min="135" max="1400" value="360">
+    </div>
+    <div class="row actions">
+      <button id="startPet" class="primary" hidden></button>
+      <button id="toggleMouse" hidden></button>
+      <button id="stopPet" hidden data-en="Close avatar">关闭桌宠</button>
+    </div>
+  </section>
+  <section>
+    <h3><i data-lucide="picture-in-picture-2"></i><span data-en="Picture-in-picture & preview">画中画与独立预览</span></h3>
+    <p data-en="PiP stays on top. Hover over the preview and click × or press Esc to close it.">画中画始终置顶。鼠标移入预览，点右上角 × 或按 Esc 关闭。</p>
+    <div class="row segments" id="backgrounds">
+      <button data-bg="dark" aria-pressed="true" data-en="Dark">暗夜棚</button>
+      <button data-bg="light" aria-pressed="false" data-en="Light">浅灰棚</button>
+      <button data-bg="chroma" aria-pressed="false" data-en="Green screen">绿幕抠像</button>
+    </div>
+    <div class="row actions">
+      <button id="pip" data-en="Open PiP">弹出画中画</button>
+      <button id="preview" aria-pressed="false"><i data-lucide="external-link"></i><i data-lucide="x"></i><span>打开独立预览窗口</span></button>
+    </div>
+  </section>
+  <section>
+    <h3><i data-lucide="video"></i><span data-en="Live streaming & recording in OBS">OBS 直播与录屏</span></h3>
+    <p data-en="Show just the avatar over your video, with a transparent background.">把角色叠加到直播或录屏画面上，背景透明，操作按钮不会入镜。</p>
+    <p data-en="In OBS on this computer, choose Sources → + → Browser. Paste the address in URL and set the size to 864 × 1152.">在本机 OBS 的「来源」点 +，选择「浏览器」，把地址粘贴到「URL」。建议宽 864、高 1152。</p>
+    <div class="row actions">
+      <button id="copyObs"><i data-lucide="copy"></i><span id="copyLabel" data-en="Copy transparent OBS source URL">复制 OBS 透明源地址</span></button>
+    </div>
+    <input id="obsAddress" type="text" readonly hidden aria-label="OBS URL">
+    <p id="copyStatus" role="status"></p>
+  </section>
+</dialog>
+</body></html>

@@ -6,6 +6,8 @@ Codex、Claude Code 或其他能调用 HTTP／Python 的 Agent，可以通过结
 
 **只调用模型不需要先创建或接入项目。** 用户指定某模块 API 设置中的模型时，先读 `GET /api/studio/modules/{module}/calling.md`，其中 `module` 为 `canvas|hypit|article|music|script|novel`。该入口提供真实配置来源和已有执行接口，不创建项目、节点或任务。配置来源、生成结果、作品归属分别判断：一次普通调用只进入共享生成结果管理；只有明确的画布创作请求才将生成内容新增为作品节点并组织连线；模型配置图的编辑是独立设置维护，不由普通模型调用触发。即使已经接入文章等作品，借用其模块配置也不代表授权写入作品；当前任务确实要更新作品、且对应 API 支持该内容格式时，才按作品的 revision/格式契约保存。音频不能充当文章 Markdown/HTML，不为没有适配的结果类型新建作品或猜字段强写。
 
+用户手动操作时，画布内用 `Ctrl/Cmd + C` 复制节点，用 `Ctrl/Cmd + V` 粘贴。将选中素材复制到系统剪贴板可按 `Ctrl/Cmd + Shift + C`，浏览器占用该组合键时可按 `Shift + C`。用 `Ctrl/Cmd + Z` 撤销，用 `Ctrl/Cmd + Shift + Z` 重做。
+
 ## 按能力表达任务
 
 模块设置图的用途统一称为“文本处理（`text`）、图片创作（`image`）、视频创作（`video`）、配音（`voice`）、音效（`audio`）、音乐（`music`）”；英文分别为 Text Processing、Image Creation、Video Creation、Voice-over、Sound Effects、Music。视频克隆模块的内部身份仍为 `hypit`，接口路径和原生工程不因显示更名改变。
@@ -96,7 +98,7 @@ Key/权限/余额、缺少必需输入、Schema 不支持、目标模型/模式�
 | `duplicate_node` | `node_id`, 必需的 `expected_canvas_revision`；可选 `title`, `dx`, `dy` | 保持创作关联及输入引用的副本 |
 | `group_nodes` | `node_ids`, `title`, 必需的 `expected_canvas_revision` | 资产分组节点 |
 | `connect` | `from`, `to`, 必需的 `expected_canvas_revision`；可选 `target_field_key`, `source_result_id`, `source_media_key`；组织关系用 `relation:"story"` | 连接清单 |
-| `disconnect` | `from`, `to`, 必需的 `expected_canvas_revision` | 移除数量 |
+| `disconnect` | `from`, `to`, 必需的 `expected_canvas_revision`，按字段断线加 `target_field_key`，只移除归属线用 `relation:"story"` | 移除数量 |
 | `delete_node` | `node_id`, 必需的 `expected_canvas_revision` | 删除的节点 ID，保留素材文件 |
 | `run_node` | `node_id` | `node_id`, `task_ids`, `tasks`, `versions`；逐项读取任务状态 |
 | `cancel_run` | `task_id`（来自 `task_ids`） | 停止本地等待；上游是否取消取决于平台 |
@@ -105,6 +107,10 @@ Key/权限/余额、缺少必需输入、Schema 不支持、目标模型/模式�
 | `production_status` | `{}` | 分段、图片、音频/音色与视频的当前节点、预览和状态 |
 
 `kind` 可取 `material`、`text`、`image`、`video`、`audio`、`music`、`app`、`comfy`。创建音乐使用 `music`，不能放进 `audio`；GPT CLI 支持文本与原生生图，图片选「GPT Image → GPT CLI」；Antigravity 生图选「Nano Banana → Antigravity CLI」。
+
+**按编号连线与断线**。先把口述编号与当前画布的 `displayNumber` 对照，确认节点 ID、所选版本和输入字段。用户说“把 8 号的第二张图放到对比左边”，给已有图像对比节点传 `target_field_key:"left"` 和核实过的 `source_result_id` 或 `source_media_key`。右侧用 `right`，省略时按左、右顺序取空位。角度控制只接一张图。图像对比没有输出，归属虚线不占用图片位置。
+
+同一来源连到多个参数时，按用户指定的参数断开。比如“只撤掉 3 号接到 9 号的第一张参考图”，先查 9 号当前字段及实际连线，用 `disconnect` 传该线的 `from`、`to` 和 `target_field_key`，保留其他参数。操作后核对剩余连线。未指定字段时会移除该节点对的全部非归属线。已有来源、字段或版本与基线不符时先重读核对。连线和检查不触发生成。
 
 普通模型配置示例：
 
@@ -122,7 +128,7 @@ Key/权限/余额、缺少必需输入、Schema 不支持、目标模型/模式�
 
 素材 URL 应使用上传／查询接口实际返回的 URL，不要推测路径。已有文本素材可用 `update_node` 修改正文；旧正文保留为同一节点内的历史版本，不覆盖旧文件。
 
-RunningHub `app` 节点使用已同步的 `rhAppId`、`rhConfigKey`、`rhParams`，通过 `args.run_settings` 填写。多输入连线必须明确 `target_field_key`，格式为官方 `nodeId::fieldName`。`comfy` 节点的本地 ComfyUI 对应 `comfyWorkflow`、`comfyParams`。不要把工作流 ID 填进 AI 应用入口。
+RunningHub `app` 节点使用已同步的 `rhAppId`、`rhConfigKey`、`rhParams`，通过 `args.run_settings` 填写。历史节点以已选择的 `app:<ID>` 为准，提交新设置时两个 ID 须一致。切换应用会断开旧输入并清除旧参数与绑定，保留素材、归属线和下游。只有用户明确要求换应用时才切换，随后按新字段重新接线。多输入连线必须明确 `target_field_key`，格式为官方 `nodeId::fieldName`。`comfy` 节点的本地 ComfyUI 对应 `comfyWorkflow`、`comfyParams`。不要把工作流 ID 填进 AI 应用入口。
 
 RunningHub 的应用资料同步与运行分别处理：`GET /api/runninghub/app-info?webappId=...&region=global|cn` 用于添加/同步应用信息，不是每次生成的必经步骤。名称缺失时由服务端补读同站点、同应用的详情，并核对字段；不会拿另一站或另一应用的数据代替。新 AI 应用任务在受理前固定 `api_version:v2`，上传、提交和查询沿用同一站点与凭据选择；历史请求缺少版本时继续使用旧接口。直接调用本地适配接口时显式提交 `apiVersion:"v2"`，并按提交回执的版本查询；V2 提交不确定时不改走旧接口重交。展示资料错误不等于模型生成失败，查询错误也不等于任务终态失败。
 
@@ -272,7 +278,7 @@ python canvas_cli.py status CANVAS_ID COMMAND_ID
 
 表格不会根据说明或名称猜关联。先用 `production.role="segment"` 和 `order` 登记分段，再通过 `connect` 的 `relation:"story"` 从分段连向图片、音频/音色、视频节点；这些虚线只表达所属关系，不进入提示词、模型输入、参考缩略条或执行依赖。一个资产可被多个分段关联。资产向视频的实际输入使用普通 `connect`，不得以虚线代替。界面手动操作是 **Shift＋右键拖动** 建虚线，端口拖线或 Shift＋左键建实线。 选中节点后显示其上方展开工具栏、下方参数和右侧历史版本切换栏，取消选中后隐藏；这些控件在缩放画布时保持可读尺寸。
 
-例如：`{"action":"connect","args":{"from":"分段节点ID","to":"资产节点ID","relation":"story","expected_canvas_revision":12}}`。其中 revision 12 是占位，每次写入必须来自与本次目标内容一致的最新快照。删除该虚线时使用 `disconnect` 并指定 `relation:"story"`，只解除所属关系，同一对节点的实线保持不变；省略 relation 则删除这对节点的全部连线。创建影院内容时，Agent 应建立分段→图片、音频、视频的虚线，并为真正参与视频生成的素材建立资产→视频实线。
+例如：`{"action":"connect","args":{"from":"分段节点ID","to":"资产节点ID","relation":"story","expected_canvas_revision":12}}`。其中 revision 12 是占位，每次写入必须来自与本次目标内容一致的最新快照。删除该虚线时使用 `disconnect` 并指定 `relation:"story"`，只解除所属关系，同一对节点的实线保持不变；省略 relation 和 target_field_key 则删除这对节点的全部非归属线，保留虚线。创建影院内容时，Agent 应建立分段→图片、音频、视频的虚线，并为真正参与视频生成的素材建立资产→视频实线。
 
 原 `production` 的 ID 数组写入方式仍可用于一次性批量登记，写入时转换为虚线并移除数组；画布保存的 `connections` 是唯一关联数据源。读取或继续创作请读虚线，不依赖旧数组。示例：
 

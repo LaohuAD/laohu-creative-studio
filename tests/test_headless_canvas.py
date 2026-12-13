@@ -161,6 +161,7 @@ class HeadlessCanvasTests(unittest.IsolatedAsyncioTestCase):
             "hypit-settings", "connect", {"from": "image-node", "to": output["node_id"]}, "connect-static-image"
         )
         self.assertEqual(first["connections"][-1]["from"], "image-node")
+        self.assertEqual(next(n for n in self.stored["nodes"] if n["id"] == output["node_id"])["inputNodeIds"], ["image-node"])
 
         replaced = await self.executor.execute(
             "hypit-settings", "connect", {"from": "app-node", "to": output["node_id"]}, "replace-with-dynamic-app"
@@ -536,6 +537,110 @@ class HeadlessCanvasTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertGreaterEqual(len(self.saved), 1)
         self.assertGreaterEqual(len(self.notifications), 1)
+
+    async def test_image_tools_validate_slots_and_explicit_media_without_running(self):
+        self.stored["nodes"] = [
+            {"id": "source", "type": "smart-material", "images": [
+                {"kind": "image", "url": "/a.png", "resultId": "a"},
+                {"kind": "image", "url": "/b.png", "resultId": "b"},
+            ]},
+            {"id": "audio", "type": "smart-audio-generator", "images": [{"kind": "audio", "url": "/x.wav"}]},
+            {"id": "compare", "type": "smart-image-compare"},
+            {"id": "angle", "type": "smart-angle-control"},
+        ]
+        async def connect(source, target, request_id, **extra):
+            return await self.executor.execute("canvas-1", "connect", {
+                "from": source, "to": target, "expected_canvas_revision": self.stored["revision"], **extra
+            }, request_id)
+        await connect("source", "compare", "organize", relation="story")
+        await connect("source", "compare", "right", source_result_id="b", target_field_key="right")
+        result = await connect("source", "compare", "left", source_result_id="a")
+        self.assertEqual(result["connections"][-1]["targetFieldKey"], "left")
+        await connect("source", "angle", "one", source_media_key="result:b")
+        before = copy.deepcopy(self.stored)
+        for source, target, result in [("source", "compare", "b"), ("source", "angle", "a"),
+                                       ("compare", "source", ""), ("audio", "angle", ""), ("source", "angle", "missing")]:
+            with self.assertRaises(ValueError):
+                await connect(source, target, f"reject-{source}-{target}-{result}", source_result_id=result)
+        self.assertEqual(self.stored, before)
+        self.assertFalse(self.submitted)
+
+    async def test_switching_model_or_mode_does_not_reuse_old_option_and_parameters(self):
+        calls = []
+        def validate(kind, provider, model, params, **kwargs):
+            calls.append((model, params, kwargs["option_id"], kwargs["operation"]))
+            return {"runnable": True, "parameters": {"seed": {}, "count": {}}}
+        self.executor.validate_model = validate
+        self.stored["nodes"] = [{"id": "src", "type": "smart-image-generator",
+            "runSettings": {"provider_id": "p", "model": "a", "capabilityParameters": {"a": {"seed": 9}}},
+            "modelSelection": {"option_id": "old", "operation": "old-mode", "connection_id": "p"}}]
+        for i, patch in enumerate([{"parameters": {"count": 2}}, {"model": "a", "operation": "new-mode"}, {"model": "b"}]):
+            await self.executor.execute("canvas-1", "update_node", {
+                "node_id": "src", "expected_canvas_revision": self.stored["revision"], **patch
+            }, f"mode-{i}")
+        self.assertEqual(calls, [("a", {"seed": 9, "count": 2}, "old", "old-mode"),
+                                 ("a", {}, "", "new-mode"), ("b", {}, "", "")])
+        self.assertNotIn("modelSelection", self.stored["nodes"][0])
+
+    async def test_agent_app_switch_clears_only_previous_app_inputs(self):
+        self.stored["nodes"] = [
+            {"id": "src", "type": "smart-material"}, {"id": "other", "type": "smart-image-generator"},
+            {"id": "app", "type": "smart-ai-app", "inputNodeIds": ["src"], "runSettings": {
+                "rhConfigKey": "app:first", "rhAppId": "stale", "rhFields": [{"nodeId": "1"}],
+                "rhInputBindings": {"1::image": "node:src:0"}, "rhParams": {"old": 1},
+            }}]
+        self.stored["connections"] = [
+            {"from": "src", "to": "app", "kind": "input", "targetFieldKey": "1::image"},
+            {"from": "src", "to": "app", "kind": "story"},
+            {"from": "app", "to": "other", "kind": "input"},
+        ]
+        async def update(**values):
+            return await self.executor.execute("canvas-1", "update_node", {
+                "node_id": "app", "run_settings": values, "expected_canvas_revision": self.stored["revision"]
+            }, str(values))
+        with self.assertRaises(ValueError):
+            await update(rhConfigKey="app:first", rhAppId="other")
+        await update(rhAppId="first")
+        self.assertEqual(len(self.stored["connections"]), 3)
+        self.assertEqual(self.stored["nodes"][-1]["runSettings"]["rhParams"], {"old": 1})
+        await update(rhConfigKey="app:second", rhParams={"new": 2})
+        target = self.stored["nodes"][-1]
+        self.assertEqual(target["inputNodeIds"], [])
+        self.assertNotIn("rhInputBindings", target["runSettings"])
+        self.assertNotIn("rhFields", target["runSettings"])
+        self.assertEqual(target["runSettings"]["rhAppId"], "second")
+        self.assertEqual(target["runSettings"]["rhParams"], {"new": 2})
+        self.assertEqual([e["kind"] for e in self.stored["connections"]], ["story", "input"])
+
+    async def test_disconnect_single_field_keeps_other_wire_and_story(self):
+        self.stored["nodes"] = [
+            {"id": name, "type": "smart-material", "images": [{"kind": "image", "url": f"/{name}.png"}]}
+            for name in ("src", "other")
+        ] + [{"id": "app", "type": "smart-ai-app", "runSettings": {
+            "rhFields": [{"nodeId": i, "fieldName": "image", "fieldType": "IMAGE", "enabled": i != "3"} for i in "123"],
+            "rhInputBindings": {"1::image": "node:src:0", "2::image": "node:src:0"},
+        }}]
+        async def command(action, key, request_id, source="src"):
+            return await self.executor.execute("canvas-1", action, {
+                "from": source, "to": "app", "target_field_key": key, "expected_canvas_revision": self.stored["revision"]
+            }, request_id)
+        self.stored["connections"] = [{"from": "src", "to": "app", "kind": "story"}]
+        await command("connect", "1::image", "first")
+        await command("connect", "2::image", "second")
+        before = copy.deepcopy(self.stored)
+        with self.assertRaises(ValueError):
+            await command("connect", "1::image", "occupied", "other")
+        with self.assertRaises(ValueError):
+            await command("connect", "3::image", "disabled")
+        with self.assertRaises(ValueError):
+            await command("disconnect", "", "blank")
+        self.assertEqual(self.stored, before)
+        self.assertEqual((await command("disconnect", "1::image", "drop-one"))["removed"], 1)
+        self.assertEqual(self.stored["nodes"][-1]["inputNodeIds"], ["src"])
+        self.assertEqual(self.stored["nodes"][-1]["runSettings"]["rhInputBindings"], {"2::image": "node:src:0"})
+        await command("disconnect", "2::image", "drop-two")
+        self.assertEqual(self.stored["nodes"][-1]["inputNodeIds"], [])
+        self.assertEqual([edge["kind"] for edge in self.stored["connections"]], ["story"])
 
     async def test_connection_checks_official_app_field_and_cycles(self):
         self.stored["nodes"] = [

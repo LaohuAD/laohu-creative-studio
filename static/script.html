@@ -16,6 +16,7 @@
     <link rel="stylesheet" href="/static/css/studio-ui-polish.css">
     <link rel="stylesheet" href="/static/css/studio-theme-palettes.css">
     <link rel="stylesheet" href="/static/css/studio-manuscripts.css">
+    <link rel="stylesheet" href="/static/css/studio-workspace.css">
 </head>
 <body data-manuscript-module="script">
     <div class="sm-app">
@@ -64,17 +65,23 @@
                 <section id="smStatus" class="sm-status" role="status" aria-live="polite" hidden></section>
                 <section id="smPartsReader" hidden></section>
                 <div class="sm-content-shell">
+                    <header class="sm-content-heading" id="smContentHeading"><h2 id="smScopeTitle">—</h2><p id="smScopeHint"></p></header>
                     <div class="sm-reading-toolbar">
                         <div class="sm-breadcrumb" id="smBreadcrumb" aria-label="当前位置"></div>
                         <div class="sm-reading-actions">
                             <span class="sm-revision-label" id="smRevisionLabel"></span>
+                            <span id="smCharacterCount" class="sm-character-count" title="统计正文中的文字和数字，不含标点与空白。" hidden>字符数：暂不可用</span>
+                            <label class="sm-type-size">
+                                <span aria-hidden="true">Aa</span>
+                                <select id="smTextSize" aria-label="正文字号">
+                                    <option>15</option><option selected>17</option><option>19</option><option>21</option><option>24</option>
+                                </select>
+                            </label>
                             <button id="smEditButton" class="sm-action-button" type="button" hidden><i data-lucide="pencil" aria-hidden="true"></i><span>编辑正文</span></button>
                             <button id="smCopyButton" class="sm-action-button" type="button" hidden><i data-lucide="copy" aria-hidden="true"></i><span>复制正文</span></button>
                             <span id="smCopyFeedback" class="sm-copy-feedback" role="status" aria-live="polite" hidden></span>
                         </div>
                     </div>
-                    <header class="sm-content-heading" id="smContentHeading"><h2 id="smScopeTitle">—</h2><p id="smScopeHint"></p></header>
-                    <p id="smCharacterCount" class="sm-character-count" title="统计正文中的文字和数字，不含标点与空白。" hidden>字符数：暂不可用</p>
                     <section id="smVersionTools" class="sm-version-tools" hidden>
                         <label for="smVersionSelect" id="smVersionLabel">故事阶段版本</label>
                         <select id="smVersionSelect" aria-label="故事阶段版本"></select>

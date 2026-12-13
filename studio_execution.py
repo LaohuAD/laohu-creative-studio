@@ -167,6 +167,9 @@ def prompt_request_for(node, references=None, *, source_nodes=None, connected_so
         source = source_nodes.get(source_id)
         if not source:
             return copy.deepcopy(ref)
+        # input_media has already resolved this wire against the pinned snapshot.
+        if ref.get('inputSourceVersionId'):
+            return copy.deepcopy(ref)
         try:
             image_index = int(ref.get('imageIndex', ref.get('image_index', index)))
         except (TypeError, ValueError):
@@ -340,6 +343,12 @@ def prompt_request_for(node, references=None, *, source_nodes=None, connected_so
             image_index = 0
         source = source_nodes.get(node_id) if node_id else None
         if isinstance(source, dict):
+            # Old mention indices counted the input strip, not the files in a
+            # single version. Match only a verified incoming version and URL.
+            for ref in references:
+                if (ref.get('inputSourceNodeId') == node_id and ref.get('inputSourceVersionId')
+                        and ref.get('url') and ref.get('url') == part.get('url')):
+                    return ref
             items = source.get('images') or []
             if 0 <= image_index < len(items) and isinstance(items[image_index], dict):
                 current = copy.deepcopy(items[image_index])
@@ -532,18 +541,23 @@ def input_media(canvas, node, *, text_output_only=False):
             if text:
                 items = [{'kind': 'text', 'text': text}]
         source_result_id = str(link.get('sourceResultId') or link.get('source_result_id') or '').strip()
-        if source_result_id:
-            items = [item for item in items if str(item.get('resultId') or item.get('result_id') or '') == source_result_id]
         source_media_key = str(link.get('sourceMediaKey') or link.get('source_media_key') or '').strip()
         selected = []
         for index, media in enumerate(items):
-            if source_media_key and source_media_key not in media_keys(media, source_id, index):
+            if source_result_id and str(media.get('resultId') or media.get('result_id') or '') != source_result_id:
+                continue
+            # Old material nodes were folded into legacy:<material id> versions.
+            # Only a pinned, existing version can vouch for this former node ID.
+            legacy_key = re.fullmatch(r'legacy:([^:]+)(?::[0-9]+)?', source_version_id)
+            if (source_media_key and source_media_key not in media_keys(media, source_id, index)
+                    and not (legacy_key and source_media_key == f'node:{legacy_key[1]}:{index}')):
                 continue
             selected.append({
                 **copy.deepcopy(media),
                 'nodeId': source_id,
                 'imageIndex': index,
                 **({'inputSourceNodeId': source_id} if source_id else {}),
+                **({'inputSourceVersionId': source_version_id} if source_version_id else {}),
                 **({'inputSourceResultId': source_result_id} if source_result_id else {}),
                 **({'targetFieldKey': str(link.get('targetFieldKey') or link.get('target_field_key') or '').strip()}
                    if str(link.get('targetFieldKey') or link.get('target_field_key') or '').strip() else {}),
@@ -571,7 +585,9 @@ def input_media(canvas, node, *, text_output_only=False):
         key = identity(item)
         if key not in blocked and not (set(media_keys(item, item.get('nodeId', ''), item.get('imageIndex', 0))) & blocked):
             binding = str(item.get('targetFieldKey') or '')
-            unique.setdefault((key, binding if binding.startswith('model-text::') else ''), item)
+            # A single asset can be wired to multiple distinct app fields.
+            scoped = node.get('type') == 'smart-ai-app' or binding.startswith('model-text::')
+            unique.setdefault((key, binding if scoped else '', item.get('inputSourceVersionId', '')), item)
     order = node.get('inputRefOrder', [])
     if order:
         ranks = {str(value): index for index, value in enumerate(order)}
@@ -887,6 +903,20 @@ def _field_reference(encoded, canvas, node, sources):
     return {**ref, 'kind': kind}
 
 
+def runninghub_entry(settings):
+    """Resolve the same selected entry for field lookup and request construction."""
+    key = str(settings.get('rhConfigKey') or '').strip()
+    kind, _, selected = key.partition(':')
+    mode = str(settings.get('rhMode') or '').strip().lower()
+    if kind in {'app', 'workflow'} and ':' in key:
+        if not selected.strip() or (mode in {'app', 'workflow'} and mode != kind):
+            raise ValueError('应用与工作流选择不一致，请核对节点配置')
+        return kind, selected.strip()
+    workflow = mode == 'workflow' or bool(settings.get('rhWorkflowId') and not settings.get('rhAppId'))
+    entry = settings.get('rhWorkflowId' if workflow else 'rhAppId')
+    return ('workflow' if workflow else 'app'), str(entry or '').strip()
+
+
 def request_for(canvas, node, *, app_fields=None, comfy_fields=None, model_profile=None):
     node_type = node.get('type')
     if node_type not in FIELDS:
@@ -1091,11 +1121,8 @@ def request_for(canvas, node, *, app_fields=None, comfy_fields=None, model_profi
                 'references': refs, 'comfy_mode': settings.get('comfyMode') or 'custom',
             }
 
-        config_key = str(settings.get('rhConfigKey') or '').strip()
-        config_kind, _, config_id = config_key.partition(':')
-        mode = str(settings.get('rhMode') or '').strip().lower()
-        workflow_mode = mode == 'workflow' or config_kind == 'workflow' or bool(settings.get('rhWorkflowId') and not settings.get('rhAppId'))
-        entry_id = str((settings.get('rhWorkflowId') if workflow_mode else settings.get('rhAppId')) or config_id).strip()
+        entry_kind, entry_id = runninghub_entry(settings)
+        workflow_mode = entry_kind == 'workflow'
         if not entry_id:
             raise ValueError('请先选择已同步的 RunningHub AI 应用')
         fields = list(app_fields if app_fields is not None else (
@@ -1103,7 +1130,7 @@ def request_for(canvas, node, *, app_fields=None, comfy_fields=None, model_profi
         ))
         fields = [field for field in fields if isinstance(field, dict)]
         enabled = [field for field in fields if isinstance(field, dict) and field.get('enabled') is True]
-        if enabled:
+        if any('enabled' in field for field in fields):
             fields = enabled
         if not fields:
             raise ValueError('AI 应用缺少官方字段 Schema，请先同步能力档案')
@@ -1146,6 +1173,19 @@ def request_for(canvas, node, *, app_fields=None, comfy_fields=None, model_profi
                 and not is_prompt_field(field)
             )]
         bindings = settings.get('rhInputBindings') or {}
+        wired = {}
+        for edge in canvas.get('connections') or []:
+            if edge.get('to') != node.get('id') or (edge.get('kind') or 'flow') not in {'input', 'flow'}:
+                continue
+            target = str(edge.get('targetFieldKey') or edge.get('target_field_key') or '').strip()
+            if not target:
+                continue
+            if target in wired:
+                raise ValueError(f'AI 应用字段 {target} 有多条输入，请先核对连接')
+            wired[target] = edge.get('from')
+        for target in wired:
+            if not any(field_key(field) == target for field in fields):
+                raise ValueError(f'AI 应用字段 {target} 已不存在或未启用，请重新选择字段')
         field_values, inputs, parameters = {}, {}, {}
         media_by_kind = {kind: [ref for ref in refs if ref.get('kind') == kind]
                          for kind in ('text', 'image', 'video', 'audio')}
@@ -1164,21 +1204,17 @@ def request_for(canvas, node, *, app_fields=None, comfy_fields=None, model_profi
                 key, binding_key, str(field.get('paramid') or '').strip(),
             ))
             requested_ref = str(bindings.get(key) or bindings.get(binding_key) or '').strip()
-            if requested_ref:
+            connected = key in wired or binding_key in wired
+            if requested_ref and not connected:
                 bound = next((ref for ref in refs
-                              if requested_ref in ref_aliases(ref) and ref.get('kind') == kind), None)
+                              if not ref.get('targetFieldKey') and requested_ref in ref_aliases(ref) and ref.get('kind') == kind), None)
             if bound is None and kind in media_by_kind:
                 target_bound = next((ref for ref in refs
                                      if str(ref.get('targetFieldKey') or ref.get('target_field_key') or '')
                                      in {key, binding_key}
+                                     and (not connected or ref.get('inputSourceNodeId') == wired.get(key, wired.get(binding_key)))
                                      and ref.get('kind') == kind), None)
                 bound = target_bound
-            connected = any(
-                str(edge.get('to') or '') == str(node.get('id') or '')
-                and str(edge.get('targetFieldKey') or edge.get('target_field_key') or '') in {key, binding_key}
-                and str(edge.get('kind') or 'input') not in {'result', 'story', 'history'}
-                for edge in canvas.get('connections', []) if isinstance(edge, dict)
-            )
             if bound is None and not connected and kind in media_by_kind and media_field_counts[kind] == 1 and len(media_by_kind[kind]) == 1:
                 bound = media_by_kind[kind][0]
             bound_value = (bound or {}).get('text', (bound or {}).get('content', '')) if kind == 'text' else (bound or {}).get('url')
@@ -1387,13 +1423,14 @@ def request_for(canvas, node, *, app_fields=None, comfy_fields=None, model_profi
 class StudioExecution:
     def __init__(self, *, load_canvas, save_canvas, lock, storage, preflight, generate, collect, notify,
                  task_metadata=None, bind_execution_auth=None, execution_auth_scope=None,
-                 release_execution_auth=None, model_profile=None):
+                 release_execution_auth=None, model_profile=None, pending_recovery=None):
         self.load = load_canvas
         self.save = save_canvas
         self.lock = lock
         self.storage = storage
         self.preflight = preflight
         self.generate = generate
+        self.pending_recovery = pending_recovery
         self.collect = collect
         self.notify = notify
         self.task_metadata = task_metadata
@@ -1534,7 +1571,12 @@ class StudioExecution:
         try:
             await self._transition(canvas_id, task, 'running')
             with self.execution_auth_scope(str(task['id'])):
-                result = await self.generate(request)
+                try:
+                    result = await self.generate(request)
+                except Exception as exc:
+                    if not self.pending_recovery:
+                        raise
+                    result = await self.pending_recovery(task, request, exc)
                 if result.get('jimeng_pending') or result.get('pending'):
                     task['upstreamPending'] = copy.deepcopy(result)
                     await self._transition(canvas_id, task, 'recoverable', error='上游仍在运行，需查询原任务')

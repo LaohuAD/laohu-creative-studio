@@ -236,6 +236,79 @@ class ApiSettingsStartupBrowserTests(unittest.TestCase):
         }})()"""), True, "测试页源站未就绪，无法隔离设置主题和语言")
         self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.http_port}/static/api-settings.html?lang={lang}&theme={theme}"})
         self.assertTrue(self.state.provider_started.wait(10), "页面没有请求平台配置")
+        self.assertTrue(self.evaluate("""(async()=>{
+          for(let i=0;i<150;i++){
+            if(typeof startApiSettings==='function' && document.readyState!=='loading') return true;
+            await new Promise(resolve=>setTimeout(resolve,20));
+          }
+          return false;
+        })()"""), "设置页脚本未加载")
+
+    def test_model_rows_are_built_once_and_icons_survive_other_refreshes(self):
+        models = [f"fixture-{n}" for n in range(352)]
+        self.open_page(mode="ready", providers=[{"id":"fixture","name":"Fixture",
+            "enabled":True, "protocol":"openai", "image_models":models}])
+        result = self.evaluate("""(async()=>{
+            await startApiSettings();
+            let rowCount = 0;
+            const observer = new MutationObserver(records => {
+                for(const record of records) for(const node of record.addedNodes)
+                    if(node.matches?.('.model-row')) rowCount++;
+            });
+            observer.observe(document,{childList:true,subtree:true});
+            await loadProviders();
+            observer.disconnect();
+            const first=document.querySelector('.model-row .icon-btn svg');
+            refreshIcons();
+            await Promise.resolve();
+            return [rowCount,document.querySelectorAll('.model-row .icon-btn svg').length,
+                    !!first?.isConnected];
+        })()""")
+        self.assertEqual(result, [len(models), len(models), True])
+
+    def test_comfy_editor_loads_on_first_visit_and_keeps_its_document(self):
+        self.open_page(mode="ready", providers=[{"id":"fixture","name":"Fixture",
+            "enabled":True, "protocol":"openai"}])
+        result = self.evaluate("""(async()=>{
+            await startApiSettings();
+            const frame=document.querySelector('.comfyui-settings-embed');
+            const deferred=!frame.hasAttribute('src');
+            document.getElementById('localComfyuiNav').click();
+            for(let i=0;i<100;i++){
+                if(frame.contentDocument.readyState==='complete' &&
+                   frame.contentWindow.location.pathname==='/static/comfyui-settings.html') break;
+                await new Promise(resolve=>setTimeout(resolve,30));
+            }
+            const current=frame.contentDocument;
+            selectProvider('fixture');
+            document.getElementById('localComfyuiNav').click();
+            await new Promise(resolve=>setTimeout(resolve,120));
+            return [deferred,frame.contentWindow.location.pathname,frame.contentDocument===current];
+        })()""")
+        self.assertEqual(result, [True, "/static/comfyui-settings.html", True])
+
+    def test_tab_language_sync_keeps_focused_row_and_applies_real_language_change(self):
+        self.open_page(mode="ready", providers=[{"id":"fixture","name":"Fixture",
+            "enabled":True, "protocol":"openai", "image_models":["example"]}])
+        result = self.evaluate("""(async()=>{
+            await startApiSettings();
+            const input=document.querySelector('.model-row input');
+            input.focus();
+            input.setSelectionRange(1,4);
+            let changes=0;
+            window.addEventListener('studio-lang-change',()=>changes++);
+            function sync(lang){
+                window.dispatchEvent(new MessageEvent('message',{source:window.parent,origin:location.origin,
+                    data:{type:'studio-lang',lang}}));
+            }
+            sync('zh');
+            const unchanged=[changes,input.isConnected,document.activeElement===input,
+                             input.selectionStart,input.selectionEnd];
+            localStorage.setItem('studio_lang','en');
+            sync('en');
+            return [...unchanged,changes,document.documentElement.lang];
+        })()""")
+        self.assertEqual(result, [0, True, True, 1, 4, 1, "en"])
 
     def wait_for_state(self, state):
         return self.evaluate(f"""(async()=>{{

@@ -11,7 +11,11 @@
         }
         if(/audio|music/.test(type))return 'audio';
         if(/video/.test(type))return 'video';
-        if(/image|ai-app|comfy/.test(type))return n.outputKind||'image';
+        if(/ai-app|comfy/.test(type)){
+            const output=n.images?.[0]?.kind||n.outputKind;
+            return output==='music'?'audio':output||'image';
+        }
+        if(/image/.test(type))return n.outputKind||'image';
         return /text/.test(type)?'text':'';
     }
     function update(node,patch,nodes,connections){

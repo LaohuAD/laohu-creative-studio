@@ -9,7 +9,7 @@ from studio_modules import (
     CONNECTION_MODULE_IDS, PREPARATION_MODULE_IDS, STUDIO_CAPABILITY_LABELS,
     studio_module_identity,
 )
-from studio_projects import _raise_store_error
+from studio_projects import StudioProjectStore, _raise_store_error
 
 AGENT_OPERATION_MAX_ATTEMPTS = 3
 AGENT_OPERATION_RETRY_BACKOFF_SECONDS = (2, 5)
@@ -120,6 +120,8 @@ def capability_usage_guide(module: str, project_id: str, base: str, lang: str) -
     nodes_url = f'{base}/api/agent/canvases/{graph_id}/nodes'
     commands_url = f'{base}/api/agent/canvases/{graph_id}/commands'
     examples = {
+        'live2d': ('用这张立绘制作本项目的虚拟讲解员，拆好眼口、双臂和挥手姿势。',
+                   'Build the avatar in this project from this drawing, including eyes, mouth, arms and a wave.'),
         'motion': ('用动画项目的配音端口朗读这段口播，把音频加入本片素材。',
                    'Read this narration with the animation voice-over port and add the audio to this project.'),
         'canvas': ('用当前画布的图片创作能力，根据这段描述生成一张图片。',
@@ -196,6 +198,80 @@ MOTION_PROGRESS_INSTRUCTION = {
 }
 
 
+def live2d_project_guide(base, project_id, english):
+    from studio_live2d_generation import generation_guide
+    from studio_pet_activity import activity_guide
+    api = f'{base}/api/studio/live2d/{project_id}'
+    if english:
+        intro = (
+            f'## One project, one avatar\n\nRead GET {api}. Check revision, live2d.source_id and layers. '
+            'For a new design use a front-facing illustration with distinct shoulders, hands, eyes and lips. '
+            'To reuse an existing avatar template, identify the requested source in GET /api/studio/projects?module=live2d. '
+            'Read its live2d record and copy source_id, layers, width, height and landmarks to the empty target '
+            'with the target expected_revision. Reuse media IDs. Keep the original template and its task history separate. '
+            f'For an existing image reuse its mat_ or res_ ID. For a local file POST {base}/api/local-assets/upload '
+            f'as multipart files and use files[0].id. PUT {api} with {{expected_revision,source_id}}. '
+            'Replacing the portrait resets the active rig. Confirm intent before replacing an existing character. '
+            'For alignment, preserve the complete layers list and edit bounds x/y/w/h in source pixels. '
+            'Layer trials are local. Match the project and revision, merge only requested fields by layer id into the complete saved layers. '
+            'offsetX/Y use pixels at 864px width. scale defaults to 1. keyformOffsets.left/right/up/down are relative at ±30 degrees. '
+            'clipBy is a layer ID (empty disables clipping), invertMask reverses it. Merge requested landmark_changes into the existing landmarks by key (normalized coordinates). Do not persist solo, inspection angles or live samples. '
+            'During initial extraction assembling=true keeps the portrait visible. For a custom rig, verify the layers '
+            'then PUT the complete layers array with expected_revision to show it. '
+            'Save with expected_revision. Check the current record before each write and recompare on 409. '
+            'To set the default performance PUT {expected_revision,settings:{pose:"wave",expression:"happy"}}. '
+            'Adjust armL/R, elbowL/R and wristL/R from -1 to 1 in settings. '
+            f'GET {api}/performance returns limits and a recent live frame, or live=null when unavailable. '
+            'Parameters → Copy for Agent provides an optional preview snapshot. Treat live as observations only. '
+            'For a fixed value, merge only requested keys into the saved settings.overrides and PUT the resulting map '
+            'with expected_revision. Remove a key to resume tracking. Adjust headGain or expressionGain (0.1–2), '
+            'smoothing (0–1) or blinkRate (0.25–3) to change dynamics. Use Face tracking for microphone or local audio. '
+            'Upload narration as above and PUT {expected_revision,audio_id}. A null audio_id detaches it. '
+            'For an existing Nano ZIP or layered PSD, run const archive = await import("/static/live2d/archive.js") '
+            'in a browser on the Studio origin. Use await archive.importRig(projectId,revision,file) with a browser File '
+            'to replace the rig. For browser download use await archive.exportRig(projectId,"zip" or "psd"). '
+            'For code animation import Live2DStage from /static/live2d/stage.js, load the returned live2d object, '
+            'then render(seconds, {mouth,pose,expression,gazeX,gazeY}) on the timeline. '
+            'For presenterHands rigs with a hand_atlas, use pose "pointLeft" or "pointRight" for a three-second cue '
+            'toward the top left or right of the screen. Set poseTime to seconds since the cue and omit gazeX/Y. '
+            'With pose "explain", pass speech (smoothed emphasis, 0 to 1) separately from mouth.\n')
+    else:
+        intro = (
+            f'## 一个项目对应一个角色\n\n先 GET {api}，核对 revision、live2d.source_id 和 layers。'
+            '新项目为空时，按用户指令使用来图或设计新立绘。需要创作新图时可从 /laohu 发现已安装的 laohu-image，'
+            '让人物正面、双臂与躯干分开、手指完整可见、眼口清楚、底色干净。\n\n'
+            '用户说“用 Re7 模板在这个空项目里做一份”时，从 GET /api/studio/projects?module=live2d 核对指定模板的 ID，'
+            '再 GET /api/studio/live2d/{模板ID}。将模板 live2d 中的 source_id、layers、width、height、landmarks '
+            '和当前空项目的 expected_revision 一起 PUT 到当前项目。复用原素材 ID，保留模板原件，任务记录各归各项目。\n\n'
+            f'已有素材使用 mat_ 或 res_ 标识。本地来图先 POST {base}/api/local-assets/upload，multipart 字段 files，'
+            f'取 files[0].id。PUT {api} 提交 {{expected_revision,source_id}}。换立绘会重置当前部件，先核对替换意图。'
+            '只调位置时保留完整 layers 列表，各层 bounds 的 x、y、w、h 使用原画像素，携带 expected_revision。'
+            '图层试调只在本页预览。核对快照的项目和修订后，按图层 id 只合并用户指定的字段，保留完整 layers 和素材引用。'
+            'offsetX、offsetY 按 864 像素宽计，scale 默认 1。keyformOffsets 的 left、right、up、down 分别是左右转、抬头、低头 30° 时相对正面的偏移与缩放（1 表示不变）。'
+            'clipBy 指定蒙版图层 ID，空字符串关闭，invertMask 表示反向。支点试调 landmark_changes 为归一化坐标，只按指定键合并到原 landmarks。不要保存独显、检查视角或整帧实时值。'
+            '首次拆件期间 assembling=true 表示页面暂时展示原图。特殊造型缺少常规五官时，核对后用 PUT 提交完整 layers 和 expected_revision 即可展示。'
+            '保存默认表演可提交 {expected_revision,settings:{pose:"wave",expression:"happy"}}。'
+            '抬臂、屈肘、转腕分别调 settings 里的 armL、elbowL、wristL，右侧把 L 换成 R，范围 -1 到 1。'
+            f'用户要调表演时，先 GET {api}/performance 读取 limits 和最近实时帧 live。live 为 null 时可请用户打开角色页操作，或在「参数」点「复制给 Agent」。'
+            '实时帧只供参考。比如“转头轻一点”可降低 settings.headGain，头部和表情增益 headGain、expressionGain 取 0.1 到 2，smoothing 取 0 到 1，blinkRate 取 0.25 到 3。'
+            '“固定向左转 10 度”时，读取原 settings.overrides，合并 angleX:-10 后 PUT {expected_revision,settings:{overrides:合并后的完整映射}}。'
+            '恢复联动时从映射中去掉指定项，空映射解除全部固定。保留其他已存项，禁止把整帧写成固定值。'
+            '自动动作和渲染开关为 settings 中的 autoBlink、breathing、sway、physics、glueEnabled、clippingMasksEnabled、dynamicDrawOrder、bangsShadow、eyeThroughBangs。'
+            '用户说“让角色跟这段录音讲解”时，按来图方式上传配音，PUT {expected_revision,audio_id}，在「面捕」点「播放配音」。传 null 可解除配音关联。音频文件按钮只在浏览器内试听。'
+            '写前重读基线，409 后核对实际变动，同一部件冲突时先请用户选择。\n\n'
+            '已有 Nano 角色 ZIP 或分层 PSD 时，在画梦枋同源浏览器页面执行 const archive = await import("/static/live2d/archive.js")，'
+            '用浏览器 File 作为 file，执行 await archive.importRig(项目ID, revision, file) 导入整套角色。导入会替换原有部件。'
+            '导出时监听浏览器下载，执行 await archive.exportRig(项目ID, "zip") 或将格式换为 "psd"。\n\n'
+            '制作代码动画时可从 /static/live2d/stage.js 导入 Live2DStage，实例化后 await stage.load(返回的 live2d 对象)，'
+            '逐帧调用 stage.render(秒数, {mouth,pose,expression,gazeX,gazeY})，mouth 从 0 到 1，视线从 -1 到 1。'
+            '有 landmarks.presenterHands 和 hand_atlas 的主播可用 stage.render(t,{pose:"pointRight",poseTime:t-起始秒})'
+            '指向画面右上，pointLeft 指向左上。每次留 3 秒，不传 gazeX 和 gazeY 时视线自动跟随。'
+            '交替讲解用 pose:"explain"，用平滑后的语音强度 speech（0 到 1）控制手势，mouth 单独控制口型。'
+            '已校准的角色可从 landmarks.portraitFrame（半身）、closeFrame（近景）取 zoom、panX、panY。'
+            '全身为 zoom 1、panX 和 panY 均为 0。近景突出眼神和口型，指示动作使用半身或全身。\n')
+    return intro + generation_guide(api, english) + activity_guide(api, english)
+
+
 def motion_project_guide(base, project_id, lang):
     api = f'{base}/api/studio/motion/projects/{project_id}'
     preferences = f'{base}/api/studio/motion/library/preferences'
@@ -233,6 +309,8 @@ def project_read_guide(module: str, project_id: str, base: str, language: str, *
     english = language == 'en'
     project_url = f'{base}/api/studio/projects/{project_id}?module={module}'
     reads = {
+        'live2d': (f'/api/studio/live2d/{project_id}', 'id, revision, live2d.source_id, live2d.layers, live2d.pet, live2d.references',
+                   '主播立绘、已保存的部件数、桌宠和设定图', 'portrait, part count, companion and references'),
         'motion': (f'/api/studio/motion/projects/{project_id}/workspace', 'project_id, brief.exists, skill_entry',
                    '是否已有制作简报', 'whether the project has a production brief'),
         'canvas': (f'/api/agent/canvases/{project_id}/nodes', 'canvas_id, canvas_revision, nodes',
@@ -310,8 +388,94 @@ def canvas_batch_guide(base, project_id, language):
             f'{end}\n\n')
 
 
+def music_mv_guide(base, language, project_id='{project_id}'):
+    music = f'{base}/api/studio/music/{project_id}'
+    plan = f'{music}/mv-plans/{{plan_id}}'
+    capabilities = f'{base}/api/agent/capabilities'
+    canvas = f'{base}/api/agent/canvases/{{canvas_id}}'
+    import_args = f'{{music_project_id:"{project_id}", plan_id?, source_revision, expected_canvas_revision, scope, mode?}}'
+    if language == 'en':
+        return (
+            '## Music video production\n\n'
+            f'1. Verify the song using agent-context. Read GET {music} for the saved song and audio IDs, then GET {music}/mv-plans. '
+            f'For the chosen plan, read GET {plan}/source-status and GET {music}/timed-lyrics for its bound audio. '
+            f'Pass `audio_variant_id` or `reference_audio_id` to read the actual track. Use `format=srt` to export its SRT. '
+            f'Read GET {plan}/assets and GET {plan}/parts before editing.\n'
+            '2. Build a continuous timeline with non-overlapping parts. Reserve instrumental sections for the intro, interludes, and outro. '
+            'Set `audio_binding` on `create_mv_plan` or use `rebind_mv_audio` with the plan ID. '
+            'Use `draft_untimed` for previs without audio, `audio_without_srt` for audio without timestamped lyrics, and `bound_audio` for a track with real timestamped lyrics. '
+            'Keep planning estimates in `set_mv_parts`. Use `import_timed_lyrics` with the track ID and `format:"srt", srt_text`, or `format:"lines", lines` with actual timestamps.\n'
+            '3. Use laohu-assets for character, prop, scene, costume, state, still reference, video, and voice assets. Save each with save_mv_asset before set_part_video_prompt. '
+            'Use laohu-video’s three sections 【基础设定】, 【场景与人物初态】, and 【画面内容】. Bind @图片N, @音频N, and @视频N once in 【基础设定】 '
+            'and match each media type and slot to its stable `asset_id` in `asset_refs`. Use the bound names throughout the other sections. '
+            'Save the formal prompt in `video_prompt` and any production note in `prompt_note`.\n'
+            f'4. POST {music}/mv-commands with request_id, expected_revision, action, and args. Use a single batch of ordered operations for dependent writes. '
+            f'Recover the receipt with GET {music}/mv-commands/{{request_id}} or replay the identical payload with the same request_id. '
+            'On 409 reread the saved baseline before preparing a new request. Check `needs_retime` and `video_prompt_needs_review` after source changes.\n\n'
+            '### MV versions and restoration\n\n'
+            'Read `versions`, `current_version_id`, and `current_version_number` in the timed-lyrics JSON and on each asset. '
+            'The parts response has `parts_versions`, `current_parts_version_id`, and `current_parts_version_number`. '
+            'Each part has `video_prompt_versions`, `current_video_prompt_version_id`, and `current_video_prompt_version_number`. '
+            'Version IDs are content hashes. Matching content reuses its version, and new content receives the next V1/V2/… number. '
+            'Restoring a version keeps newer entries. Each history retains the most recent 100 entries, and older projects may show a read-only V1 until the next write.\n\n'
+            f'POST {music}/mv-commands with `action:"restore_mv_version"` and `args` containing `target_type`, `version_id`, and the target identifiers below. '
+            'This action also works inside `batch`. Use the current `expected_revision` and a fresh `request_id` for each intended write. An unknown version ID returns 404.\n\n'
+            '- `timed_lyrics` requires exactly one of `audio_variant_id` and `reference_audio_id`. Restored timestamps are checked against bound parts. Review `needs_retime` where flagged.\n'
+            '- `parts` requires `plan_id`. Matched part IDs keep their prompts, notes, asset slots, and prompt histories. Review prompts flagged after timing or source text changes.\n'
+            '- `asset` requires `plan_id` and `asset_id`. This restores the body on the same asset ID and keeps its current metadata.\n'
+            '- `video_prompt` requires `plan_id` and `part_id`. This restores the prompt and note. Set `restore_asset_refs:true` to restore the saved slots whose asset IDs still exist. `restore_asset_refs` defaults to `false`.\n\n'
+            '### Canvas handoff\n\n'
+            f'For a requested handoff, check GET {capabilities} for `import_music_mv` and `content_write_guard.server_enforced === true`. '
+            f'Read the saved music `revision` as `source_revision` and GET {canvas}/nodes for `canvas_revision`. '
+            f'POST {canvas}/commands with `request_id`, `action:"import_music_mv"`, and `args` containing `{import_args}`. '
+            'Pass the destination revision as `expected_canvas_revision`. Use `scope` `{"type":"plan"}` or `{"type":"parts","ids":[...]}`. '
+            '`mode:"append"` reuses matching imported items. After `MUSIC_MV_SOURCE_CHANGED`, use `mode:"new_snapshot"` when the user wants an additional copy with its own layout. '
+            f'Read the receipt at GET {canvas}/commands/{{command_id}} using the returned `id`. '
+            f'If the response is lost, find the original `request_id` in GET {canvas}/commands or replay the identical request. '
+            'A single canvas write creates reference and text materials and groups. Generation requires separate user authorization.\n'
+        )
+    return (
+        '## 音乐 MV 制作\n\n'
+        f'1. 用 agent-context 核对歌曲。先读 GET {music} 的已保存歌曲和音频 ID，再读 GET {music}/mv-plans。'
+        f'选定方案后读取 GET {plan}/source-status，按绑定音频的 `audio_variant_id` 或 `reference_audio_id` 读取 GET {music}/timed-lyrics。'
+        f'导出 SRT 时传 `format=srt`。编辑前读取 GET {plan}/assets 和 GET {plan}/parts。\n'
+        '2. 分段衔接成连续时间轴，禁止重叠，前奏、间奏和尾奏按器乐内容留段。逐句对齐以真实时间戳或 SRT 为准。'
+        '新建时用 `create_mv_plan` 的 `audio_binding`，已有方案用 `rebind_mv_audio` 并传方案 ID。'
+        '无音频的预演方案使用 `draft_untimed`，绑定音频但没有时间戳歌词时用 `audio_without_srt`，绑定已有真实时间戳的音频时用 `bound_audio`。'
+        '预演估时写在 `set_mv_parts` 中。导入真实时间戳时，用 `import_timed_lyrics` 传音频 ID，SRT 对应 `format:"srt", srt_text`，时间行对应 `format:"lines", lines`。\n'
+        '3. 通过 laohu-assets 设计人物、道具、场景、服装、状态、静态画面参考、视频参考和声音参考。先用 save_mv_asset 保存资产，再执行 set_part_video_prompt。'
+        '提示词只保留 laohu-video 的【基础设定】【场景与人物初态】【画面内容】三段。'
+        '在【基础设定】一次绑定 @图片N、@音频N、@视频N，使媒体类型和槽号与 `asset_refs` 中的稳定 `asset_id` 对应，后两段沿用绑定名称。'
+        '正式提示词存入 `video_prompt`，制作用的补充说明存入 `prompt_note`。\n'
+        f'4. POST {music}/mv-commands 提交 request_id、expected_revision、action 和 args。相互依赖的写入按顺序放进一次 batch。'
+        f'用 GET {music}/mv-commands/{{request_id}} 查原回执，也可用相同 request_id 和完全相同载荷恢复。'
+        '遇到 409，重读已保存的基线再拟新请求。来源变化后检查 `needs_retime` 和 `video_prompt_needs_review`。\n\n'
+        '### MV 版本与恢复\n\n'
+        '时间轴 JSON 和每个资产条目均返回 `versions`、`current_version_id`、`current_version_number`。'
+        '分段响应返回 `parts_versions`、`current_parts_version_id`、`current_parts_version_number`。'
+        '每段返回 `video_prompt_versions`、`current_video_prompt_version_id`、`current_video_prompt_version_number`。'
+        '版本 ID 是内容指纹。相同内容沿用已有版本，新内容按 V1、V2……递增。'
+        '切回历史版本时保留更新的记录。每份历史最多保留最近 100 版，旧记录可能先显示只读 V1，下一次写入时再归档。\n\n'
+        f'向 {music}/mv-commands POST `action:"restore_mv_version"`，`args` 包含 `target_type`、`version_id` 和下列目标标识。'
+        '也可放入 `batch`。每次明确写入都携带当前 `expected_revision` 和新的 `request_id`。版本 ID 未找到时返回 404。\n\n'
+        '- `timed_lyrics` 在 `audio_variant_id` 与 `reference_audio_id` 中选填一个。恢复后检查绑定分段，带 `needs_retime` 的段需要复核对时。\n'
+        '- `parts` 使用 `plan_id`。ID 匹配的段保留提示词、说明、素材槽位及提示词历史。时间范围或来源文字变化时，复核标记的提示词。\n'
+        '- `asset` 使用 `plan_id` 和 `asset_id`。恢复该资产的正文，沿用原有资产 ID 与当前属性。\n'
+        '- `video_prompt` 使用 `plan_id` 和 `part_id`。恢复提示词与说明，`restore_asset_refs` 默认为 `false`。设为 `true` 时同时恢复仍有对应资产的历史槽位。\n\n'
+        '### 移交画布\n\n'
+        f'用户要求移交时，先读 GET {capabilities}，确认提供 `import_music_mv` 且 `content_write_guard.server_enforced === true`。'
+        f'使用歌曲的已保存 `revision` 作为 `source_revision`，通过 GET {canvas}/nodes 读取目标普通画布的 `canvas_revision`。'
+        f'向 {canvas}/commands POST `request_id`、`action:"import_music_mv"` 和 `args` `{import_args}`。'
+        '目标画布修订填入 `expected_canvas_revision`。`scope` 可用 `{"type":"plan"}` 或 `{"type":"parts","ids":[...]}`。'
+        '`mode:"append"` 复用匹配的已导入项。遇到 `MUSIC_MV_SOURCE_CHANGED` 后，用户要求保留旧内容另存一组时使用 `mode:"new_snapshot"`。'
+        f'用返回的 `id` 读取 GET {canvas}/commands/{{command_id}}。回包丢失时，从 GET {canvas}/commands 查找原 `request_id`，也可重放完全相同的请求。'
+        '一次画布保存创建引用素材、文字素材和分组。生成需要用户另行授权。\n'
+    )
+
+
 def create_connection_router(get_project, read_snapshot=None, *, read_motion_preferences=None):
     router = APIRouter(prefix='/api/studio', tags=['Project connection'])
+    snapshot_store = getattr(read_snapshot, '__self__', None)
 
     async def lookup_project(project_id: str, module: str):
         if module not in CONNECTION_MODULE_IDS:
@@ -327,6 +491,13 @@ def create_connection_router(get_project, read_snapshot=None, *, read_motion_pre
             raise HTTPException(404, '模块不存在')
         return PlainTextResponse(module_calling_guide(module, str(request.base_url).rstrip('/'), lang))
 
+    @router.get('/modules/music/mv.md')
+    async def music_mv_document(request: Request, lang: str = 'zh'):
+        return PlainTextResponse(
+            music_mv_guide(str(request.base_url).rstrip('/'), 'en' if lang.startswith('en') else 'zh'),
+            media_type='text/markdown; charset=utf-8',
+        )
+
     @router.get('/modules/{module}/preparation.md')
     async def preparation_document(module: str, lang: str = 'zh'):
         if module not in PREPARATION_MODULE_IDS:
@@ -341,6 +512,8 @@ def create_connection_router(get_project, read_snapshot=None, *, read_motion_pre
         elif module == 'article':
             text = (prep + '只有用户明确要求公众号排版时，才可通过 `/laohu-htmlshow` 发现内部 `laohu-htmlshow-gzh` 能力；三级能力不单独注册，接入时只核实环境与作品，不调用创作 Skill。'
                     '工作台只提供主题目录和示例，不包含 Skill，也不直接发布公众号。已有目标文章时沿用其项目 ID；尚未选定时等待用户选择。收到创作要求后再开始写作。')
+        elif module == 'live2d':
+            text = prep + '虚拟形象每个项目对应一个角色。从项目卡片接入后可上传立绘或按要求制作新图，按项目指南拆件。'
         elif module == 'motion':
             text = prep + '动画制作使用本机 laohu-motion 的原生工作台。检查 Node.js 和技能入口 scripts/laohu-showreel.mjs。也可用 LAOHU_MOTION_SKILL_DIR 指向已安装技能的目录。新建项目后通过其卡片接入，沿用返回的工程目录。'
         elif module == 'music':
@@ -365,6 +538,8 @@ def create_connection_router(get_project, read_snapshot=None, *, read_motion_pre
             elif module == 'article':
                 text = (prep_en + 'For WeChat typesetting, `/laohu-htmlshow` may discover its internal `laohu-htmlshow-gzh` capability; this is optional and must not be registered separately or invoked merely because the article project was connected. '
                         'The workbench contains only a theme catalog and examples, not a Skill, and does not publish to WeChat. Keep the selected article ID, or wait for the user to choose an article if none was supplied. Begin writing only on request.')
+            elif module == 'live2d':
+                text = prep_en + 'Each avatar project holds one character. Connect through its card and follow the portrait and rigging guide.'
             elif module == 'motion':
                 text = prep_en + 'Animation uses the local laohu-motion workbench. Check Node.js and scripts/laohu-showreel.mjs. LAOHU_MOTION_SKILL_DIR may point to an existing installation. Connect through the selected project card and use its returned directory.'
             elif module == 'music':
@@ -386,7 +561,17 @@ def create_connection_router(get_project, read_snapshot=None, *, read_motion_pre
             if module not in CONNECTION_MODULE_IDS:
                 raise HTTPException(404, '模块不存在')
             try:
-                snapshot = read_snapshot(project_id, module)
+                if module == 'music' and isinstance(snapshot_store, StudioProjectStore):
+                    from studio_music_mv import mv_summary
+
+                    # The existing snapshot callback and the MV summary share a project revision.
+                    with snapshot_store.lock:
+                        snapshot = read_snapshot(project_id, module)
+                        summary = mv_summary(snapshot_store.read_music_record(project_id)['music'])
+                    snapshot['fact'].update(has_timed_lyrics=summary['has_timed_lyrics'],
+                                            mv_plans=summary['plan_count'])
+                else:
+                    snapshot = read_snapshot(project_id, module)
             except Exception as exc:
                 _raise_store_error(exc)
             response.headers['Cache-Control'] = 'no-store'
@@ -402,22 +587,32 @@ def create_connection_router(get_project, read_snapshot=None, *, read_motion_pre
                 'novel': f'{studio}/novels/{project_id}', 'music': f'{studio}/music/{project_id}',
                 'article': f'{studio}/articles/{project_id}', 'hypit': f'{studio}/hypit/projects/{project_id}',
                 'motion': f'{studio}/motion/projects/{project_id}',
+                'live2d': f'{studio}/live2d/{project_id}',
             }[module]
             read, write = {
                 'canvas': ('/nodes', 'POST /commands'), 'script': ('', 'POST /commands'),
                 'novel': ('/manifest', 'POST /commands'), 'music': ('', 'PUT'),
                 'article': ('/versions', 'PUT'), 'hypit': ('/files', 'PUT /files'),
                 'motion': ('/workspace', 'PUT /brief'),
+                'live2d': ('', 'PUT'),
             }[module]
             method, _, path = write.partition(' ')
             routes = {'read': f'GET {module_path}{read}', 'write': f'{method} {module_path}{path}',
                       'guide': f'{studio}/projects/{project_id}/connection.md?module={module}&lang={language}'}
+            refs = f'{studio}/project-media/{module}/{project_id}/canvas-references'
+            routes.update(resolve_canvas_media=f'POST {refs}/resolve', link_canvas_media=f'PUT {refs}',
+                          project_media=f'GET {studio}/project-media?module={module}&project_id={project_id}')
             if module == 'canvas':
                 routes['read_nodes'] = f'POST {canvas}/nodes/query'
                 routes['command_receipt'] = f'GET {canvas}/commands/{{command_id}}'
             if module == 'script':
                 routes['production_assets'] = f'GET {module_path}/production-assets'
                 routes['production_parts'] = f'GET {module_path}/production-parts'
+            if module == 'music':
+                routes.update(timed_lyrics=f'GET {module_path}/timed-lyrics',
+                              mv_plans=f'GET {module_path}/mv-plans',
+                              mv_commands=f'POST {module_path}/mv-commands',
+                              mv_guide=f'{studio}/modules/music/mv.md?lang={language}')
             result = {**snapshot, 'routes': routes,
                       'instruction': ('Read the relevant guide before an unfamiliar edit or generation. Compare affected '
                                       'fields against your baseline and use the documented revision or hash guard.'
@@ -531,6 +726,8 @@ Drag the group title bar to move the group and its members. Drag empty space ins
             common += ('页面只是展示，同项目允许多开或全部关闭，服务端保存与任务继续有效。'
                        '使用 node_number 指定稳定节点编号；不要根据数组位置推算。'
                        f'生成后通过 GET {base}/api/studio/tasks/{{task_id}} 查询实际任务。\n')
+        elif module == 'live2d':
+            common += live2d_project_guide(base, project_id, False)
         elif module == 'motion':
             common += motion_project_guide(base, project_id, 'zh')
         elif module == 'hypit':
@@ -591,10 +788,12 @@ Drag the group title bar to move the group and its members. Drag empty space ins
         else:
             music_url = f'{base}/api/studio/music/{project_id}'
             common += ('歌曲项目、列表、改名和删除复用共享 StudioProjectStore；音乐内容与项目元数据分开按项目 ID 读取。先读取当前服务 OpenAPI 并按实际路由操作，不得猜接口、直接写文件或绕过工作台读取密钥/磁盘。连接、读取和保存都不自动创作或生成。\n'
-                       f'歌曲内容：GET {music_url}；响应包含 revision、source_sha256、title、lyrics、style_prompt、notes、cover_prompt、title_candidates、selected_title_candidate_id、score_refs、reference_audio_refs、audio_variants、cover_variants、selected_audio_variant_id、selected_cover_variant_id。source_versions 保留歌词/风格/说明等来源的不可变快照；source_sha256 是服务端指纹，不自行猜算法。\n'
+                       f'歌曲内容：GET {music_url}；响应包含 revision、source_sha256、title、lyrics、controlled_lyrics、style_prompt、exclude_prompt、notes、cover_prompt、title_candidates、selected_title_candidate_id、score_refs、reference_audio_refs、audio_variants、cover_variants、selected_audio_variant_id、selected_cover_variant_id 和 mv_summary。source_versions 保留歌词/风格/说明等来源的不可变快照；source_sha256 是服务端指纹，不自行猜算法。\n'
+                       '造梦技能字段映射中，lyrics 保存纯歌词，controlled_lyrics 保存嵌入演唱控制标注的歌词，style_prompt 保存不超过 1000 个 Unicode 码点的三段式 Style Prompt，exclude_prompt 保存可选的平台排除词，cover_prompt 保存 laohu-cover 用的封面提示词。\n'
+                       f'下文包含 MV 制作和版本恢复操作。单独查阅可打开[音乐 MV 制作指南]({base}/api/studio/modules/music/mv.md?lang=zh)。\n'
                        f'保存：PUT {music_url}，必须携带 expected_revision。只提交要修改的歌曲字段；标题候选使用 title_candidates 与 selected_title_candidate_id，乐谱/参考音频用共享 asset_id 或 result_id 作为 score_refs/reference_audio_refs。乐谱格式限 abc、musicxml、midi，服务端会核对共享文件的名称、MIME 与实际内容。外部 Agent 添加现成作品时可提交 audio_refs/cover_refs，它们只接受可解析的共享素材/结果引用；run_id、来源快照和历史状态由服务端生成，不能伪造。409 时重新读取当前版本并合并，不能用旧 revision 覆盖。\n'
-                       '每个歌曲/封面结果版本保存生成时的标题、歌词、风格、备注、来源指纹和接受 revision；编辑歌曲源文不会改写已有版本。timed_lyrics 按音频版本 ID 保存，时间单位为秒，行结构为 {start,end?,text}。选中历史版本必须通过独立字段明确保存；生成或接入历史本身不自动替用户选择。媒体只引用共享结果 ID，不复制文件或暴露磁盘路径。\n'
-                       f'直接编辑与版本：PUT {music_url} 携带 expected_revision，仅发送修改字段。自动保存使用 archive:false；结束编辑以 archive:true、archive_fields:["lyrics"]（或 title/style_prompt/notes/scores）归档，Agent 正式写入默认 archive:true。field_versions 是按字段去重的正式版本，source_versions 是旧完整快照，不能当独立字段历史恢复。POST {music_url}/versions/{{field}}/{{version_id}}/restore 携带 expected_revision 只恢复对应文字字段，不改其他字段。相同内容沿用已有版本。乐谱编辑通过 score_edit:{{reference_id,source}}；草稿保存在 score_drafts，归档产生新的共享文件引用并更新 selected_score_ref_id，失败保留草稿及 score_draft_error。生成前必须处理未归档乐谱草稿。ABC 复制和提交均使用原始文本，不从展示表格重建；YuE2 原生方言包含 Vocal/Ins 声部、节奏头、段落注释及和弦符号，任意 ABC 不等于已验证兼容，按模型当前官方契约校验。界面只编辑和管理结果，生成由用户明确要求后的 Agent 调用完成。\n'
+                       'audio_variants 和 cover_variants 保留不可变的结果版本与接受时的来源快照，包含标题、歌词、风格、备注、来源指纹和接受 revision。分别用 selected_audio_variant_id 和 selected_cover_variant_id 明确采用历史版本。timed_lyrics 按音频版本 ID 保存，时间单位为秒，行结构为 {start,end?,text}。媒体只引用共享结果 ID，不复制文件或暴露磁盘路径。\n'
+                       f'直接编辑与版本：PUT {music_url} 携带 expected_revision，仅发送修改字段。自动保存使用 archive:false；结束编辑以 archive:true、archive_fields:["lyrics"] 归档。可归档的文字字段为 `title`, `lyrics`, `controlled_lyrics`, `style_prompt`, `exclude_prompt`, `notes`, `cover_prompt`，另可归档 `scores`，Agent 正式写入默认 archive:true。field_versions 是按字段去重的正式版本，source_versions 是旧完整快照，不能当独立字段历史恢复。POST {music_url}/versions/{{field}}/{{version_id}}/restore 携带 expected_revision 可恢复上述任一文字字段的历史版本。相同内容沿用已有版本。乐谱历史通过 selected_score_ref_id 选用。乐谱编辑通过 score_edit:{{reference_id,source}}；草稿保存在 score_drafts，归档产生新的共享文件引用并更新 selected_score_ref_id，失败保留草稿及 score_draft_error。生成前必须处理未归档乐谱草稿。ABC 复制和提交均使用原始文本，不从展示表格重建；YuE2 原生方言包含 Vocal/Ins 声部、节奏头、段落注释及和弦符号，任意 ABC 不等于已验证兼容，按模型当前官方契约校验。界面只编辑和管理结果，生成由用户明确要求后的 Agent 调用完成。\n'
                        f'音乐配置图：GET {base}/api/studio/music/settings-canvas；重置：POST {base}/api/studio/music/settings-canvas/reset；Agent 命令路由：POST {base}/api/agent/canvases/{{canvas_id}}/commands，canvas_id 固定为 music-settings。配置图与歌曲项目内容分开；它复用共享画布节点、模型启用清单、预检、任务和受管结果收集，不创建第二套凭据、模型目录或执行器。重置只清空配置图，不删除歌曲、版本、共享素材或已有任务/结果。\n'
                        f'明确要求生成歌曲时：POST {music_url}/generations，JSON {{purpose:"song",slot:"music",output_node_id,client_operation_id,request,base_revision?}}；封面使用 purpose:"cover" 与 slot:"image"。request 是本次用户输入，歌词、风格、参考音频及其他必要字段按当前共享节点/模型契约显式映射。服务端在接受时固定来源内容与配置图 revision 的私有快照。\n'
                        f'生成列表：GET {music_url}/generations；提交返回 run_id 后查询 GET {music_url}/generations/{{run_id}}。超时或重连后先查原 run_id；POST 受理不确定时仅真实接口保证幂等才用原 ID/载荷恢复，不换新 ID。queued/running、查询错误、cancelled 或用户取消均不新建任务。原 generation 明确终态 failed 后，在同一剩余三次总预算内自动用新 operation ID 重试，不逐次询问；保留并复用原授权请求、保留旧任务和结果，新 ID 不重置预算。按音乐契约核对实际可用的歌曲 revision/source 摘要与原请求/配置身份，不因字段未公开单独阻止；若无法保留/识别原请求，或可用证据显示 revision/配置冲突，停止并报告，不用当前歌词/配置草稿重建，也不臆造私有快照接口。生成及所需的结果关联完成后结束恢复。实际受管音频/图片结果关联失败时，查询同一任务重试关联，不重复调用模型。\n')
@@ -609,6 +808,8 @@ Drag the group title bar to move the group and its members. Drag empty space ins
                            'Query commands/{command_id} with the id returned in the receipt. If no receipt arrived, list commands on this canvas and match the submitted request_id. Reuse a request_id only for the exact payload. '
                            'Multiple editable tabs are allowed; saving and execution also work with all tabs closed.\n'
                            f'Task status: GET {base}/api/studio/tasks/{{task_id}}.\n')
+            elif module == 'live2d':
+                common += live2d_project_guide(base, project_id, True)
             elif module == 'motion':
                 common += motion_project_guide(base, project_id, 'en')
             elif module == 'hypit':
@@ -668,10 +869,12 @@ Drag the group title bar to move the group and its members. Drag empty space ins
             else:
                 music_url = f'{base}/api/studio/music/{project_id}'
                 common += ('Music project metadata and listing use the shared StudioProjectStore; musical content is loaded separately by project ID. Read the running service OpenAPI first and follow its actual routes. Never guess endpoints, write files directly, or bypass the workbench to read keys or disk. Connecting, reading, and saving do not create content or run a model.\n'
-                           f'Song content: GET {music_url}. The response includes revision, source_sha256, title, lyrics, style_prompt, notes, cover_prompt, title_candidates, selected_title_candidate_id, score_refs, reference_audio_refs, audio_variants, cover_variants, selected_audio_variant_id, and selected_cover_variant_id. source_versions preserve immutable lyric/style/source snapshots; source_sha256 is computed by the server, so do not guess its algorithm.\n'
+                           f'Song content: GET {music_url}. The response includes revision, source_sha256, title, lyrics, controlled_lyrics, style_prompt, exclude_prompt, notes, cover_prompt, title_candidates, selected_title_candidate_id, score_refs, reference_audio_refs, audio_variants, cover_variants, selected_audio_variant_id, selected_cover_variant_id, and mv_summary. source_versions preserve immutable lyric/style/source snapshots; source_sha256 is computed by the server, so do not guess its algorithm.\n'
+                           'Map Dream Skills outputs to lyrics for plain lyrics, controlled_lyrics for lyrics with embedded singing cues, style_prompt for a three-part Style Prompt within 1,000 Unicode code points, exclude_prompt for optional platform exclusions, and cover_prompt for the laohu-cover prompt.\n'
+                           f'The MV workflow and version operations are included below. For standalone reference, open the [music video production guide]({base}/api/studio/modules/music/mv.md?lang=en).\n'
                            f'Save with PUT {music_url} and expected_revision. Send only fields to change. Title candidates use title_candidates and selected_title_candidate_id; scores and reference audio use shared asset_id or result_id references. Score formats are abc, musicxml, or midi, and the server checks the shared file name, MIME, and actual content. An external Agent may attach existing work through audio_refs/cover_refs, but only resolvable shared media/result references are accepted. The server creates run IDs, source snapshots, and history metadata; clients cannot forge them. On 409 reread and merge against the current revision.\n'
-                           'Each song/cover version keeps its accepted title, lyrics, style, notes, source hash, and project revision. Editing the current song never rewrites existing versions. Save timed_lyrics by audio variant ID; times are seconds and each row is {start,end?,text}. Select a historical version only through its explicit selection field. Generated or attached history is not selected automatically. Media points to shared result IDs; do not copy files or expose disk paths.\n'
-                           f'Editing and versions: PUT {music_url} with expected_revision and only changed fields. Autosave uses archive:false; finish with archive:true, archive_fields:["lyrics"] (or title/style_prompt/notes/scores). Agent final writes default to archive:true. field_versions contains deduplicated per-field versions; source_versions are legacy whole-song snapshots. POST {music_url}/versions/{{field}}/{{version_id}}/restore with expected_revision restores only that text field. Identical content reuses a version. Edit ABC/MusicXML through score_edit:{{reference_id,source}}; score_drafts survive invalid input. Archiving creates an immutable shared reference and updates selected_score_ref_id; score_draft_error preserves validation failures. Resolve score drafts before generation. Copy and submit original ABC, never the note table; YuE2 has a bounded native dialect with Vocal/Ins voices, timing headers, section comments and chord symbols. Generic ABC is not verified YuE2 compatibility. Page actions only edit/manage; generate via Agent after an explicit user request.\n'
+                           'audio_variants and cover_variants retain immutable result versions and their accepted title, lyrics, style, notes, source hash, and project revision. Adopt a version explicitly through selected_audio_variant_id or selected_cover_variant_id, respectively. Save timed_lyrics by audio variant ID. Each row is {start,end?,text} with times in seconds. Media points to shared result IDs; do not copy files or expose disk paths.\n'
+                           f'Editing and versions: PUT {music_url} with expected_revision and only changed fields. Autosave uses archive:false; finish with archive:true, archive_fields:["lyrics"]. The seven archivable text fields are `title`, `lyrics`, `controlled_lyrics`, `style_prompt`, `exclude_prompt`, `notes`, `cover_prompt`. To archive score drafts, use `scores`. Agent final writes default to archive:true. field_versions contains deduplicated per-field versions; source_versions are legacy whole-song snapshots. POST {music_url}/versions/{{field}}/{{version_id}}/restore with expected_revision restores a version of any of those seven text fields. Identical content reuses a version. Adopt a saved score through selected_score_ref_id. Edit ABC/MusicXML through score_edit:{{reference_id,source}}; score_drafts survive invalid input. Archiving creates an immutable shared reference and updates selected_score_ref_id; score_draft_error preserves validation failures. Resolve score drafts before generation. Copy and submit original ABC, never the note table; YuE2 has a bounded native dialect with Vocal/Ins voices, timing headers, section comments and chord symbols. Generic ABC is not verified YuE2 compatibility. Page actions only edit/manage; generate via Agent after an explicit user request.\n'
                            f'Music settings graph: GET {base}/api/studio/music/settings-canvas; reset: POST {base}/api/studio/music/settings-canvas/reset; Agent command route: POST {base}/api/agent/canvases/{{canvas_id}}/commands with canvas_id fixed to music-settings. The graph is separate from song content. It reuses shared canvas nodes, enabled model options, preflight, task execution, and managed-result collection; it creates no second credentials, model catalog, or executor. Reset clears only the graph and preserves songs, versions, shared media, and existing tasks/results.\n'
                            f'Only after an explicit generation request, POST {music_url}/generations. A song uses {{purpose:"song",slot:"music",output_node_id,client_operation_id,request,base_revision?}}; a cover uses purpose:"cover" and slot:"image". request carries this task’s inputs and follows the current shared node/model contract. At acceptance the server captures a private snapshot of the song source and settings-graph revision.\n'
                            f'List generations with GET {music_url}/generations; after submit, query the returned run_id with GET {music_url}/generations/{{run_id}}. After timeout or reconnect, query the original run_id. For uncertain POST acceptance, replay the exact request under its original ID only when the endpoint guarantees idempotency; never create a new ID for uncertainty. queued/running, status-query errors, `cancelled`, and user cancellation do not start another task. The explicitly authorized generation automatically retries a confirmed terminal `failed` task with a fresh operation ID within the same remaining three-attempt budget, without per-attempt confirmation; preserve and reuse the original request, keep old task/results, and never reset the budget. Compare only source revision/hash, settings revision and request/config identity fields applicable and available under the module contract; do not require absent metadata or invent a private-snapshot API. Stop if the original request cannot be retained/identified or available evidence shows a revision/configuration conflict. Recovery ends when the requested generation and any required result association are complete. If attaching a managed audio/image result fails after success, query that same task to retry association without resubmitting the model.\n')
@@ -715,11 +918,41 @@ Drag the group title bar to move the group and its members. Drag empty space ins
                            '真实模型调用可能收费；保留原操作 ID、任务快照和共享结果引用。\n')
         media_api = f'{base}/api/studio/project-media'
         references_api = f'{media_api}/{module}/{project_id}/references/{{media_id}}'
+        node_api = f'{media_api}/{module}/{project_id}/canvas-references'
+        selection = '{"canvas_id":"<canvas_id>","selections":[{"node_number":12},{"node_number":17,"version_number":2,"item_number":1}]}'
         if language == 'en':
+            common += (f'\n## Use a canvas node by number\n\n'
+                       '“Add node 12 and the first item of result 2 from node 17 to this project’s media.” '
+                       f'Use the connected canvas or resolve the named project through GET {base}/api/studio/projects?module=canvas. '
+                       'Verify both projects with agent-context. If the destination is a different project, use its routes. '
+                       'Ask only about ambiguous choices. Resolve IDs for the user.\n\n'
+                       f'1. Read only with POST {node_api}/resolve and `{selection}`. Replace <canvas_id> with the verified ID. '
+                       'Numbers start at 1. Omit version_number for the saved current output. When there are multiple items, '
+                       'use item_number or all_items=true for an explicit request for all.\n'
+                       f'2. To add references, PUT {node_api} with the returned commit object as the entire JSON body. '
+                       'Check routes.project_media for each items[].media_id in ids with the linked role for this project. '
+                       'On 409, compare updated choices before writing. Report source numbers, destination and outcome.\n'
+                       '3. To use a specific item, compare the saved revisions with the preview and follow the destination editing guide. '
+                       'For animation input, POST items[].reference to the destination /inputs. For a new avatar portrait use items[].media_id as source_id. '
+                       'For a song cover, append the reference via cover_refs and select the returned matching cover_variants[].id via selected_cover_variant_id. '
+                       'Guard each edit with its current revision where supported and read back the result. Resolve alone does not link, edit or generate.\n\n')
             common += (f'Project media: GET {media_api}?module={module}&project_id={project_id}. To find reusable files across projects, GET {media_api}. '
                        f'Each item groups identical bytes by sha256 and lists its stable material/result IDs, sources and project uses. When asked to keep a reference, PUT {references_api}; DELETE the same URL to remove that explicit reference. '
                        'Use an existing ID from ids. Attaching only adds an item to the project media list. Use the module’s own editing contract to place it in the work. Settings tests without a target project stay unassigned.\n')
         else:
+            common += (f'\n## 口述画布编号调用素材\n\n'
+                       '“把画布 12 号和 17 号结果 2 的第一张放进这个项目的素材。”'
+                       f'沿用已接入的来源画布，按名称寻找作品用 GET {base}/api/studio/projects?module=canvas。'
+                       '用 agent-context 核对来源和目标。目标是其他作品时用目标的 routes。编号和名称由 Agent 换成内部 ID，同名或歧义时只询问缺少的信息。\n\n'
+                       f'1. 只读预检用 POST {node_api}/resolve，发送 `{selection}`，把 <canvas_id> 换成来源 ID。'
+                       '编号从 1 开始，省略 version_number 取当前已保存的素材。多项用 item_number 指定第几项，明确说全部才用 all_items=true。\n'
+                       f'2. 要求加入项目素材时，将返回的 commit 对象直接作为 JSON 请求体 PUT {node_api}。'
+                       '按 routes.project_media 回读，核对每个 items[].media_id 在 ids 内，且目标的 roles 包含 linked。'
+                       '遇 409 重读核对差异，选择有变化时先澄清。回执说清来源编号、目标作品与实际结果。\n'
+                       '3. 要求实际使用时，先对照预检与作品的修订号，按目标模块编辑契约和修订保护操作并回读。'
+                       '“把 12 号导入这部动画”将对应项的 reference 对象 POST 到动画 /inputs。“把 12 号作为新角色立绘”把 media_id 填入角色 source_id。'
+                       '“用 12 号做这首歌的封面”先用 cover_refs 数组加入该 reference，再从 cover_variants 找到对应 ID，以新修订号保存 selected_cover_variant_id。'
+                       '只查编号不关联，关联不代表已采用，均不触发生成。\n\n')
             common += (f'本项目素材：GET {media_api}?module={module}&project_id={project_id}。跨项目查找可复用文件：GET {media_api}。'
                        '同一内容按 sha256 汇总，ids 保留原有素材和结果标识，projects 列出可核实的来源和使用项目。'
                        f'用户要求把已有素材加入本项目时，从 ids 取一个标识调用 PUT {references_api}；移除手动关联用同地址 DELETE。'
@@ -732,6 +965,8 @@ Drag the group title bar to move the group and its members. Drag empty space ins
                        if language == 'en' else
                        f'本轮需要使用创作参考时，GET {base}/api/studio/motion/library/state 读取参考篮中已选条目及备注。\n')
         common += capability_usage_guide(module, project_id, base, lang)
+        if module == 'music':
+            common += '\n\n' + music_mv_guide(base, language, project_id)
         return PlainTextResponse('# '+('Project integration guide' if lang.startswith('en') else '项目对接文档')+'\n\n'+common, media_type='text/markdown; charset=utf-8')
 
     @router.get('/projects/{project_id}/connection')
@@ -763,6 +998,9 @@ Drag the group title bar to move the group and its members. Drag empty space ins
                         '我已交代具体任务时，核验后直接执行；只要求接入就到此为止。按需查操作说明：'+document)
         if module == 'motion':
             text += '\n' + MOTION_PROGRESS_INSTRUCTION[language]
+        if module == 'live2d':
+            text += ('\nFor production, read the guide first. Use the supplied drawing or generate the requested portrait, then rig and verify it in this project.'
+                     if language == 'en' else '\n收到制作要求先读上面的操作说明。用我给的图，或按我的要求生成正面立绘，再按部件拆解、绑定并在本项目验收。')
         result = {'project_id':project_id, 'module':module, 'project':project, 'text':text, 'document_url':document}
         if read_snapshot is not None:
             result['context_url'] = context

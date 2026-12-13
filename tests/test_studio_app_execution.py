@@ -74,6 +74,29 @@ class RequestProjectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '已连接.*内容'):
             request_for(canvas, node)
 
+    def test_explicit_app_wires_override_cached_bindings_and_share_a_result(self):
+        node = {'id': 'app', 'type': 'smart-ai-app', 'runSettings': {
+            'rhAppId': 'fixture', 'rhFields': [
+                {'nodeId': str(i), 'fieldName': 'image', 'fieldType': 'IMAGE', 'enabled': True}
+                for i in (1, 2, 3)],
+            'rhInputBindings': {'1::image': 'result:old', '3::image': 'result:new'},
+            'rhParams': {'3::image': {'value': ''}},
+        }}
+        sources = [{'id': key, 'images': [{'kind': 'image', 'url': f'/{key}', 'resultId': key}]} for key in ('old', 'new')]
+        canvas = {'nodes': sources + [node], 'connections': [
+            {'from': 'old', 'to': 'app', 'kind': 'input'},
+            *[{'from': 'new', 'to': 'app', 'kind': 'input', 'targetFieldKey': f'{i}::image'} for i in (1, 2)],
+        ]}
+        self.assertEqual(request_for(canvas, node)['app_field_values'],
+                         {'1::image': '/new', '2::image': '/new', '3::image': ''})
+        sources[1]['images'] = []
+        with self.assertRaisesRegex(ValueError, '已连接.*内容'):
+            request_for(canvas, node)
+        for field in node['runSettings']['rhFields']:
+            field['enabled'] = False
+        with self.assertRaisesRegex(ValueError, 'Schema'):
+            request_for(canvas, node)
+
     def test_runninghub_region_is_preserved_for_regular_model_requests(self):
         canvas = {
             'id': 'project',
@@ -273,6 +296,19 @@ class AppExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     def _save(self, canvas):
         self.canvas = copy.deepcopy(canvas)
+
+    async def test_schema_lookup_and_submission_use_same_selected_app(self):
+        service = await self._service()
+        looked_up = []
+        service.resolve_runninghub_fields = lambda entry, *_: looked_up.append(entry) or {'fields': app_fields()}
+        node = self.canvas['nodes'][1]
+        node['runSettings']['rhAppId'] = 'old-app'
+        request = await service._prepare_request(self.canvas, node, 'test')
+        self.assertEqual(looked_up, ['app-1'])
+        self.assertEqual(request['app_id'], 'app-1')
+        self.assertEqual(request['platform_request']['webappId'], 'app-1')
+        self.assertEqual(node['runSettings']['rhAppId'], 'old-app')
+        self.assertFalse(self.submissions)
 
     async def test_runninghub_submit_queries_once_per_task_and_saves_result(self):
         states = iter([{'status': 'RUNNING'}, {'status': 'SUCCESS', 'urls': ['/api/results/out']}])
