@@ -1162,6 +1162,14 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
         self.assertEqual(self.evaluate("settings.musicModel"), "suno-generation")
 
     def test_ai_app_picker_wraps_long_names_and_filters_without_switching(self):
+        self.check_ai_app_picker()
+
+    def test_ai_app_picker_with_reduced_motion(self):
+        self.cdp("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]})
+        self.addCleanup(lambda: self.cdp("Emulation.setEmulatedMedia", {"features": []}))
+        self.check_ai_app_picker()
+
+    def check_ai_app_picker(self):
         state = type(self).state
         provider = next(item for item in state["providers"] if item["id"] == "runninghub")
         fields = [dict(nodeId="1", fieldName="text", fieldType="STRING", label="提示词", enabled=True)]

@@ -2169,6 +2169,10 @@ body.capability-option-reordering,body.capability-option-reordering * { cursor:g
 .rh-app-picker .rh-entry-option:focus-visible { outline:2px solid var(--studio-focus,var(--strong)); outline-offset:-2px; }
 .rh-app-picker .rh-entry-option.active svg,.rh-app-picker .rh-app-search svg { width:15px !important; height:15px !important; }
 .rh-app-picker .rh-config-list [hidden] { display:none; }
+@media (prefers-reduced-motion:reduce) {
+    /* 全局极短过渡会让子项继承的 visibility 延迟一帧，导致打开时无法聚焦。 */
+    .rh-app-picker * { transition-property:none !important; }
+}
 .rh-app-empty { padding:20px 10px; text-align:center; font-size:13px; color:var(--muted); }
 .rh-param-list .direct-option { min-height:28px; border-radius:9px; }
 .rh-slider-control .smart-pill { gap:7px; }
