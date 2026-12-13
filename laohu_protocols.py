@@ -16,6 +16,7 @@ MINIMAX_WORKFLOW_MODELS = {
     for variant in ("max-10020", "max-10021", "charswap", "digital-human")
     for suffix in ("", "-token")
 } | {"minimax-h3-comfyui-wuxi", "minimax-h3-comfyui-wenxi"}
+MUSIC_AVATAR_V4 = "rh-ai-2119720152632049665"
 HEYGEN_AVATAR_MODELS = {"heygen-avatar-6", "heygen-avatar-6-turbo"}
 MAGI_VIDEO_MODELS = {"magi-2", "magi-2-global"}
 VIVIX_VIDEO_MODELS = {"vivix-w1.2-global" + suffix for suffix in ("", "-fast", "-ultrafast", "-auto")}
@@ -235,6 +236,11 @@ def seed_audio_output_items(raw, model):
 def validate_parameters(model, parameters, counts=None, roles=None, metadata=None, prompt=None):
     p = parameters or {}
     counts, roles, metadata = counts or {}, roles or {}, metadata or {}
+    if model == MUSIC_AVATAR_V4:
+        if not 1 <= counts.get("image", 0) <= 2 or counts.get("audio") != 1 or counts.get("video"):
+            raise ValueError("老胡音乐数字人 V4 需要一张人像和一段歌曲音频，第二张图片可用作场景。")
+        music_avatar_values(p)
+        return
     if model in DECEMBER_VIDEO_MODELS:
         validate_december_video(model, p, counts, prompt)
     if model in DECEMBER_IMAGE_MODELS:
@@ -419,10 +425,66 @@ def december_video_parameters(model, mapped, legacy, seconds):
     return result
 
 
+def music_avatar_values(parameters, inputs=None):
+    """预检接收画布参数，上传前复核已编码的应用字段。"""
+    from model_capabilities import ai_money_profile_from_model_id
+    from studio_model_evaluation import validate_parameter_value
+
+    profile = ai_money_profile_from_model_id(MUSIC_AVATAR_V4, "video_generation")
+    mapped = parameters.get("node_values")
+    values = {}
+    times = {}
+    if set(parameters) - ({"node_values"} if mapped is not None else set(profile["parameters"])):
+        raise ValueError("音乐数字人 V4 包含不支持的参数。")
+    allowed_nodes = {profile["request_mapping"][key].split(".")[1] for key in profile["parameters"]}
+    if mapped is not None and (not isinstance(mapped, dict) or set(mapped) - allowed_nodes):
+        raise ValueError("音乐数字人 V4 的参数节点无效。")
+    for key, spec in profile["parameters"].items():
+        _, node, field = profile["request_mapping"][key].split(".")
+        options = spec.get("platform_values", {})
+        if mapped is not None:
+            fields = mapped.get(node, {})
+            if not isinstance(fields, dict) or set(fields) - {field}:
+                raise ValueError(f"音乐数字人 V4 的字段无效：{key}")
+            value = fields.get(field)
+            if options and value is not None:
+                value = next((k for k, v in options.items() if v == value), None)
+                if value is None:
+                    raise ValueError(f"音乐数字人 V4 不支持该参数值：{key}")
+        else:
+            value = parameters.get(key)
+        if value in (None, ""):
+            value = spec["default"]
+        if validate_parameter_value(spec, value):
+            raise ValueError(f"音乐数字人 V4 不支持该参数值：{key}")
+        if key in ("audio_start", "audio_end"):
+            times[key] = float(value)
+        values[node] = {field: options.get(str(value), str(value))}
+    if times["audio_end"] <= times["audio_start"]:
+        raise ValueError("音频结束时间必须晚于开始时间。")
+    for key, raw in (inputs or {}).items():
+        # 同一参考图端口按连接顺序依次提供人像和可选场景。
+        paths = [profile["request_mapping"][key]]
+        if key == "reference":
+            paths.append(profile["platform"]["scene_field"])
+        items = raw if isinstance(raw, list) else [raw]
+        if len(items) > len(paths):
+            raise ValueError("音乐数字人 V4 最多接收两张图片和一段音频。")
+        for path, item in zip(paths, items):
+            if str(item or "").strip():
+                _, node, field = path.split(".")
+                values[node] = {field: item}
+    return values
+
+
 def native_video_body(model, prompt, seconds, images, videos, audios, parameters):
     """Exact November contracts that do not use the legacy common video envelope."""
     p = deepcopy(parameters or {})
     normalized_model = str(model or "").strip().lower()
+    if model == MUSIC_AVATAR_V4:
+        # 该应用只接收 node_values，不发送通用视频模型的秒数或素材数组。
+        values = music_avatar_values(p, {"reference": images, "reference_audio": audios, "prompt": prompt})
+        return {"model": model, "node_values": values}
     if model in COMFY_VIDEO_UPSCALERS:
         metadata = {"video_url": list(videos)}
         if model == "comfyui-relayvsr-x2":

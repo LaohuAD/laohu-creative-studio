@@ -12,7 +12,7 @@ from fastapi import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import main
-from laohu_protocols import DECEMBER_VIDEO_MODELS
+from laohu_protocols import DECEMBER_VIDEO_MODELS, MUSIC_AVATAR_V4
 from model_capabilities import ModelCapabilityError, ai_money_profile_from_model_id
 from provider_fixture import ConfiguredProvidersMixin
 
@@ -22,6 +22,23 @@ def profile_for(model):
 
 
 class DecemberVideoContracts(unittest.TestCase):
+    def test_music_avatar_v4_defaults_and_input_checks(self):
+        self.assertEqual(MUSIC_AVATAR_V4, "rh-ai-2119720152632049665")
+        self.assertEqual(main.classify_upstream_model(MUSIC_AVATAR_V4), "video")
+        build = main.ai_money_video_request_body
+        body = build(MUSIC_AVATAR_V4, "", 5, image_urls=["portrait"], audio_urls=["song"])
+        self.assertEqual(body, {"model": MUSIC_AVATAR_V4, "node_values": {
+            "51": {"image": "portrait"}, "410": {"audio": "song"},
+            "407": {"text": "0"}, "408": {"text": "14"},
+            "252": {"aspect_ratio": "16:9 (Widescreen)"}, "412": {"select": "4"},
+        }})
+        for changes in ({"image_urls": []}, {"image_urls": ["a", "b", "c"]},
+                        {"audio_urls": []}, {"audio_urls": ["a", "b"]}, {"video_urls": ["v"]},
+                        {"resolution": "1080p"}, {"capability_parameters": {"audio_start": 14}},
+                        {"capability_parameters": {"node_values": {"51": {"image": "override"}}}}):
+            with self.subTest(changes=changes), self.assertRaises(HTTPException):
+                build(MUSIC_AVATAR_V4, "", 5, **{"image_urls": ["portrait"], "audio_urls": ["song"], **changes})
+
     def test_profiles_and_native_query_route_for_every_sku(self):
         self.assertEqual(len(DECEMBER_VIDEO_MODELS), 15)
         for model in DECEMBER_VIDEO_MODELS:
@@ -101,6 +118,12 @@ class DecemberVideoContracts(unittest.TestCase):
         const visible = Function(fn + 'return capabilityProfileMatchesCurrentInput')();
         const catalog = require('./data/model_capabilities/providers/ai-money.json');
         const profile = id => ({...catalog.models.find(x => x.model_id === id), validation_mode:'strict'});
+        const avatar = profile('rh-ai-2119720152632049665');
+        assert(c.modelSupportsInputs(avatar, {image:1, audio:1}, {reference:1, reference_audio:1}));
+        assert(c.modelSupportsInputs(avatar, {image:2, audio:1, text:1}));
+        for(const counts of [{image:1}, {audio:1}, {image:3, audio:1}, {image:1, audio:2}]){
+            assert(!c.modelSupportsInputs(avatar, counts));
+        }
         for(const id of ['magi-2', 'vivix-w1.2-global', 'minimax-h3-comfyui-ref-768p']){
             const p = profile(id);
             assert(visible(p, 'video_generation', {text:1}));
@@ -116,6 +139,59 @@ class DecemberVideoContracts(unittest.TestCase):
 
 
 class DecemberVideoHttpTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTestCase):
+    async def test_music_avatar_v4_exact_option_quote_and_submission(self):
+        import canvas_pricing
+
+        model = MUSIC_AVATAR_V4
+        provider = next(p for p in main.load_api_providers() if p["id"] == "ai-money")
+        opts = main.build_model_capability_catalog([provider])["options"]
+        option, = [o for o in opts if o["catalog_model_id"] == model]
+        self.assertEqual((option["canonical_family_id"], option["display_mode"]),
+                         ("series-video-minimax", "老胡音乐数字人 V4"))
+        inputs = {"prompt": "演唱", "reference": ["face", "scene"], "reference_audio": ["song"]}
+        params = {"audio_start": 1.5, "audio_end": 12, "aspect_ratio": "9:16", "resolution": "1024p"}
+        expected = {"node_values": {
+            "51": {"image": "face"}, "49": {"image": "scene"}, "410": {"audio": "song"},
+            "263": {"text": "演唱"}, "407": {"text": "1.5"}, "408": {"text": "12"},
+            "252": {"aspect_ratio": "9:16 (Portrait Widescreen)"}, "412": {"select": "5"},
+        }}
+        dry = main.MODEL_CAPABILITY_REGISTRY.build_dry_run(profile_for(model), inputs, params)
+        self.assertEqual(dry["platform_request"], expected)
+        client = AsyncMock()
+        client.__aenter__.return_value = client
+        url = "https://api.lao-hu.com/v1/video/generations"
+        client.post.return_value = httpx.Response(200, request=httpx.Request("POST", url), json={"data": {"id": "v4"}})
+        client.get.side_effect = [
+            httpx.Response(200, request=httpx.Request("GET", url), json={"data": [{
+                "model_name": model, "billing_mode": "tenant_fixed_cny", "quota_type": 1, "model_price": 1,
+                "billing_basis": {"unit": "generation", "drivers": []},
+            }]}),
+            httpx.Response(200, request=httpx.Request("GET", url), json={
+                "data": {"status": "SUCCESS", "result_url": "https://media.invalid/video.mp4"}}),
+        ]
+        upload = AsyncMock(side_effect=lambda client, provider, ref, kind: ref)
+        with patch.object(main.httpx, "AsyncClient", return_value=client), \
+             patch.object(main, "api_headers", return_value={}), \
+             patch.object(canvas_pricing, "_price_cards", {}), patch.object(canvas_pricing, "_prices_expire_at", 0), \
+             patch.object(canvas_pricing, "_prices_loaded_at", 0), \
+             patch.object(main, "ai_money_upload_reference", new=upload), \
+             patch.object(main.asyncio, "sleep", new=AsyncMock()), \
+             patch.object(main, "save_remote_video_to_output", new=AsyncMock(return_value="local.mp4")):
+            quote = await main.canvas_cost_estimate(main.CanvasCostEstimateRequest(
+                node_type="video_generation", provider_id="ai-money", model_id=model,
+                parameters=params, inputs=inputs, count=2))
+            self.assertEqual(json.loads(quote.body)["amount"], 2)
+            upload.assert_not_awaited()
+            client.post.assert_not_awaited()
+            result = await main.canvas_video(main.CanvasVideoRequest(provider_id="ai-money", model=model,
+                prompt=inputs["prompt"], images=[main.AIReference(url=i, role="reference") for i in inputs["reference"]],
+                audios=inputs["reference_audio"], parameters=params))
+        self.assertEqual(result["videos"], ["local.mp4"])
+        client.post.assert_awaited_once()
+        self.assertEqual(client.post.call_args.args[0], url)
+        self.assertEqual(client.post.call_args.kwargs["json"], {"model": model, **expected})
+        self.assertEqual(client.get.call_args.args[0], url + "/v4")
+
     async def test_readonly_estimate_and_generation_share_body_and_poll_original_task(self):
         source_video = ["https://media.invalid/source.mp4"]
         image = ["https://media.invalid/first.png"]

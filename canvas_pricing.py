@@ -33,6 +33,13 @@ async def laohu_price_cards():
                 if isinstance(row, dict) and isinstance(row.get("model_name"), str):
                     cards[row["model_name"]] = {key: row[key] for key in
                         ("billing_basis", "price_table", "rh_llm_prices") if key in row}
+                    basis = row.get("billing_basis") or {}
+                    if (row.get("billing_mode") == "tenant_fixed_cny" and row.get("quota_type") == 1
+                            and basis.get("unit") == "generation" and basis.get("drivers") == []
+                            and money(row.get("model_price"))):
+                        cards[row["model_name"]]["price_table"] = {
+                            "per": "request", "rows": [{"source": "tariff", "price_cny": float(row["model_price"])}],
+                        }
             _price_cards = cards
             _prices_loaded_at = time.monotonic()
             _prices_expire_at = _prices_loaded_at + 300

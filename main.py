@@ -8852,9 +8852,10 @@ LAOHU_NOVEMBER_IMAGE_PROTOCOL_MODELS = {
     "minimax-h3-image", "qwen-image-2.1-turbo", "laohu-image-g-v2.6-lowprice",
 } | AI_MONEY_IMAGE_UPSCALER_MODELS
 
-from laohu_protocols import DECEMBER_IMAGE_MODELS, DECEMBER_VIDEO_MODELS, HEYGEN_AVATAR_MODELS, MINIMAX_WORKFLOW_MODELS, NANO_BANANA_3_MODELS, NANO_BANANA_3_LAYERS, SEEDANCE_25_MODELS
+from laohu_protocols import DECEMBER_IMAGE_MODELS, DECEMBER_VIDEO_MODELS, HEYGEN_AVATAR_MODELS, MINIMAX_WORKFLOW_MODELS, MUSIC_AVATAR_V4, NANO_BANANA_3_MODELS, NANO_BANANA_3_LAYERS, SEEDANCE_25_MODELS
 
 LAOHU_NOVEMBER_VIDEO_PROTOCOL_MODELS = {
+    MUSIC_AVATAR_V4,
     "minimax-h3-comfyui-max", "kling-v4-flash", "laohu-video-g-omni-1.2-flash-lowprice",
     "seedance-2.5-standard-draft-to-video", "seedance-2.5-global-standard-draft-to-video",
 } | AI_MONEY_VIDEO_UPSCALER_MODELS | SEEDANCE_25_MODELS | HEYGEN_AVATAR_MODELS | MINIMAX_WORKFLOW_MODELS | DECEMBER_VIDEO_MODELS
@@ -8875,6 +8876,8 @@ def ai_money_video_request_body(model, prompt, seconds, aspect_ratio="", resolut
     images = [str(url or "").strip() for url in (image_urls or []) if str(url or "").strip()]
     videos = [str(url or "").strip() for url in (video_urls or []) if str(url or "").strip()]
     audios = [str(url or "").strip() for url in (audio_urls or []) if str(url or "").strip()]
+    if model_name == MUSIC_AVATAR_V4 and capability_parameters is None:
+        capability_parameters = {"aspect_ratio": aspect_ratio, "resolution": resolution}
     if model_name in DECEMBER_VIDEO_MODELS:
         from laohu_protocols import december_video_parameters
         legacy = {"aspect_ratio": aspect_ratio, "resolution": resolution, "generate_audio": generate_audio, "seed": seed}
@@ -8884,7 +8887,7 @@ def ai_money_video_request_body(model, prompt, seconds, aspect_ratio="", resolut
             raise HTTPException(400, str(exc)) from exc
     if model_name in LAOHU_NOVEMBER_VIDEO_PROTOCOL_MODELS or lower_model in AI_MONEY_VIDEO_UPSCALER_MODELS:
         validation_parameters = dict(capability_parameters or {})
-        if not any(key in validation_parameters for key in ("seconds", "duration")):
+        if model_name != MUSIC_AVATAR_V4 and not any(key in validation_parameters for key in ("seconds", "duration")):
             validation_parameters["seconds"] = seconds
         validate_laohu_protocol_inputs(
             model_name, prompt, validation_parameters,
@@ -17843,6 +17846,13 @@ async def canvas_cost_estimate(payload: CanvasCostEstimateRequest):
             value = static_quote(catalog, payload.provider_id, model, payload.parameters, prompt, payload.count)
             return reply({**value, "reference_only": True} if preview_only else value)
         operation = str(profile.get("operation") or "")
+        if model == MUSIC_AVATAR_V4:
+            # 固定按次，不为估价上传歌曲或人像。
+            card = (await laohu_price_cards()).get(model, {})
+            quote = tariff_reference_quote(card, {}, set(), payload.count)
+            if not quote:
+                return reply(unavailable("no_public_rate", "当前未取得音乐数字人 V4 的按次价格"))
+            return reply({**quote, "approximate": False, "reference_only": preview_only})
         async def published_image_reference():
             if payload.node_type != "image_generation" or masks or operation.startswith("midjourney_"):
                 return None

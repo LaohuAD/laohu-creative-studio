@@ -1161,6 +1161,105 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
         self.assertFalse(self.evaluate("runBtn.disabled || !!dynamicParams.querySelector('[data-picker-input-issue]')"))
         self.assertEqual(self.evaluate("settings.musicModel"), "suno-generation")
 
+    def test_ai_app_picker_wraps_long_names_and_filters_without_switching(self):
+        state = type(self).state
+        provider = next(item for item in state["providers"] if item["id"] == "runninghub")
+        fields = [dict(nodeId="1", fieldName="text", fieldType="STRING", label="提示词", enabled=True)]
+        titles = ["音乐数字人 V4", "AI Emotional Voice Cloning with different emotions and voices " * 2,
+                  "参考人像和场景生成音乐视频" * 6, "LongName" * 14, "音效制作", "高清放大"]
+        apps = [dict(id=str(71100+i), appId=str(71100+i), title=title, fields=fields, enabled=True)
+                for i, title in enumerate(titles)]
+        provider["rh_regions"]["global"]["rh_apps"] = provider["rh_apps"] = apps
+        state["canvas"]["nodes"] = [dict(
+            id="app", type="smart-ai-app", title="AI 应用", x=400, y=60, images=[],
+            runSettings=dict(engine="runninghub", rhRegion="global", rhConfigKey="app:71100",
+                             rhAppId="71100", rhFields=fields))]
+        self.cdp("Emulation.setDeviceMetricsOverride", {"width":390, "height":650, "deviceScaleFactor":1, "mobile":False})
+        self.addCleanup(lambda: self.cdp("Emulation.clearDeviceMetricsOverride"))
+        self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id=canvas-settings"})
+        self.wait_for("!!document.querySelector('.image-node[data-id=app]')", "应用节点未加载")
+        self.evaluate("document.querySelector('.image-node[data-id=app]').click()")
+        self.wait_for("document.querySelectorAll('.rh-entry-option').length===6", "应用列表未加载")
+        self.evaluate("document.querySelector('.rh-config-control .smart-pill').click()")
+        self.wait_for("document.activeElement.matches('.rh-app-search input')", "打开后应可直接搜索")
+        self.assertTrue(self.evaluate("""(()=>{
+            const picker=document.querySelector('.rh-app-picker'), rect=picker.getBoundingClientRect();
+            const list=picker.querySelector('.rh-config-list'), search=picker.querySelector('input');
+            const hit=el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+            const rows=[...list.querySelectorAll('button')];
+            if(rect.left<0 || rect.right>innerWidth || rect.bottom>innerHeight || !hit(search) ||
+               list.scrollHeight<=list.clientHeight || !hit(rows[0])) return false;
+            list.scrollTop=list.scrollHeight;
+            return hit(rows.at(-1)) && hit(search) && rows.every(row=>{
+                const box=row.getBoundingClientRect(), label=row.querySelector('span').getBoundingClientRect();
+                return label.top>=box.top && label.bottom<=box.bottom && row.scrollWidth<=row.clientWidth;
+            });
+        })()"""))
+        for query, expected in [("voice", ["app:71101"]), ("71105", ["app:71105"]), ("无此应用", []),
+                                ("", ["app:" + app["id"] for app in apps])]:
+            self.assertEqual(self.evaluate("""(query=>{
+                const picker=document.querySelector('.rh-app-picker'), input=picker.querySelector('input');
+                input.value=query; input.dispatchEvent(new Event('input',{bubbles:true}));
+                return [[...picker.querySelectorAll('button')].filter(b=>b.offsetHeight).map(b=>b.dataset.smartValue),
+                        !!picker.querySelector('.rh-app-empty').offsetHeight, settings.rhConfigKey];
+            })(""" + json.dumps(query) + ")"), [expected, not expected, "app:71100"])
+        self.cdp("Input.dispatchKeyEvent", {"type":"keyDown", "key":"ArrowDown", "code":"ArrowDown"})
+        self.assertTrue(self.evaluate("document.activeElement.matches('.rh-entry-option.active')"))
+        self.cdp("Input.dispatchKeyEvent", {"type":"keyDown", "key":"Escape", "code":"Escape"})
+        self.assertTrue(self.evaluate("document.activeElement.matches('.rh-config-control .smart-pill[aria-expanded=false]')"))
+        self.evaluate("document.querySelector('.rh-config-control .smart-pill').click()")
+        self.wait_for("document.activeElement.matches('.rh-app-search input')", "重新打开应可直接搜索")
+        self.evaluate("document.querySelector('.rh-entry-option[data-smart-value=\"app:71101\"]').click()")
+        self.wait_for("""(()=>{
+            const label=document.querySelector('.rh-config-control .smart-pill .sub');
+            return settings.rhConfigKey==='app:71101' && label?.textContent.includes('Voice Cloning') &&
+                label.scrollWidth<=label.clientWidth && label.scrollHeight<=label.clientHeight;
+        })()""", "选中后应完整显示长名称")
+
+    def test_mai_versions_share_one_family_and_keep_exact_selection(self):
+        from main import build_model_capability_catalog
+        from provider_fixture import configured_providers
+
+        state = type(self).state
+        provider = next(p for p in configured_providers() if p["id"] == "ai-money")
+        provider["name"] = "laohu"
+        state["providers"] = [provider]
+        state["capability_catalog"] = build_model_capability_catalog([provider])
+        ids = {o["catalog_model_id"]: o["option_id"] for o in state["capability_catalog"]["options"]}
+        state["canvas"]["nodes"] = [{
+            "id": "mai", "type": "smart-image-generator", "title": "MAI", "x": 320, "y": 80,
+            "runSettings": {"engine": "api", "apiKind": "image", "provider_id": "ai-money",
+                            "model": "mai-image-2-6-flash", "imageFamilyId": "series-image-mai-image"},
+            "modelSelection": {"schema_version": 2, "option_id": ids["mai-image-2-6-flash"],
+                               "connection_id": "ai-money", "operation": "text_or_reference_to_image", "parameters": {}},
+        }]
+        self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id=canvas-settings"})
+        self.wait_for("!!document.querySelector('.image-node[data-id=mai]')", "旧节点未加载")
+        # 同一测试类共用 Chrome，隔离手动换模型写入的最近使用记录。
+        previous = self.evaluate("localStorage.getItem(RECENT_SMART_SETTINGS_KEY)")
+        self.addCleanup(self.evaluate, "localStorage.removeItem(RECENT_SMART_SETTINGS_KEY)" if previous is None
+                        else f"localStorage.setItem(RECENT_SMART_SETTINGS_KEY, {json.dumps(previous)})")
+        self.evaluate("document.querySelector('.image-node[data-id=mai]').click()")
+        self.wait_for("!!document.querySelector('.capability-model-picker-pill')", "图片模型列表未加载")
+        self.evaluate("document.querySelector('.capability-model-picker-pill').click()")
+        result = self.evaluate("""(()=>{
+            const stage=name=>[...dynamicParams.querySelectorAll('button[data-capability-picker-stage='+name+']')]
+                .filter(b=>!b.hidden);
+            const labels=name=>stage(name).map(b=>b.getAttribute('aria-label'));
+            const families=labels('family'), modes=labels('variant'), selected=activeSettingsSubject().modelSelection.option_id;
+            const input=dynamicParams.querySelector('[data-capability-picker-search]');
+            input.value='mai-image-2-7-flash';
+            input.dispatchEvent(new Event('input',{bubbles:true}));
+            return {families,modes,selected,filtered:['family','platform','variant'].map(labels)};
+        })()""")
+        self.assertEqual(result["families"].count("MAI Image"), 1)
+        self.assertCountEqual(result["modes"], ["2.6", "2.6 Flash", "2.7", "2.7 Flash"])
+        self.assertEqual(result["selected"], ids["mai-image-2-6-flash"])
+        self.assertEqual(result["filtered"], [["MAI Image"], ["laohu"], ["2.7 Flash"]])
+        self.evaluate("dynamicParams.querySelector('button[data-capability-picker-stage=variant]:not([hidden])').click()")
+        self.assertEqual(self.evaluate("[settings.model,activeSettingsSubject().modelSelection.option_id]"),
+                         ["mai-image-2-7-flash", ids["mai-image-2-7-flash"]])
+
     def test_api_settings_shows_one_kling_family_with_distinct_modes_and_sites(self):
         from main import _build_model_management_catalog, build_model_capability_catalog
         from provider_fixture import configured_providers

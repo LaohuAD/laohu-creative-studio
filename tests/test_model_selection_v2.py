@@ -340,6 +340,39 @@ class SameIdIsNotMergedTests(unittest.TestCase):
 class IdentityMappingTests(unittest.TestCase):
     """§8.1 / §19.4：未知等价保留 provider-local，不伪造能力。"""
 
+    def test_reviewed_series_are_unique_per_node_in_management_catalog(self):
+        from main import _build_model_management_catalog
+        from provider_fixture import configured_providers
+
+        providers = configured_providers()
+        rh = next(p for p in providers if p["id"] == "runninghub")
+        rh["rh_regions"] = {"cn": {"enabled": True}, "global": {"enabled": True}}
+        options = _build_model_management_catalog(providers)["options"]
+        families = {}
+        by_model = {}
+        for option in options:
+            family = option["canonical_family_id"]
+            by_model.setdefault(option["catalog_model_id"], set()).add(family)
+            for lang in ("zh", "en"):
+                label = option["canonical_family_label"][lang].casefold().strip()
+                key = option["node_type"], lang, label
+                self.assertEqual(families.setdefault(key, family), family, key)
+        expected = {
+            "series-image-mai": ["mai-image-2-6", "mai-image-2-6-flash", "mai-image-2-7", "mai-image-2-7-flash"],
+            "series-image-flux": ["flux-3-image", "flux-3-image-i2i", "flux-3-image-t2i",
+                                  "flux-3-image-klein-i2i", "flux-3-image-klein-t2i", "flux-3.1-image"],
+            "series-image-moss-image": ["moss-image", "moss-image-jc"],
+            "series-image-minimax-h3": ["minimax-h3-image", "MiniMax-H3-Context-IR (i2va)"],
+            "series-audio-seed-tts": ["doubao-seed-tts-2.0", "bytedance-seed/seed-tts-3-0"],
+            "series-video-veo": ["laohu-video-v31-fast", "laohu-video-v31-lite", "laohu-video-v31-quality",
+                                 "laohu-video-g-omni-1.1-flash-lowprice", "laohu-video-g-omni-flash",
+                                 "laohu-video-g-omni-flash-lowprice", "google/veo3.1-fast/text-to-video-official-stable"],
+            "series-video-gemini-omni": ["laohu-video-g-omni-1.2-flash-lowprice"],
+        }
+        for family, model_ids in expected.items():
+            for model_id in model_ids:
+                self.assertEqual(by_model.get(model_id), {family}, model_id)
+
     def test_unmapped_model_keeps_provider_local_identity(self):
         identity = sms.resolve_identity(
             capability_provider_id="fixture-provider-c", adapter_id="fixture-adapter-c",
