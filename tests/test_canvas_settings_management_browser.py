@@ -531,6 +531,9 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
         self.assertTrue(type(self).server.wait_for_api_idle(timeout=5),
                         "前一用例仍有 API fixture handler 未结束，不能重置共享状态；"
                         f"active={type(self).server.active_api_paths()}")
+        self.cdp("Storage.clearDataForOrigin", {
+            "origin": f"http://127.0.0.1:{type(self).port}", "storageTypes": "local_storage",
+        })
         type(self).reset_state()
 
     def wait_for(self, expression, message, timeout=12):

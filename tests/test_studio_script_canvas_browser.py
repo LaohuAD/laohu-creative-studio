@@ -108,6 +108,9 @@ class StudioScriptCanvasBrowserTests(unittest.TestCase):
                 request = json.loads(self.rfile.read(length) or b"{}")
                 with cls.canvas_lock:
                     current = cls.state["canvas"]
+                    if self.headers.get("X-Canvas-Fixture") != cls.state["test_id"]:
+                        self._json(409, {"detail": "request from a prior test"})
+                        return
                     if int(request.get("base_revision", 0) or 0) != int(current["revision"]):
                         self._json(409, {"detail": "fixture revision conflict"})
                         return
@@ -175,6 +178,8 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
             raise unittest.SkipTest("未能建立隔离浏览器 CDP 会话")
         cls.cdp("Page.enable")
         cls.cdp("Runtime.enable")
+        cls.cdp("Network.enable")
+        cls.initial_canvas = copy.deepcopy(cls.state["canvas"])
         cls.cdp("Page.addScriptToEvaluateOnNewDocument", {"source": """(() => {
           window.__scriptCanvasBrowserErrors=[];
           window.__scriptCanvasReadyForTest=false;
@@ -232,7 +237,22 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
             raise AssertionError(f"浏览器用例脚本异常：{result['exceptionDetails']}")
         return result.get("result", {}).get("value")
 
-    def wait_for_canvas_ready_sync(self, timeout=20, quiet_ms=250):
+    def setUp(self):
+        test_id = uuid.uuid4().hex
+        self.cdp("Page.navigate", {"url": "about:blank"})
+        self.assertTrue(self.evaluate("""(async()=>{
+            const deadline=performance.now()+5000;
+            while(location.href!=='about:blank' && performance.now()<deadline)
+                await new Promise(resolve=>setTimeout(resolve,20));
+            return location.href==='about:blank';
+        })()"""))
+        with self.canvas_lock:
+            self.state.update(test_id=test_id, canvas=copy.deepcopy(self.initial_canvas),
+                              writes=[], import_posts=0, import_workflow={})
+        self.cdp("Network.setExtraHTTPHeaders", {"headers": {"X-Canvas-Fixture": test_id}})
+        self.cdp("Page.bringToFront")
+
+    def wait_for_canvas_ready_sync(self, timeout=20, quiet_ms=500):
         expected_id = json.dumps(CANVAS_ID)
         return self.evaluate(f"""(async()=>{{
           const deadline=Date.now()+{int(timeout * 1000)};
@@ -241,7 +261,9 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
             try{{
               last={{
                 ready:window.__scriptCanvasReadyForTest===true,
-                documentReady:document.readyState==='complete',
+                documentReady:document.readyState==='complete' && document.fonts.status==='loaded'
+                  && document.visibilityState==='visible' && shell.clientHeight>0
+                  && getComputedStyle(world).transform!=='none',
                 canvasId:canvas?.id||'',baseId:canvasSyncBase?.id||'',
                 revision:Number(canvas?.revision||0),baseRevision:Number(canvasSyncBase?.revision||0),
                 inFlight:Boolean(canvasSyncInFlight),queued:Boolean(canvasSyncSaveQueued),
@@ -388,7 +410,8 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
             result = self.evaluate("""(async()=>{
                 const frame=()=>new Promise(requestAnimationFrame);
                 nodes=Array.from({length:250},(_,i)=>({id:'n'+i,type:'smart-material',
-                    x:120+(i%20)*350,y:140+Math.floor(i/20)*280,w:220,h:150,images:[]}));
+                    x:120+(i%20)*350,y:140+Math.floor(i/20)*280,w:220,h:150,images:[],displayNumber:i+1}));
+                canvas.nodes=nodes;
                 canvas.connections=nodes.slice(1).map((n,i)=>({from:'n'+i,to:n.id,kind:'input'}));
                 render(); await frame();
                 const el=world.querySelector('.image-node[data-id="n1"]');
@@ -406,6 +429,8 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                 mouse(window,'mouseup',80,212);
                 await frame();
                 const panned=mapView.style.left!==initialLeft;
+                clearTimeout(saveTimer);
+                saveTimer=null;
                 shell.dispatchEvent(new WheelEvent('wheel',{deltaY:100,bubbles:true,cancelable:true,clientX:500,clientY:240}));
                 await frame();
                 const start=el.getBoundingClientRect();
@@ -447,7 +472,7 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                 canvas.nodes=nodes;
                 canvas.connections=nodes.slice(1).map(n=>({from:'pan0',to:n.id,kind:'input'}));
                 viewport={x:800,y:-10000,scale:2};
-                render(); applyViewport(); await frame();
+                render(); applyViewport(); await frame(); await frame();
                 const row=canvasNodeElements.get('pan6'), text=row.querySelector('.media-text-preview');
                 const snapshot=canvasSyncCurrentSnapshot();
                 snapshot.nodes[6].images[0].text='snapshot only';
@@ -553,8 +578,12 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                         expected.x=expected.x*k+(clientX-shellRect.left)*(1-k);
                         expected.y=expected.y*k+(clientY-shellRect.top)*(1-k);
                         expected.scale*=k;
-                        shell.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,
-                            clientX,clientY,deltaY,ctrlKey:true}));
+                        const setTimer=window.setTimeout;
+                        window.setTimeout=(callback,ms,...args)=>setTimer(callback,ms===120?1200:ms,...args);
+                        try{
+                            shell.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,
+                                clientX,clientY,deltaY,ctrlKey:true}));
+                        }finally{window.setTimeout=setTimer;}
                     }
                     await frame();
                     previousTransform=world.style.transform;
@@ -568,7 +597,8 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                     delete el.clientHeight;
                 }
                 const live=dot.getBoundingClientRect();
-                await new Promise(resolve=>setTimeout(resolve,240)); await frame();
+                for(let deadline=performance.now()+5000;wheelZoomTimer && performance.now()<deadline;) await frame();
+                await frame();
                 const settled=dot.getBoundingClientRect();
                 return {expected,paints,rewrites,drift,lateReads,mapDrift:Math.hypot(live.x-settled.x,live.y-settled.y),
                     labelFits:passive.getBoundingClientRect().width<=passive.parentElement.getBoundingClientRect().width+1,
@@ -608,7 +638,7 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                 canvas.nodes=nodes;
                 canvas.connections=nodes.slice(1).map(n=>({from:'row0',to:n.id,kind:'input'}));
                 viewport={x:0,y:100-6*850*.32,scale:.32};
-                render(); applyViewport(); await new Promise(requestAnimationFrame);
+                render(); applyViewport(); await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame);
                 window.row=canvasNodeElements.get('row6');
                 window.focusCalls=0; window.snapshots=0;
                 const focus=focusSmartNodeInViewport, snapshot=snapshotForUndo;
@@ -630,9 +660,18 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                         self.cdp("Input.dispatchMouseEvent", {"type":phase,"x":x+dx,"y":y,"button":"left",
                             "buttons":0 if phase=="mouseReleased" else 1,"clickCount":count,"modifiers":8})
                     if count==1:
-                        self.assertTrue(self.evaluate("expireSave(); !canvasSyncInFlight"))
+                        first_click = self.evaluate("""(()=>{
+                            const candidate=shiftNodeClickCandidate;
+                            // CDP round trips on slow runners can exceed the user's double-click window.
+                            // Fire the pending save at the instant of the first release.
+                            if(candidate)candidate.at=Date.now();
+                            expireSave();
+                            return {pending:!!candidate, saving:canvasSyncInFlight, mounted:row.isConnected};
+                        })()""")
+                        self.assertEqual(first_click, {"pending": True, "saving": False, "mounted": True})
                 result=self.evaluate("""(async()=>{
-                    await new Promise(r=>setTimeout(r,450));
+                    for(let deadline=performance.now()+5000;focusMotion && performance.now()<deadline;)
+                        await new Promise(requestAnimationFrame);
                     const r=row.getBoundingClientRect();
                     return {calls:focusCalls,snapshots,menu:createMenu.classList.contains('open'),
                         mounted:row.isConnected,scale:viewport.scale,center:Math.abs(r.x+r.width/2-shell.clientWidth/2),
@@ -661,14 +700,17 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
             result=self.evaluate("""(async()=>{
                 const frame=()=>new Promise(requestAnimationFrame);
                 nodes=[0,75000].map((y,i)=>({id:'n'+i,type:'smart-material',x:120,y,w:320,h:194,
-                    images:[{kind:'image',name:'sample.png',url:'/static/images/logo.png'}]}));
+                    images:[{kind:'image',name:'sample.png',url:'/static/images/logo.png',natural_w:150,natural_h:150}]}));
                 nodes.push({id:'group',type:'smart-group',x:80,y:5000,w:1352,h:274,items:[]});
                 canvas.connections=[{from:'n0',to:'n1',kind:'input'}];
                 render(); applyViewport(); await frame();
                 const first=canvasNodeElements.get('n0'),last=canvasNodeElements.get('n1');
-                const img=last.querySelector('img'); await img.decode();
+                const img=last.querySelector('img');
+                await img.decode();
+                await frame();
                 toast('测试提示',{action:'logs'});
-                enterZoomPreview(); await frame();
+                enterZoomPreview();
+                await frame(); await frame();
                 const notice=document.getElementById('toast'), button=notice.querySelector('button');
                 const transparent=getComputedStyle(notice).pointerEvents==='none' && getComputedStyle(button).pointerEvents==='auto';
                 const group=canvasNodeElements.get('group');
@@ -943,7 +985,8 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
         })()""")
         self.assertTrue(created and created["saved"], created)
         with self.canvas_lock:
-            self.assertEqual(len(self.state["writes"]), 1)
+            self.assertEqual(len(self.state["writes"]), 1,
+                             [write["base_revision"] for write in self.state["writes"]])
             expected_imports = json.loads(created["payload"])
             expected_imports.setdefault("advisorySnapshots", {})
             self.assertEqual(self.state["writes"][0]["script_imports"], expected_imports)

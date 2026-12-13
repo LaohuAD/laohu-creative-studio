@@ -1172,11 +1172,16 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.reset_test_origin_storage("zh")
 
     def test_home_palette_reaches_open_editor_without_replacing_text(self):
+        with self.fixture["lock"]:
+            scene = self.fixture["script"]["episodes"][0]["scenes"][0]
+            scene["editable_markdown"] += "\n\n" + "\n".join(f"第 {index} 行台词。" for index in range(1, 41))
         origin = f"http://127.0.0.1:{self.port}/static/"
         home = self.new_page(origin + "index.html")
         page = self.new_page(origin + "script.html?id=script-fixture")
         self.cdp("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 500, "deviceScaleFactor": 1, "mobile": False}, page["session"])
-        self.wait(page, "document.querySelector('#smReader .sm-inline-input')")
+        self.wait_visual_stable(page)
+        self.wait(page, "document.querySelector('#smReader .sm-inline-input') && "
+                        "smMainContent.scrollHeight > smMainContent.clientHeight + 42")
         original = self.evaluate(page, """(() => {
             const input = window.originalEditor = document.querySelector('#smReader .sm-inline-input');
             input.focus();
@@ -1216,16 +1221,24 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
     def test_reading_size_keeps_text_and_autosizing(self):
         for module in ('script', 'novel'):
             page = self.new_page(f"http://127.0.0.1:{self.port}/static/{module}.html?id={module}-fixture")
+            self.wait_visual_stable(page)
             self.wait(page, "!!document.querySelector('#smReader .sm-inline-input')")
-            self.assertTrue(self.evaluate(page, """(() => {
+            result = self.evaluate(page, """(async () => {
                 const input=document.querySelector('#smReader .sm-inline-input');
                 const text=input.value;
                 const size=document.querySelector('#smTextSize');
                 size.value='24';
                 size.dispatchEvent(new Event('change'));
-                return input.isConnected && input.value===text && getComputedStyle(input).fontSize==='24px'
-                    && input.scrollHeight<=input.clientHeight+1 && size.offsetWidth>0;
-            })()"""), module)
+                await document.fonts.ready;
+                await new Promise(requestAnimationFrame);
+                return {preserved:input.isConnected && input.value===text,
+                    fontSize:getComputedStyle(input).fontSize,
+                    clientHeight:input.clientHeight, scrollHeight:input.scrollHeight, controlWidth:size.offsetWidth};
+            })()""")
+            self.assertTrue(result["preserved"], (module, result))
+            self.assertEqual(result["fontSize"], "24px", (module, result))
+            self.assertLessEqual(result["scrollHeight"], result["clientHeight"] + 1, (module, result))
+            self.assertGreater(result["controlWidth"], 0, (module, result))
 
     def test_asset_copy_feedback_resets_and_allows_repeat(self):
         page = self.new_page(f"http://127.0.0.1:{self.port}/static/script.html?id=script-fixture")
