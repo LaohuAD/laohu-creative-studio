@@ -88,4 +88,3 @@ export async function loadRig({modelUrl,boneMap={}},signal) {
     }
     return {root,bones,expression,eyes:[],locks:[],external:true};
 }
-
