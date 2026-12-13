@@ -573,6 +573,7 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                 const expected={...viewport};
                 let paints=0,rewrites=0,drift=0,lateReads=0;
                 let previousTransform=world.style.transform;
+                let finishWheelGesture;
                 // Reading the viewport after writing the transform forces layout
                 // of the media tree in the same animation frame.
                 for(const el of [shell,minimapContent]){
@@ -599,7 +600,12 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                         expected.y=expected.y*k+(clientY-shellRect.top)*(1-k);
                         expected.scale*=k;
                         const setTimer=window.setTimeout;
-                        window.setTimeout=(callback,ms,...args)=>setTimer(callback,ms===120?1200:ms,...args);
+                        // The synthetic wheel stream stays active while each render is inspected.
+                        window.setTimeout=(callback,ms,...args)=>{
+                            if(ms!==120)return setTimer(callback,ms,...args);
+                            finishWheelGesture=()=>callback(...args);
+                            return setTimer(callback,30000,...args);
+                        };
                         try{
                             shell.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,
                                 clientX,clientY,deltaY,ctrlKey:true}));
@@ -620,17 +626,17 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                     delete el.clientHeight;
                 }
                 const markerStyle=()=>new DOMMatrix(getComputedStyle(minimapMarkerLayer).transform);
-                const targetMarkerStyle=new DOMMatrix(minimapMarkerLayer.style.transform);
                 const markerPositionMatches=()=>{
+                    const targetMarkerStyle=new DOMMatrix(minimapMarkerLayer.style.transform);
                     const m=markerStyle();
                     return Math.abs(m.a-targetMarkerStyle.a)<.00001 &&
                         Math.abs(m.e-targetMarkerStyle.e)<.01 && Math.abs(m.f-targetMarkerStyle.f)<.01;
                 };
                 await waitForCanvasPaint(expected,markerPositionMatches);
                 const live=dot.getBoundingClientRect();
-                for(let deadline=performance.now()+5000;wheelZoomTimer && performance.now()<deadline;) await frame();
+                finishWheelGesture();
                 await frame();
-                await waitForCanvasPaint(expected);
+                await waitForCanvasPaint(expected,markerPositionMatches);
                 await frame(); await frame();
                 const settled=dot.getBoundingClientRect();
                 return {expected,paints,rewrites,drift,lateReads,mapDrift:Math.hypot(live.x-settled.x,live.y-settled.y),
@@ -705,6 +711,7 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                 result=self.evaluate("""(async()=>{
                     for(let deadline=performance.now()+5000;focusMotion && performance.now()<deadline;)
                         await new Promise(requestAnimationFrame);
+                    await waitForCanvasPaint({...viewport});
                     const r=row.getBoundingClientRect();
                     return {calls:focusCalls,snapshots,menu:createMenu.classList.contains('open'),
                         mounted:row.isConnected,scale:viewport.scale,center:Math.abs(r.x+r.width/2-shell.clientWidth/2),
