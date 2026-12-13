@@ -1858,7 +1858,7 @@ body.capability-option-reordering,body.capability-option-reordering * { cursor:g
 .smart-capability-note.warning { color:#b45309; }
 .smart-control { position:relative; flex:0 0 auto; min-width:0; }
 .model-control .smart-pill { max-width:110px; }
-.rh-config-control .smart-pill { max-width:168px; }
+.rh-config-control .smart-pill { max-width:100%; }
 .rh-dropdown-control .smart-pill { max-width:136px; border-color:var(--line); background:var(--card); padding-right:7px; }
 .rh-dropdown-control:hover .smart-pill,.rh-dropdown-control.pinned .smart-pill { border-color:var(--strong); }
 .rh-mini-summary { height:var(--ctrl-height); padding:0 9px; border-radius:999px; border:1px solid transparent; display:inline-flex; align-items:center; color:var(--faint); font-size:9.5px; font-weight:600; white-space:nowrap; }
@@ -1965,6 +1965,10 @@ body.capability-option-reordering,body.capability-option-reordering * { cursor:g
 .rh-ai-app-param-control { min-width:0; display:flex; align-items:center; justify-content:flex-end; }
 .rh-ai-app-param-control > .smart-control { max-width:100%; }
 .rh-ai-app-param-control .smart-pill { width:100%; max-width:190px; justify-content:flex-end; border-color:var(--line); background:var(--card); }
+.rh-ai-app-context-row:has(.rh-config-control) { grid-template-columns:max-content minmax(0,1fr); }
+.rh-ai-app-param-control .rh-config-control .smart-pill { max-width:100%; height:auto; min-height:30px; padding-block:5px; border-radius:8px; font-size:12px; }
+.rh-ai-app-param-control .rh-config-control .smart-pill .sub { white-space:normal; overflow-wrap:anywhere; line-height:1.45; text-align:left; }
+.rh-config-control .smart-pill:focus-visible { outline:2px solid var(--strong); outline-offset:2px; }
 .rh-ai-app-param-select,.rh-ai-app-param-input { width:100%; min-width:0; height:32px !important; padding:0 28px 0 9px !important; box-sizing:border-box; border:1px solid var(--line) !important; border-radius:7px !important; background-color:var(--card) !important; color:var(--text); font-size:10.5px !important; line-height:1; font-weight:650; }
 .rh-ai-app-param-input { padding-right:9px !important; background-image:none !important; }
 .rh-ai-app-param-input[type="number"] { text-align:right; font-variant-numeric:tabular-nums; }
@@ -2141,10 +2145,35 @@ body.capability-option-reordering,body.capability-option-reordering * { cursor:g
 .rh-schema-accept { align-self:flex-start; min-height:24px; padding:0 8px; border:1px solid currentColor; border-radius:7px; background:transparent; color:inherit; font-size:9.5px; font-weight:800; }
 .rh-schema-accept:hover { background:rgba(180,35,24,.08); }
 .theme-dark .rh-schema-accept:hover { background:rgba(248,113,113,.12); }
-.rh-entry-option { min-height:28px; gap:7px; }
-.rh-entry-option i,.rh-entry-option svg { color:var(--faint); opacity:.85; }
-.rh-entry-option:hover i,.rh-entry-option.active i { color:currentColor; opacity:1; }
-.rh-list-label:not(:first-child) { margin-top:7px; padding-top:7px; border-top:1px solid var(--line); }
+/* 应用名由作者填写。列表独立滚动，每项按完整名称撑开。 */
+.composer .rh-config-control .rh-app-picker {
+    display:flex; flex-direction:column; box-sizing:border-box; left:100%; width:456px; min-width:0;
+    max-width:calc(100vw - 20px); max-height:min(440px, var(--smart-popover-available, calc(100dvh - 20px)));
+    padding:10px; gap:8px; transform:translate(-100%, 0); transition:opacity .14s ease;
+}
+.composer.ai-app-composer .rh-config-control.pinned .rh-app-picker { transform:translate(-100%, 0); }
+.composer.ai-app-composer .rh-config-control:not(.popover-below) .rh-app-picker { top:auto; bottom:calc(100% + 8px); }
+.rh-app-search { flex:none; display:flex; align-items:center; gap:8px; padding:0 10px; border-radius:8px; border:1px solid var(--line); background:var(--soft); color:var(--muted); }
+.rh-app-search:focus-within { border-color:var(--studio-accent-line,var(--strong)); color:var(--studio-accent-text,var(--text)); }
+.rh-app-picker .rh-app-search input[type=search] { flex:1; height:34px; padding:0; border:0; background:transparent; font-size:13px; color:var(--text); }
+.rh-app-search input::placeholder { color:var(--muted); }
+.rh-app-picker .rh-config-list { display:block; flex:1 1 auto; min-height:0; max-height:none; padding:0 3px; overflow:auto; overscroll-behavior:contain; }
+.rh-app-group + .rh-app-group { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); }
+.rh-app-group .rh-list-label { margin:0; padding:4px 10px 6px; font-size:11px; line-height:1.4; letter-spacing:.02em; text-transform:none; color:var(--muted); }
+.rh-app-picker .rh-config-list .rh-entry-option { display:grid; grid-template-columns:minmax(0,1fr) 16px; min-height:40px; padding:9px 10px; font-size:13px; overflow:visible; transform:none; }
+.rh-app-picker .rh-entry-option span { line-height:1.5; white-space:normal; overflow-wrap:anywhere; }
+.rh-app-picker .rh-entry-option + .rh-entry-option { margin-top:2px; }
+.rh-app-picker .rh-entry-option:not(.active) { color:var(--text); }
+.rh-app-picker .rh-entry-option.active { background:var(--studio-accent-soft,var(--soft)); color:var(--studio-accent-text,var(--text)); border-color:transparent; box-shadow:none; }
+.rh-app-picker .rh-entry-option.active::after { content:none; }
+.rh-app-picker .rh-entry-option:focus-visible { outline:2px solid var(--studio-focus,var(--strong)); outline-offset:-2px; }
+.rh-app-picker .rh-entry-option.active svg,.rh-app-picker .rh-app-search svg { width:15px !important; height:15px !important; }
+.rh-app-picker .rh-config-list [hidden] { display:none; }
+@media (prefers-reduced-motion:reduce) {
+    /* 全局极短过渡会让子项继承的 visibility 延迟一帧，导致打开时无法聚焦。 */
+    .rh-app-picker * { transition-property:none !important; }
+}
+.rh-app-empty { padding:20px 10px; text-align:center; font-size:13px; color:var(--muted); }
 .rh-param-list .direct-option { min-height:28px; border-radius:9px; }
 .rh-slider-control .smart-pill { gap:7px; }
 .rh-slider-pill-value { color:var(--strong); font-variant-numeric:tabular-nums; font-size:10px; font-weight:700; }
@@ -3269,7 +3298,8 @@ body.capability-parameter-reordering,body.capability-parameter-reordering * { cu
 /* canvas-settings 是自然的模型管理画布，第四栏与前三栏同在共享选择器里。 */
 /* 弹层属于经过 transform 的 .world 堆叠上下文；打开选择/参数弹层时，
    临时把画布内容提到小地图与整理按钮上方，关闭后由 :has() 自动恢复原层级。 */
-html[data-canvas-settings="true"] .world:has(.capability-model-picker.pinned, .smart-control.pinned) { z-index:11; }
+html[data-canvas-settings="true"] .world:has(.capability-model-picker.pinned, .smart-control.pinned),
+.world:has(.composer.ai-app-composer .rh-config-control.pinned) { z-index:11; }
 @media (max-width:760px) {
  .world:has(.composer.ai-app-composer) { z-index:10; }
 }

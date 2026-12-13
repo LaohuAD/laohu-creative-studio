@@ -3,7 +3,7 @@
   "provider_id": "ai-money",
   "provider_name": "laohu",
   "status": "maintained",
-  "updated_at": "2026-12-11",
+  "updated_at": "2026-12-13",
   "sources": [
     {
       "url": "https://api.lao-hu.com/v1/models",
@@ -13786,6 +13786,141 @@
       },
       "platform": {
         "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "rh-ai-2119720152632049665",
+      "family_id": "series-video-minimax",
+      "family_name": "MiniMax",
+      "display_name": "老胡音乐数字人 V4",
+      "variant_id": "rh-ai-2119720152632049665",
+      "variant_name": "老胡音乐数字人 V4",
+      "variant_name_en": "Laohu Music Avatar V4",
+      "node_type": "video_generation",
+      "operation": "audio_driven_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/api/pricing",
+          "kind": "official_documented",
+          "checked_at": "2026-12-13",
+          "field": "tenant_app_contract_json",
+          "sha256": "66ddf856c9aed8dac862e68696fb8427bd017ab7bfe2653e6fc12ef5ddb4c3ea"
+        },
+        {
+          "url": "https://api.lao-hu.com/pricing",
+          "kind": "official_documented",
+          "checked_at": "2026-12-13"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 0,
+          "max": 1,
+          "default": "参考人物在环境中唱歌，低角度环绕拉进推进至脸部细节"
+        },
+        "reference": {
+          "role": "reference",
+          "media_type": "image",
+          "min": 1,
+          "max": 2,
+          "label": "人像、场景（可选）",
+          "label_en": "Portrait, optional scene"
+        },
+        "reference_audio": {
+          "role": "reference_audio",
+          "media_type": "audio",
+          "min": 1,
+          "max": 1,
+          "platform_scalar": true
+        }
+      },
+      "parameters": {
+        "audio_start": {
+          "type": "number",
+          "level": "optional",
+          "label": "音频开始（秒）",
+          "label_en": "Audio start (s)",
+          "min": 0,
+          "default": 0
+        },
+        "audio_end": {
+          "type": "number",
+          "level": "optional",
+          "label": "音频结束（秒）",
+          "label_en": "Audio end (s)",
+          "min": 0,
+          "default": 14
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "1:1",
+            "2:3",
+            "3:2",
+            "3:4",
+            "4:3",
+            "9:16",
+            "16:9",
+            "21:9"
+          ],
+          "default": "16:9",
+          "platform_values": {
+            "1:1": "1:1 (Square)",
+            "2:3": "2:3 (Portrait Photo)",
+            "3:2": "3:2 (Photo)",
+            "3:4": "3:4 (Portrait Standard)",
+            "4:3": "4:3 (Standard)",
+            "9:16": "9:16 (Portrait Widescreen)",
+            "16:9": "16:9 (Widescreen)",
+            "21:9": "21:9 (Ultrawide)"
+          }
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "480p",
+            "640p",
+            "720p",
+            "832p",
+            "1024p"
+          ],
+          "default": "832p",
+          "platform_values": {
+            "480p": "1",
+            "640p": "2",
+            "720p": "3",
+            "832p": "4",
+            "1024p": "5"
+          }
+        }
+      },
+      "request_mapping": {
+        "prompt": "node_values.263.text",
+        "reference": "node_values.51.image",
+        "reference_audio": "node_values.410.audio",
+        "audio_start": "node_values.407.text",
+        "audio_end": "node_values.408.text",
+        "aspect_ratio": "node_values.252.aspect_ratio",
+        "resolution": "node_values.412.select"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations",
+        "scene_field": "node_values.49.image"
       }
     },
     {

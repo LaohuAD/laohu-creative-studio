@@ -248,6 +248,8 @@
         "smart.capabilityCompatibility": { zh: "该模型尚未绑定完整能力档案，暂按原有兼容模式显示参数。", en: "This model has no complete capability profile yet. Legacy-compatible parameters remain available." },
         "smart.capabilityLoadFallback": { zh: "能力档案暂时无法读取，已保留原有模型配置。", en: "Capability profiles could not be loaded. Existing model settings remain available." },
         "smart.rhConfig": { zh: "AI 应用", en: "AI App" },
+        "smart.rhAppSearch": { zh: "搜索应用名称或 ID", en: "Search by app name or ID" },
+        "smart.rhAppNoMatch": { zh: "没有匹配的应用", en: "No matching apps" },
         "smart.rhApps": { zh: "已配置 AI 应用", en: "Configured AI Apps" },
         "smart.rhNoConfig": { zh: "暂无已配置的 AI 应用", en: "No configured AI apps" },
         "smart.rhKey": { zh: "Key", en: "Key" },

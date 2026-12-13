@@ -630,6 +630,13 @@
         "zh": "FLUX",
         "en": "FLUX"
       }
+    },
+    {
+      "id": "series-image-z-image",
+      "label": {
+        "zh": "Z Image",
+        "en": "Z Image"
+      }
     }
   ],
   "bindings": [
@@ -4943,15 +4950,16 @@
         "node_type": "video_generation",
         "operation": "multimodal_to_video"
       },
-      "canonical_family_id": "series-video-laohu-video-g-omni",
-      "model_version": "",
+      "canonical_family_id": "series-video-veo",
+      "model_version": "1.1",
       "edition_id": "",
-      "display_mode": "1.1 · Flash · 默认 · 低价渠道",
+      "display_mode": "Omni 1.1 · Flash · 低价渠道",
       "evidence": {
         "status": "reviewed",
-        "source_ref": "五类节点_统一系列分类_V3.md / video_generation",
+        "source_ref": "https://api.lao-hu.com/api/pricing",
         "matched_token": "laohu-video-g-omni-1.1-flash-lowprice"
-      }
+      },
+      "display_mode_en": "Omni 1.1 · Flash · Low-price channel"
     },
     {
       "match": {
@@ -4960,15 +4968,16 @@
         "node_type": "video_generation",
         "operation": "multimodal_to_video"
       },
-      "canonical_family_id": "series-video-laohu-video-g-omni",
+      "canonical_family_id": "series-video-veo",
       "model_version": "",
       "edition_id": "",
-      "display_mode": "Flash · 默认 · 低价渠道",
+      "display_mode": "Omni · Flash · 低价渠道",
       "evidence": {
         "status": "reviewed",
-        "source_ref": "五类节点_统一系列分类_V3.md / video_generation",
+        "source_ref": "https://api.lao-hu.com/api/pricing",
         "matched_token": "laohu-video-g-omni-flash-lowprice"
-      }
+      },
+      "display_mode_en": "Omni · Flash · Low-price channel"
     },
     {
       "match": {
@@ -4977,15 +4986,16 @@
         "node_type": "video_generation",
         "operation": "multimodal_to_video"
       },
-      "canonical_family_id": "series-video-laohu-video-g-omni",
+      "canonical_family_id": "series-video-veo",
       "model_version": "",
       "edition_id": "",
-      "display_mode": "Flash · 默认",
+      "display_mode": "Omni · Flash",
       "evidence": {
         "status": "reviewed",
-        "source_ref": "五类节点_统一系列分类_V3.md / video_generation",
+        "source_ref": "https://api.lao-hu.com/api/pricing",
         "matched_token": "laohu-video-g-omni-flash"
-      }
+      },
+      "display_mode_en": "Omni · Flash"
     },
     {
       "match": {
@@ -5011,15 +5021,16 @@
         "node_type": "video_generation",
         "operation": "compatible_video"
       },
-      "canonical_family_id": "series-video-laohu-video-v",
-      "model_version": "",
+      "canonical_family_id": "series-video-veo",
+      "model_version": "3.1",
       "edition_id": "",
-      "display_mode": "31 · Fast · 默认",
+      "display_mode": "3.1 · 快速版",
       "evidence": {
         "status": "reviewed",
-        "source_ref": "五类节点_统一系列分类_V3.md / video_generation",
+        "source_ref": "https://api.lao-hu.com/api/pricing",
         "matched_token": "laohu-video-v31-fast"
-      }
+      },
+      "display_mode_en": "3.1 · Fast"
     },
     {
       "match": {
@@ -5028,15 +5039,16 @@
         "node_type": "video_generation",
         "operation": "compatible_video"
       },
-      "canonical_family_id": "series-video-laohu-video-v",
-      "model_version": "",
+      "canonical_family_id": "series-video-veo",
+      "model_version": "3.1",
       "edition_id": "",
-      "display_mode": "31 · Lite · 默认",
+      "display_mode": "3.1 · 轻量版",
       "evidence": {
         "status": "reviewed",
-        "source_ref": "五类节点_统一系列分类_V3.md / video_generation",
+        "source_ref": "https://api.lao-hu.com/api/pricing",
         "matched_token": "laohu-video-v31-lite"
-      }
+      },
+      "display_mode_en": "3.1 · Lite"
     },
     {
       "match": {
@@ -5045,15 +5057,16 @@
         "node_type": "video_generation",
         "operation": "compatible_video"
       },
-      "canonical_family_id": "series-video-laohu-video-v",
-      "model_version": "",
+      "canonical_family_id": "series-video-veo",
+      "model_version": "3.1",
       "edition_id": "",
-      "display_mode": "31 · 高质量 · 默认",
+      "display_mode": "3.1 · 高质量版",
       "evidence": {
         "status": "reviewed",
-        "source_ref": "五类节点_统一系列分类_V3.md / video_generation",
+        "source_ref": "https://api.lao-hu.com/api/pricing",
         "matched_token": "laohu-video-v31-quality"
-      }
+      },
+      "display_mode_en": "3.1 · Quality"
     },
     {
       "match": {
@@ -15905,6 +15918,23 @@
     {
       "match": {
         "capability_provider_id": "ai-money",
+        "model_id": "rh-ai-2119720152632049665",
+        "node_type": "video_generation"
+      },
+      "canonical_family_id": "series-video-minimax",
+      "model_version": "V4",
+      "edition_id": "",
+      "display_mode": "老胡音乐数字人 V4",
+      "display_mode_en": "Laohu Music Avatar V4",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/api/pricing",
+        "matched_token": "rh-ai-2119720152632049665"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
         "model_id": "minimax-h3-comfyui-digital-human",
         "node_type": "video_generation"
       },
@@ -17429,13 +17459,15 @@
         "operation": "text_to_speech"
       },
       "canonical_family_id": "series-audio-seed-tts",
-      "display_mode": "bytedance-seed/seed-tts-3-0",
-      "display_mode_en": "bytedance-seed/seed-tts-3-0",
+      "display_mode": "3.0",
+      "display_mode_en": "3.0",
       "evidence": {
         "status": "reviewed",
-        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "source_ref": "https://api.lao-hu.com/api/pricing",
         "matched_token": "bytedance-seed/seed-tts-3-0"
-      }
+      },
+      "model_version": "3.0",
+      "edition_id": ""
     },
     {
       "match": {
@@ -17531,6 +17563,227 @@
         "status": "reviewed",
         "source_ref": "https://api.lao-hu.com/docs/llms.txt",
         "matched_token": "typesafe/jev-1.13"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "mai-image-2-6",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-mai",
+      "model_version": "2.6",
+      "edition_id": "",
+      "display_mode": "2.6",
+      "display_mode_en": "2.6",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/api/pricing",
+        "matched_token": "mai-image-2-6"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "mai-image-2-6-flash",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-mai",
+      "model_version": "2.6",
+      "edition_id": "",
+      "display_mode": "2.6 Flash",
+      "display_mode_en": "2.6 Flash",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/api/pricing",
+        "matched_token": "mai-image-2-6-flash"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "flux-3-image",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-flux",
+      "model_version": "3",
+      "edition_id": "",
+      "display_mode": "3 · 文生图／图片编辑",
+      "display_mode_en": "3 · Text to image / Image editing",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/api/pricing",
+        "matched_token": "flux-3-image"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "flux-3-image-t2i",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-flux",
+      "model_version": "3",
+      "edition_id": "",
+      "display_mode": "3 · 文生图",
+      "display_mode_en": "3 · Text to image",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/api/pricing",
+        "matched_token": "flux-3-image-t2i"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "flux-3-image-i2i",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-flux",
+      "model_version": "3",
+      "edition_id": "",
+      "display_mode": "3 · 图生图",
+      "display_mode_en": "3 · Image to image",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/api/pricing",
+        "matched_token": "flux-3-image-i2i"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "flux-3-image-klein-t2i",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-flux",
+      "model_version": "3",
+      "edition_id": "",
+      "display_mode": "3 · Klein · 文生图",
+      "display_mode_en": "3 · Klein · Text to image",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/api/pricing",
+        "matched_token": "flux-3-image-klein-t2i"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "flux-3-image-klein-i2i",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-flux",
+      "model_version": "3",
+      "edition_id": "",
+      "display_mode": "3 · Klein · 图生图",
+      "display_mode_en": "3 · Klein · Image to image",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/api/pricing",
+        "matched_token": "flux-3-image-klein-i2i"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "moss-image",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-moss-image",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "闪电版 · 文生图",
+      "display_mode_en": "Lightning · Text to image",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/api/pricing",
+        "matched_token": "moss-image"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "runninghub",
+        "model_id": "MiniMax-H3-Context-IR (i2va)",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-minimax-h3",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "Context-IR · 图像增强提示词",
+      "display_mode_en": "Context-IR · Image prompt enhancement",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "RunningHub · MiniMax-H3-Context-IR (i2va) · image_generation",
+        "matched_token": "MiniMax-H3-Context-IR (i2va)"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "doubao-seed-tts-2.0",
+        "node_type": "audio_generation"
+      },
+      "canonical_family_id": "series-audio-seed-tts",
+      "model_version": "2.0",
+      "edition_id": "",
+      "display_mode": "2.0 · 豆包",
+      "display_mode_en": "2.0 · Doubao",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/api/pricing",
+        "matched_token": "doubao-seed-tts-2.0"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "z-image-t2i",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-z-image",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "文生图",
+      "display_mode_en": "Text to image",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/api/pricing",
+        "matched_token": "z-image-t2i"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "modelscope",
+        "model_id": "black-forest-labs/FLUX.2-klein-9B",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-flux",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "2 · Klein 9B · 图生图",
+      "display_mode_en": "2 · Klein 9B · Image to image",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "data/model_capabilities/providers/modelscope.json",
+        "matched_token": "black-forest-labs/FLUX.2-klein-9B"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "modelscope",
+        "model_id": "Tongyi-MAI/Z-Image-Turbo",
+        "node_type": "image_generation"
+      },
+      "canonical_family_id": "series-image-z-image",
+      "model_version": "",
+      "edition_id": "",
+      "display_mode": "Turbo · 文生图",
+      "display_mode_en": "Turbo · Text to image",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "data/model_capabilities/providers/modelscope.json",
+        "matched_token": "Tongyi-MAI/Z-Image-Turbo"
       }
     }
   ]

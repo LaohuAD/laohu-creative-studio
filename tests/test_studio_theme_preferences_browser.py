@@ -323,14 +323,21 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
         self.assertEqual(self.evaluate("StudioTheme.get()"), "dark")
         self.assertTrue(self.evaluate("document.documentElement.classList.contains('studio-theme-dark')"))
         self.assertTrue(self.evaluate("!!window.__themeTestChangeListenerRegistered"), "system 模式未向真实 MediaQueryList 注册 change 监听")
-        self.evaluate("window.__themeTestSubscribedMediaQuery=window.__themeTestMediaQuery; window.__themeTestMediaChanged=false; window.__themeTestSubscribedMediaQuery.addEventListener('change',()=>window.__themeTestMediaChanged=true)")
+        # 隔离浏览器异步派发的 change，单独验证漏掉通知时 focus 能修正实际页面。
+        self.evaluate("""window.__themeTestMediaQuery.addEventListener('change',
+            event=>event.stopImmediatePropagation(), {capture:true})""")
         self.cdp("Emulation.setEmulatedMedia", {"media": "screen", "features": [{"name": "prefers-color-scheme", "value": "light"}]})
-        media_changed = self.evaluate("(async()=>{for(let i=0;i<80;i++){if(!window.__themeTestSubscribedMediaQuery.matches)return {matches:false,eventObserved:window.__themeTestMediaChanged};await new Promise(r=>setTimeout(r,25));}return {matches:window.__themeTestSubscribedMediaQuery.matches,eventObserved:window.__themeTestMediaChanged};})()")
-        self.assertFalse(media_changed["matches"], f"CDP 的媒体偏好未实际改变：{media_changed}")
-        # Chromium headless 更新 MQL.matches，但不总是发出 change。焦点恢复是独立的生产兜底路径。
+        self.assertTrue(self.evaluate("""(async()=>{
+            for(let i=0;i<80;i++){
+                if(!window.__themeTestMediaQuery.matches) return true;
+                await new Promise(resolve=>setTimeout(resolve,25));
+            }
+            return false;
+        })()"""), "CDP 的媒体偏好未实际改变")
+        self.assertTrue(self.evaluate("document.documentElement.classList.contains('studio-theme-dark')"))
         self.evaluate("window.dispatchEvent(new Event('focus'))")
-        changed = self.evaluate("({theme:StudioTheme.get(),darkClass:document.documentElement.classList.contains('studio-theme-dark'),mode:document.documentElement.dataset.studioAppearanceMode,appearance:document.documentElement.dataset.studioAppearance,eventObserved:window.__themeTestMediaChanged})")
-        self.assertEqual(changed, {"theme":"light","darkClass":False,"mode":"system","appearance":"light","eventObserved":media_changed["eventObserved"]}, changed)
+        changed = self.evaluate("({theme:StudioTheme.get(),darkClass:document.documentElement.classList.contains('studio-theme-dark'),mode:document.documentElement.dataset.studioAppearanceMode,appearance:document.documentElement.dataset.studioAppearance})")
+        self.assertEqual(changed, {"theme":"light","darkClass":False,"mode":"system","appearance":"light"}, changed)
         state = self.evaluate("({preference:StudioTheme.getPreference(),mode:document.documentElement.dataset.studioAppearanceMode,appearance:document.documentElement.dataset.studioAppearance})")
         self.assertEqual(state, {"preference": {"version": 1, "themeId": "lamplit-bindery", "appearance": "system"}, "mode": "system", "appearance": "light"})
         if registration.get("identifier"):

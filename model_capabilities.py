@@ -3398,7 +3398,17 @@ class ModelCapabilityRegistry:
         effective_parameters = self._effective_parameters(profile, parameters)
         mapping = profile.get("request_mapping") or {}
         platform_request: Dict[str, Any] = {}
-        for key, value in {**inputs, **effective_parameters}.items():
+        from laohu_protocols import MUSIC_AVATAR_V4, music_avatar_values
+        fields = {**inputs, **effective_parameters}
+        if profile.get("model_id") == MUSIC_AVATAR_V4:
+            media = {self._request_mapping_target(profile, k): v for k, v in inputs.items()}
+            normalized = {k: media[mapping[k]] for k in profile["inputs"] if mapping[k] in media}
+            try:
+                platform_request["node_values"] = music_avatar_values(effective_parameters, normalized)
+            except ValueError as exc:
+                raise ModelCapabilityError(str(exc)) from exc
+            fields = {}
+        for key, value in fields.items():
             if value is None or value == "":
                 continue
             spec = (profile.get("parameters") or {}).get(key, {})

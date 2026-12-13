@@ -5333,7 +5333,8 @@ function capabilityFamiliesAcrossEnabledProviders(nodeType, inputCounts, operati
                     ...variant,
                     canonical_family_id:identity.canonical_family_id,
                     canonical_family_label:identity.canonical_family_label,
-                    display_mode:identity.display_mode || variant.display_mode || ''
+                    display_mode:identity.display_mode || variant.display_mode || '',
+                    display_mode_en:identity.display_mode_en || variant.display_mode_en || ''
                 } : variant;
                 family.variants.push(presented);
                 family.compatible_variants.push(presented);
@@ -5410,7 +5411,8 @@ function capabilitySelectionIdentity(profile, nodeType=''){
     if(familyOption?.canonical_family_id && !familyOption.canonical_family_id.startsWith('provider-local:')) return {
         canonical_family_id:familyOption.canonical_family_id,
         canonical_family_label:familyOption.canonical_family_label || null,
-        display_mode:option?.display_mode || option?.display_label?.zh || ''
+        display_mode:option?.display_mode || option?.display_label?.zh || '',
+        display_mode_en:option?.display_mode_en || ''
     };
     // 只修补当前身份档案未覆盖或映射错误的家族；已正确归类的档案仍沿用原结果。
     // 真实 ID 优先于 provider family/display name，避免错误标签把模型归到别家。
@@ -6029,7 +6031,7 @@ function capabilityVariantLabel(variant){
         return [version,mode].filter(Boolean).join(' · ');
     }
     if(variant?.display_mode && !/^(chat|chat_or_agent_text|对话|文本对话)$/i.test(String(variant.display_mode).trim())){
-        // 身份目录的审核名称目前为中文；英文界面使用同一精确档案生成的英文模式名。
+        if(isEnglish && variant.display_mode_en) return withOperationLabel(variant.display_mode_en);
         if(isEnglish && variant?.variant_name_en) return withOperationLabel(variant.variant_name_en);
         const familyLabels = [variant?.canonical_family_label?.zh, variant?.canonical_family_label?.en, variant?.family_name, variant?.family_name_en]
             .map(value => String(value || '').trim()).filter(Boolean);
@@ -6208,7 +6210,8 @@ function renderCapabilityModelPicker(selection, descriptor=null, committed=selec
         if(!platforms.some(entry => capabilityPickerVariantGroups({...family, compatible_variants:profiles}, entry.id).length > 0)) return '';
         const label = capabilityFamilyLabel(family);
         const searchText = [label, family.family_id, family.family_name, family.display_name_en,
-            ...(family.providers || []).map(item => item.name), ...profiles.map(capabilityVariantLabel)].filter(Boolean).join(' · ');
+            ...(family.providers || []).map(item => item.name),
+            ...profiles.flatMap(item => [capabilityVariantLabel(item), item.model_id])].filter(Boolean).join(' · ');
         return renderCapabilityPickerOption('family', family.family_id, label, searchText, family.family_id === selectedFamily?.family_id, {family:family.family_id,preferenceScope:familyScope});
     }).join('');
     const variants = smartOrderedItems(
@@ -6265,7 +6268,7 @@ function renderCapabilityModelPicker(selection, descriptor=null, committed=selec
             ? `RunningHub · ${region === 'cn' ? 'CN' : 'AI'}`
             : (entry.provider?.name || providerId);
         const searchText = [selectedFamilyLabel, label, providerId, region, entry.provider?.protocol,
-            profile?.model_id, ...entry.variants.map(capabilityVariantLabel)].filter(Boolean).join(' · ');
+            ...entry.variants.flatMap(item => [capabilityVariantLabel(item), item.model_id])].filter(Boolean).join(' · ');
         return renderCapabilityPickerOption('platform', providerId, label, searchText, providerId === selectedProviderId && region === selectedRegion, {
             family:selectedFamily?.family_id || '', model:profile?.model_id || '', provider:providerId, variantKey:selectedVariantKey, region,
             preferenceId:providerId==='runninghub'?`${providerId}@${region||'global'}`:providerId,
@@ -8332,15 +8335,34 @@ function openControlState(){
     const el = dynamicParams?.querySelector('.smart-control.pinned');
     const key = controlTypeKey(el);
     if(!key) return null;
-    return { key };
+    const search = el.querySelector('.rh-app-search input');
+    if(!search) return { key };
+    const item = el.querySelector('.rh-entry-option:focus');
+    return {key, appPicker:{
+        nodeId:dynamicParams.dataset.smartNodeId,
+        query:search.value, searchFocused:search === document.activeElement,
+        itemKey:item?.dataset.smartValue, region:item?.dataset.rhRegion,
+        top:el.querySelector('.rh-config-list').scrollTop
+    }};
 }
 function restoreOpenControl(state){
     if(!state) return;
+    const picker = state.appPicker;
+    if(picker && picker.nodeId !== dynamicParams.dataset.smartNodeId) return;
     const match = dynamicParams?.querySelector(`.smart-control.${state.key}`);
     if(!match) return;
     match.classList.add('pinned');
     match.querySelector(':scope > .smart-pill')?.setAttribute('aria-expanded', 'true');
-    requestAnimationFrame(() => positionPinnedSmartPopover(match));
+    const search = match.querySelector('.rh-app-search input');
+    if(picker && search){
+        positionPinnedSmartPopover(match);
+        search.value = picker.query;
+        search.oninput();
+        const item = picker.itemKey && [...match.querySelectorAll('.rh-entry-option')].find(button =>
+            button.dataset.smartValue === picker.itemKey && button.dataset.rhRegion === picker.region);
+        if(picker.searchFocused || item) (item || search).focus({preventScroll:true});
+        match.querySelector('.rh-config-list').scrollTop = picker.top;
+    }else requestAnimationFrame(() => positionPinnedSmartPopover(match));
 }
 function capabilityOptionScrollPositions(root){
     const positions=new Map();
@@ -9566,25 +9588,28 @@ function rhFieldDisplayLabel(field, fields){
 function renderRhConfigControl(ref){
     const selected = ref ? runningHubEntryKey(ref.kind, ref.id) : '';
     const selectedRegion = ref?.region || runningHubRegion(settings);
-    const groupHtml = (kind, entries, region, label) => entries.length ? `
-        <div class="model-list-label rh-list-label">${escapeHtml(label)}<span class="count">${entries.length}</span></div>
-        ${entries.map(entry => {
-            const id = runningHubEntryId(entry, kind);
-            const key = runningHubEntryKey(kind, id);
-            const icon = kind === 'workflow' ? 'workflow' : kind === 'model' ? 'box' : 'sparkles';
-            return `<button type="button" class="direct-option rh-entry-option ${key === selected && region === selectedRegion ? 'active' : ''}" data-smart-param="rhConfigKey" data-smart-value="${escapeAttr(key)}" data-rh-region="${escapeAttr(region)}"><i data-lucide="${icon}"></i><span>${escapeHtml(runningHubEntryLabel(entry, kind, {...settings, rhRegion:region}))}</span></button>`;
-        }).join('')}
-    ` : '';
+    const currentLabel = ref ? runningHubEntryLabel(ref.entry, ref.kind) : tr('smart.rhConfig');
+    const groupHtml = ({entries, region}) => `
+        <div class="rh-app-group">
+            <div class="model-list-label rh-list-label">${region === 'cn' ? 'RunningHub · CN' : 'RunningHub · AI'}<span class="count">${entries.length}</span></div>
+            ${entries.map(entry => {
+                const key = runningHubEntryKey('app', runningHubEntryId(entry, 'app'));
+                const active = key === selected && region === selectedRegion;
+                const label = runningHubEntryLabel(entry, 'app', {...settings, rhRegion:region});
+                return `<button type="button" class="direct-option rh-entry-option ${active ? 'active' : ''}" aria-pressed="${active}" data-smart-param="rhConfigKey" data-smart-value="${escapeAttr(key)}" data-rh-region="${escapeAttr(region)}"><span>${escapeHtml(label)}</span>${active ? '<i data-lucide="check" aria-hidden="true"></i>' : ''}</button>`;
+            }).join('')}
+        </div>`;
     const regionGroups = runningHubEnabledRegions().map(region => ({
         region,
         entries:runningHubEntries('app', {...settings, rhRegion:region})
     })).filter(group => group.entries.length);
     return `<div class="smart-control rh-config-control">
-        <button class="smart-pill" type="button"><i data-lucide="workflow"></i><span class="sub">${escapeHtml(ref ? runningHubEntryLabel(ref.entry, ref.kind) : tr('smart.rhConfig'))}</span><i data-lucide="chevron-down" class="pill-caret"></i></button>
-        <div class="smart-popover compact-popover rh-picker-popover">
-            <div class="smart-popover-title">${escapeHtml(tr('smart.rhConfig'))}</div>
+        <button class="smart-pill" type="button" title="${escapeAttr(currentLabel)}"><i data-lucide="workflow"></i><span class="sub">${escapeHtml(currentLabel)}</span><i data-lucide="chevron-down" class="pill-caret"></i></button>
+        <div class="smart-popover rh-picker-popover rh-app-picker">
+            ${regionGroups.length ? `<label class="rh-app-search"><i data-lucide="search"></i><input type="search" autocomplete="off" placeholder="${escapeAttr(tr('smart.rhAppSearch'))}" aria-label="${escapeAttr(tr('smart.rhAppSearch'))}"></label>` : ''}
             <div class="model-list rh-config-list">
-                ${regionGroups.map(group => groupHtml('app', group.entries, group.region, group.region === 'cn' ? 'RunningHub · CN' : 'RunningHub · AI')).join('') || `<div class="muted-note">${escapeHtml(tr('smart.rhNoConfig'))}</div>`}
+                ${regionGroups.map(groupHtml).join('')}
+                <div class="rh-app-empty" role="status" ${regionGroups.length ? 'hidden' : ''}>${escapeHtml(tr(regionGroups.length ? 'smart.rhAppNoMatch' : 'smart.rhNoConfig'))}</div>
             </div>
         </div>
     </div>`;
@@ -11029,15 +11054,24 @@ function positionPinnedSmartPopover(control){
     const screenUi=Boolean(control.closest('.composer.screen-ui'));
     const scaleX=(screenUi?1:safeScale(viewport?.scale))*safeScale(controlRect.width/layoutWidth);
     const scaleY=(screenUi?1:safeScale(viewport?.scale))*safeScale(controlRect.height/layoutHeight);
+    const appPicker = control.classList.contains('rh-config-control');
+    if(appPicker){
+        control.style.removeProperty('--smart-popover-available');
+        popover.style.height = '';
+        popover.style.maxWidth = `${Math.floor((viewportWidth - margin * 2) / scaleX)}px`;
+    }
     const popoverRect = popover.getBoundingClientRect();
-    const availableAbove = Math.max(0, controlRect.top - viewportTop - margin - gap);
+    const topLimit = appPicker ? Math.max(viewportTop, document.querySelector('.canvas-topbar')?.getBoundingClientRect().bottom || 0) : viewportTop;
+    const availableAbove = Math.max(0, controlRect.top - topLimit - margin - gap);
     const availableBelow = Math.max(0, viewportBottom - controlRect.bottom - margin - gap);
     const desiredHeight = Math.max(0, popoverRect.height);
-    const forceBelow = Boolean(control.closest?.('.ai-app-composer')) && !control.classList.contains('capability-param-control');
+    const forceBelow = !appPicker && Boolean(control.closest?.('.ai-app-composer')) && !control.classList.contains('capability-param-control');
     const openBelow = forceBelow || (desiredHeight > availableAbove && (desiredHeight <= availableBelow || availableBelow > availableAbove));
     const available = openBelow ? availableBelow : availableAbove;
     control.classList.toggle('popover-below', openBelow);
     control.style.setProperty('--smart-popover-available', `${Math.max(24, Math.floor(available / scaleY))}px`);
+    // 向上展开时固定搜索框位置，筛选结果变少也不跟着跳动。
+    if(!openBelow && appPicker) popover.style.height = `${popover.offsetHeight}px`;
     const positionedRect = popover.getBoundingClientRect();
     let shiftX = 0;
     if(positionedRect.left < viewportLeft + margin) shiftX = viewportLeft + margin - positionedRect.left;
@@ -11576,7 +11610,43 @@ function moveCapabilityOptionByKeyboard(event,handle){
     saveCapabilityOptionOrder(container.dataset.capabilityOptionScope,capabilityOptionButtons(container).map(capabilityOptionId));
     handle.focus({preventScroll:true});
 }
+function bindRhAppPicker(control){
+    const input = control.querySelector('.rh-app-search input');
+    if(!input) return;
+    const list = control.querySelector('.rh-config-list');
+    input.oninput = () => {
+        let total = 0;
+        for(const group of list.querySelectorAll('.rh-app-group')){
+            let count = 0;
+            for(const button of group.querySelectorAll('.rh-entry-option')){
+                button.hidden = !capabilityPickerSearchMatches(button.textContent + ' ' + button.dataset.smartValue, input.value);
+                if(!button.hidden) count++;
+            }
+            group.hidden = !count;
+            group.querySelector('.count').textContent = count;
+            total += count;
+        }
+        list.querySelector('.rh-app-empty').hidden = total > 0;
+        list.scrollTop = 0;
+    };
+    control.onkeydown = event => {
+        if(!control.classList.contains('pinned') || event.isComposing) return;
+        if(event.key === 'Escape'){
+            event.preventDefault();
+            event.stopPropagation();
+            closeAllSmartPopovers();
+            control.querySelector('.smart-pill').focus({preventScroll:true});
+        }else if(event.key === 'ArrowDown' || event.key === 'ArrowUp'){
+            event.preventDefault();
+            event.stopPropagation();
+            const items = [input, ...list.querySelectorAll('.rh-entry-option:not([hidden])')];
+            const index = items.indexOf(event.target) + (event.key === 'ArrowDown' ? 1 : -1);
+            items[Math.max(0, Math.min(index, items.length - 1))].focus();
+        }
+    };
+}
 function bindDynamicParams(){
+    dynamicParams.querySelectorAll('.rh-config-control').forEach(bindRhAppPicker);
     dynamicParams.querySelectorAll('[data-comfy-workflow-retry]').forEach(button=>{
         button.onclick=event=>{
             event.preventDefault();event.stopPropagation();
@@ -11896,7 +11966,18 @@ function bindDynamicParams(){
             if(!wasPinned){
                 ctrl.classList.add('pinned');
                 pill.setAttribute('aria-expanded', 'true');
-                requestAnimationFrame(() => positionPinnedSmartPopover(ctrl));
+                const search = ctrl.querySelector('.rh-app-search input');
+                if(search?.value){
+                    search.value = '';
+                    search.oninput();
+                }
+                if(search){
+                    // 同一节点的空闲刷新可能先于下一帧重建控件，先让焦点和位置进入可恢复状态。
+                    positionPinnedSmartPopover(ctrl);
+                    const active = ctrl.querySelector('.rh-entry-option.active');
+                    active?.scrollIntoView({block:'nearest', inline:'nearest', container:'nearest'});
+                    search.focus({preventScroll:true});
+                }else requestAnimationFrame(() => positionPinnedSmartPopover(ctrl));
                 refreshCanvasPickerWhenOpened(ctrl);
             }
         };
@@ -34262,6 +34343,8 @@ window.addEventListener('resize', () => {
     if(cropState) syncImageEditOverflow();
     if(panoramaState.enabled) resizePanoramaViewer();
     applyViewport();
+    const picker = dynamicParams?.querySelector('.rh-config-control.pinned');
+    if(picker) requestAnimationFrame(() => positionPinnedSmartPopover(picker));
 });
 try {
     const apiChannel = new BroadcastChannel('studio-api');
