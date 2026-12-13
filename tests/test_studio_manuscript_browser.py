@@ -1508,12 +1508,12 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.assertFalse(apply_state["disabled"], apply_state)
         self.evaluate(page, "document.querySelector('.sm-optimization-actions button:nth-child(3)').click()")
         self.wait(page, "document.querySelector('.sm-optimization-actions button:nth-child(3)').disabled && document.querySelector('[aria-label=\\\"优化结果预览\\\"]').value.includes('优化结果')", 10)
+        self.wait(page, "document.querySelector('.sm-optimization-status')?.textContent.includes('原文已更新')", 10)
         with self.fixture["lock"]:
             chapter = self.fixture["novel"]["chapter"]
             self.assertTrue(chapter["body_markdown"].endswith("远端新内容"))
             self.assertNotIn("优化结果", chapter["body_markdown"])
             self.assertEqual(self.fixture["generations"][("novel", "fixture-run-1")]["apply_receipts"], {})
-        self.assertIn("原文已更新", self.evaluate(page, "document.querySelector('.sm-optimization-status').textContent"))
         self.screenshot_viewport(page, "text-optimization-novel-conflict-preview.png")
 
         self.evaluate(page, "document.querySelector('.sm-optimization-heading button').click()")
