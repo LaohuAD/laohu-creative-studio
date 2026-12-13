@@ -1207,8 +1207,20 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
         self.assertTrue(self.evaluate("document.activeElement.matches('.rh-entry-option.active')"))
         self.cdp("Input.dispatchKeyEvent", {"type":"keyDown", "key":"Escape", "code":"Escape"})
         self.assertTrue(self.evaluate("document.activeElement.matches('.rh-config-control .smart-pill[aria-expanded=false]')"))
-        self.evaluate("document.querySelector('.rh-config-control .smart-pill').click()")
-        self.wait_for("document.activeElement.matches('.rh-app-search input')", "重新打开应可直接搜索")
+        # 同一节点的延迟刷新可能落在点击与下一帧之间，也可能在用户输入之后完成。
+        self.evaluate("document.querySelector('.rh-config-control .smart-pill').click(); renderDynamicParams()")
+        self.wait_for("document.activeElement.matches('.rh-app-search input')", "重绘后应可直接搜索")
+        self.assertTrue(self.evaluate("""(()=>{
+            const input=document.activeElement;
+            input.value='7110';
+            input.dispatchEvent(new Event('input',{bubbles:true}));
+            const list=document.querySelector('.rh-config-list');
+            list.scrollTop=48;
+            const top=list.scrollTop;
+            renderDynamicParams();
+            return top>0 && document.activeElement.matches('.rh-app-search input') &&
+                document.activeElement.value==='7110' && document.querySelector('.rh-config-list').scrollTop===top;
+        })()"""), "重绘应保留搜索词、焦点和列表位置")
         self.evaluate("document.querySelector('.rh-entry-option[data-smart-value=\"app:71101\"]').click()")
         self.wait_for("""(()=>{
             const label=document.querySelector('.rh-config-control .smart-pill .sub');

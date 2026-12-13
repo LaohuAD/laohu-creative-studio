@@ -8335,15 +8335,34 @@ function openControlState(){
     const el = dynamicParams?.querySelector('.smart-control.pinned');
     const key = controlTypeKey(el);
     if(!key) return null;
-    return { key };
+    const search = el.querySelector('.rh-app-search input');
+    if(!search) return { key };
+    const item = el.querySelector('.rh-entry-option:focus');
+    return {key, appPicker:{
+        nodeId:dynamicParams.dataset.smartNodeId,
+        query:search.value, searchFocused:search === document.activeElement,
+        itemKey:item?.dataset.smartValue, region:item?.dataset.rhRegion,
+        top:el.querySelector('.rh-config-list').scrollTop
+    }};
 }
 function restoreOpenControl(state){
     if(!state) return;
+    const picker = state.appPicker;
+    if(picker && picker.nodeId !== dynamicParams.dataset.smartNodeId) return;
     const match = dynamicParams?.querySelector(`.smart-control.${state.key}`);
     if(!match) return;
     match.classList.add('pinned');
     match.querySelector(':scope > .smart-pill')?.setAttribute('aria-expanded', 'true');
-    requestAnimationFrame(() => positionPinnedSmartPopover(match));
+    const search = match.querySelector('.rh-app-search input');
+    if(picker && search){
+        positionPinnedSmartPopover(match);
+        search.value = picker.query;
+        search.oninput();
+        const item = picker.itemKey && [...match.querySelectorAll('.rh-entry-option')].find(button =>
+            button.dataset.smartValue === picker.itemKey && button.dataset.rhRegion === picker.region);
+        if(picker.searchFocused || item) (item || search).focus({preventScroll:true});
+        match.querySelector('.rh-config-list').scrollTop = picker.top;
+    }else requestAnimationFrame(() => positionPinnedSmartPopover(match));
 }
 function capabilityOptionScrollPositions(root){
     const positions=new Map();
@@ -11952,13 +11971,13 @@ function bindDynamicParams(){
                     search.value = '';
                     search.oninput();
                 }
-                requestAnimationFrame(() => {
+                if(search){
+                    // 同一节点的空闲刷新可能先于下一帧重建控件，先让焦点和位置进入可恢复状态。
                     positionPinnedSmartPopover(ctrl);
-                    if(!search || !ctrl.isConnected || !ctrl.classList.contains('pinned')) return;
                     const active = ctrl.querySelector('.rh-entry-option.active');
                     active?.scrollIntoView({block:'nearest', inline:'nearest', container:'nearest'});
                     search.focus({preventScroll:true});
-                });
+                }else requestAnimationFrame(() => positionPinnedSmartPopover(ctrl));
                 refreshCanvasPickerWhenOpened(ctrl);
             }
         };
