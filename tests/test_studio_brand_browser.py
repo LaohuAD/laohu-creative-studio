@@ -670,15 +670,24 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
         })()"""))
         self.assertTrue(self.evaluate("""(async () => {
             const button=document.getElementById('mapOverview');
-            for(let index=0;index<80 && button.disabled;index++)
-                await new Promise(requestAnimationFrame);
+            const waitFor=async predicate=>{
+                const deadline=performance.now()+5000;
+                while(performance.now()<deadline){
+                    if(predicate())return true;
+                    await new Promise(resolve=>setTimeout(resolve,20));
+                }
+                return false;
+            };
+            if(!await waitFor(()=>!button.disabled))return false;
             const world=document.getElementById('world');
             const initial=world.style.transform;
             button.click();
-            if(button.ariaPressed!=='true' || !document.getElementById('canvasStartHint').hidden)return false;
+            if(!await waitFor(()=>button.ariaPressed==='true'
+                && document.getElementById('canvasStartHint').hidden
+                && world.style.transform!==initial))return false;
             button.click();
-            return button.ariaPressed==='false' && world.style.transform===initial
-                && document.getElementById('mapPercent').textContent.endsWith('%');
+            return waitFor(()=>button.ariaPressed==='false' && world.style.transform===initial
+                && document.getElementById('mapPercent').textContent.endsWith('%'));
         })()"""))
 
     def test_asset_manager_defers_other_tabs_and_ignores_late_result_response(self):
