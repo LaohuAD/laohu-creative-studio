@@ -561,7 +561,8 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
             result = self.evaluate("""(async()=>{
                 const frame=()=>new Promise(requestAnimationFrame);
                 nodes=Array.from({length:250},(_,i)=>({id:'n'+i,type:'smart-material',
-                    x:120+(i%20)*350,y:140+Math.floor(i/20)*280,w:220,h:150,images:[]}));
+                    x:120+(i%20)*350,y:140+Math.floor(i/20)*280,w:220,h:150,images:[],displayNumber:i+1}));
+                canvas.nodes=nodes;
                 canvas.connections=nodes.slice(1).map((n,i)=>({from:'n'+i,to:n.id,kind:'input'}));
                 viewport={scale:.18,x:20,y:70};
                 selectedId='n88'; selectedIds=[];
@@ -573,7 +574,7 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                 const expected={...viewport};
                 let paints=0,rewrites=0,drift=0,lateReads=0;
                 let previousTransform=world.style.transform;
-                let finishWheelGesture;
+                const deferredTimers=new Map();
                 // Reading the viewport after writing the transform forces layout
                 // of the media tree in the same animation frame.
                 for(const el of [shell,minimapContent]){
@@ -603,8 +604,9 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                         // The synthetic wheel stream stays active while each render is inspected.
                         window.setTimeout=(callback,ms,...args)=>{
                             if(ms!==120)return setTimer(callback,ms,...args);
-                            finishWheelGesture=()=>callback(...args);
-                            return setTimer(callback,30000,...args);
+                            const timerId=setTimer(callback,30000,...args);
+                            deferredTimers.set(timerId,()=>callback(...args));
+                            return timerId;
                         };
                         try{
                             shell.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,
@@ -634,20 +636,21 @@ ws.onmessage=event=>{const message=JSON.parse(event.data);if(message.id!==undefi
                 };
                 await waitForCanvasPaint(expected,markerPositionMatches);
                 const live=dot.getBoundingClientRect();
-                finishWheelGesture();
+                deferredTimers.get(wheelZoomTimer)();
                 await frame();
                 await waitForCanvasPaint(expected,markerPositionMatches);
                 await frame(); await frame();
                 const settled=dot.getBoundingClientRect();
                 return {expected,paints,rewrites,drift,lateReads,mapDrift:Math.hypot(live.x-settled.x,live.y-settled.y),
                     labelFits:passive.getBoundingClientRect().width<=passive.parentElement.getBoundingClientRect().width+1,
-                    stable:dot.isConnected && head.isConnected && !wheelZoomTimer};
+                    dotConnected:dot.isConnected, headingConnected:head.isConnected, gestureEnded:!wheelZoomTimer};
             })()""")
             self.assertEqual((result["paints"],result["rewrites"]), (8,0),result)
             self.assertEqual(result["lateReads"],0,result)
             self.assertLess(result["drift"],0.1,result)
             self.assertLess(result["mapDrift"],0.1,result)
-            self.assertTrue(result["labelFits"] and result["stable"],result)
+            self.assertTrue(result["labelFits"], result)
+            self.assertTrue(result["dotConnected"] and result["headingConnected"] and result["gestureEnded"], result)
             deadline = time.monotonic()+5
             while time.monotonic()<deadline:
                 with self.canvas_lock:
