@@ -8969,6 +8969,8 @@ AI_MONEY_REFERENCE_AUDIO_MODELS = {
 
 def validate_laohu_media_metadata(profile, prompt, images, videos, audios):
     inputs = {"prompt": prompt, "reference": images, "source_video": videos, "reference_audio": audios}
+    if "first_frame" in profile.get("inputs", {}):
+        inputs.update(first_frame=images[:1], last_frame=images[1:2])
     try:
         MODEL_CAPABILITY_REGISTRY.validate_input_metadata(profile, canvas_input_metadata(profile, inputs))
     except ModelCapabilityError as exc:
@@ -21112,6 +21114,8 @@ async def canvas_video(payload: CanvasVideoRequest):
     validate_canvas_video_prompt(profile, payload.prompt)
     model = str(profile.get("model_id") or model)
     if model in DECEMBER_VIDEO_MODELS or SEED_AUDIO_VARIANTS.get(model) == "dubbing":
+        if model.startswith("happywan-") and model.endswith("-i2v"):
+            payload.images = sorted(payload.images, key=lambda item: item.role == "last_frame")
         validate_laohu_media_metadata(profile, payload.prompt, [item.url for item in payload.images], payload.videos, payload.audios)
     payload.model = model
     platform_parameters = MODEL_CAPABILITY_REGISTRY.platform_parameters(profile, capability_parameters)

@@ -4611,7 +4611,7 @@ function capabilityInputRoles(refs=[], promptPresent=true){
 }
 function videoShouldUseFrameRoles(refs=[], source=settings, profile=null){
     const images = imageRefsOnly(refs);
-    if(images.length !== 2
+    if((images.length !== 2 && images.length !== 1)
         || videoRefsOnly(refs).length > 0
         || audioRefsOnly(refs).length > 0) return false;
     profile = profile || capabilityProfileFor(
@@ -4621,6 +4621,7 @@ function videoShouldUseFrameRoles(refs=[], source=settings, profile=null){
         capabilityRegionForProvider(source?.videoProvider, source)
     );
     const inputs = profile?.inputs || {};
+    if(images.length === 1) return Boolean(profile?.model_id?.startsWith('happywan-') && inputs.first_frame);
     return Number(inputs.first_frame?.max || 0) >= 1 && Number(inputs.last_frame?.max || 0) >= 1;
 }
 function videoCapabilityInputRoles(refs=[], source=settings, promptPresent=true, profile=null){
@@ -5435,6 +5436,9 @@ function capabilitySelectionIdentity(profile, nodeType=''){
         }
     }
     if(nodeType === 'video_generation'){
+        if(/^happywan-(?:global-)?(?:standard|prime)-(?:t2v|i2v|r2v)$/.test(normalizedModelId)){
+            return {canonical_family_id:'series-video-happywan', canonical_family_label:{zh:'HappyWan',en:'HappyWan'}, display_mode:''};
+        }
         if(/(^|[/_-])wan(?:[/_.-]|$)|万相/.test(normalizedModelId)){
             return {canonical_family_id:'wan-video', canonical_family_label:{zh:'Wan',en:'Wan'}, display_mode:''};
         }
@@ -5682,6 +5686,9 @@ function capabilityProfileMatchesCurrentInput(profile, nodeType, inputCounts={})
     // Operation names are part of the execution contract. Do not expose an edit/reference mode
     // when the node does not currently contain the input that mode requires.
     if(nodeType === 'image_generation' && /(^|_)(image|reference)_to_image|image_edit|inpaint|outpaint|region_edit/.test(operation)) return count('image') > 0;
+    if(nodeType === 'video_generation' && operation === 'reference_to_video' && profile.requires_any_media?.length){
+        return profile.requires_any_media.some(kind => count(kind) > 0);
+    }
     if(nodeType === 'video_generation' && /image_to_video|start_end_to_video|reference_to_video|multimodal_to_video/.test(operation)) return count('image') > 0;
     if(nodeType === 'video_generation' && /video_to_video/.test(operation)) return count('video') > 0;
     if(nodeType === 'audio_generation' && /audio_to_audio|voice_clone/.test(operation)) return count('audio') > 0;
@@ -6544,6 +6551,10 @@ function capabilityParameterOptionId(profile){
 function capabilityParameterDefaultValue(profile, key, spec={}){
     if(spec.ui_hidden === true && capabilityParameterIsOptional(spec)) return CAPABILITY_PARAMETER_UNSET;
     const choices=capabilityFixedChoices(profile,key,spec);
+    if(profile?.model_id?.startsWith('happywan-') && choices.includes(spec.default)
+        && !smartCanvasPersonalizationStore().parameterOptionOrder[capabilityOptionOrderScope(profile,key)]?.length){
+        return spec.default;
+    }
     if(choices.length)return choices[0];
     if(capabilityParameterMustStayVisible(spec)) return undefined;
     if(capabilitySchemaDefaultIsValid(spec)) return spec.default;
@@ -6648,6 +6659,12 @@ function setCapabilityParameter(profile, key, value){
         ? settings.capabilityParameters[modelId]
         : {};
     settings.capabilityParameters[modelId][key] = value;
+    if(key === 'reference_task_type' && modelId.startsWith('happywan-')){
+        const params = settings.capabilityParameters[modelId];
+        if(value === 'edit' || value === 'extend') params.aspect_ratio = 'adaptive';
+        if(value === 'edit') params.duration = -1;
+        else if(modelId.includes('-standard-') && Number(params.duration) === -1) params.duration = profile.parameters.duration.default;
+    }
     if(spec?.ui_hidden!==true&&['enum','boolean','integer','number'].includes(spec?.type)){
         const memory=recentSmartSettingsByMode.__modelParameters ||= {};
         const identity=capabilityParameterMemoryKey(profile,settings);
@@ -6883,7 +6900,7 @@ function capabilityOptionLabel(key, option){
         extend:['延长','Extend'],
         auto:['自动','Auto']
     };
-    if(key === 'omni_reference_task_type' && taskTypeLabels[normalized]){
+    if(['omni_reference_task_type','reference_task_type'].includes(key) && taskTypeLabels[normalized]){
         return capabilityUiText(taskTypeLabels[normalized][0],taskTypeLabels[normalized][1]);
     }
     const common = {
@@ -7143,6 +7160,9 @@ function capabilityParameterPreview(key, spec, value, unset){
     if(unset || value === CAPABILITY_PARAMETER_UNSET || value === undefined || value === '') return capabilityUiText('未设置','Not set');
     const type = String(spec?.type || 'text').toLowerCase();
     if(type === 'boolean') return value === true || ['true','1'].includes(String(value).toLowerCase()) ? capabilityUiText('是','Yes') : capabilityUiText('否','No');
+    if(key === 'duration' && Number(value) === -1 && spec?.option_labels_zh?.['-1']){
+        return capabilityUiText(spec.option_labels_zh['-1'],spec.option_labels_en?.['-1'] || 'Auto');
+    }
     const label = spec?.option_labels?.[String(value)] ?? capabilityOptionLabel(key, value);
     if(capabilityParameterSemantic(key, spec) === 'duration') return /(?:s|秒)$/i.test(String(label)) ? label : capabilityUiText(`${label}秒`,`${label}s`);
     if(capabilityParameterSemantic(key, spec) === 'resolution' && /^\d+(?:\.\d+)?[kp]$/i.test(String(label))) return String(label).toUpperCase();
@@ -7282,7 +7302,7 @@ function capabilityAspectIconHtml(option){
 }
 function capabilityChoiceContent(key, option, semantic='', spec={}){
     const localized=capabilityOptionLabel(key,option);
-    const supplied=spec.option_labels?.[String(option)];
+    const supplied=spec.option_labels?.[String(option)] ?? spec.option_labels_en?.[String(option)];
     let label = window.StudioI18n?.lang?.() === 'en' ? (supplied ?? localized)
         : (spec.option_labels_zh?.[String(option)]
             || (/[\u3400-\u9fff]/.test(String(supplied||'')) ? supplied : localized));
@@ -7319,7 +7339,15 @@ function renderCapabilityParameterEditor(key, spec, profile, values){
     const value = unset ? CAPABILITY_PARAMETER_UNSET : (storedValue ?? (defaultIsValid ? spec?.default : ''));
     const controlKind = capabilityParameterControlKind(key, spec);
     const fixedChoices = capabilityFixedChoices(profile,key,spec);
-    const choices = fixedChoices.length ? fixedChoices : capabilityParameterChoiceOptions(key, spec);
+    let choices = fixedChoices.length ? fixedChoices : capabilityParameterChoiceOptions(key, spec);
+    if(profile.model_id?.startsWith('happywan-') && profile.parameters?.reference_task_type){
+        const task = values.reference_task_type;
+        if(key === 'aspect_ratio' && (task === 'edit' || task === 'extend')) choices = ['adaptive'];
+        if(key === 'duration'){
+            if(task === 'edit') choices = [-1];
+            else if(profile.model_id.includes('-standard-')) choices = choices.filter(option => Number(option) !== -1);
+        }
+    }
     const optionScope = capabilityOptionOrderScope(profile, key);
     if(type === 'enum' && !choices.length){
         const body = `<div class="capability-text-field" role="status">${escapeHtml(capabilityUiText('此参数的可选值尚未核实，请更新平台模型资料。','The allowed values are unverified. Refresh the platform model information.'))}</div>`;
@@ -13871,7 +13899,8 @@ function canvasCostRequestForNode(node,ctx=null){
     const current=capabilityProfileFor(providerId,modelId,descriptor.nodeType,region);
     if(descriptor.kind==='video'&&videoShouldUseFrameRoles(refs,source,current)){
         const frameRefs=imageRefsOnly(refs);
-        if(frameRefs.length>=2){frameRefs[0].role='first_frame';frameRefs[1].role='last_frame';}
+        frameRefs[0].role='first_frame';
+        if(frameRefs[1]) frameRefs[1].role='last_frame';
     }
     const inputCounts={text:prompt?1:0,image:imageRefsOnly(refs).length,video:videoRefsOnly(refs).length,audio:audioRefsOnly(refs).length};
     const inputRoles=descriptor.kind==='video'?videoCapabilityInputRoles(refs,source,Boolean(prompt),current):capabilityInputRoles(refs,Boolean(prompt));
@@ -30803,7 +30832,7 @@ async function runApiVideoGeneration(prompt, refs, runSettings=settings, runNode
         const currentProfile = capabilityProfileFor(runSettings.videoProvider, runSettings.videoModel, 'video_generation', capabilityRegionForProvider(runSettings.videoProvider, runSettings));
         if(videoShouldUseFrameRoles([...refImages, ...refVideos.map(url => ({url, kind:'video'})), ...refAudios.map(url => ({url, kind:'audio'}))], runSettings, currentProfile)){
             refImages[0].role = 'first_frame';
-            refImages[1].role = 'last_frame';
+            if(refImages[1]) refImages[1].role = 'last_frame';
         }
         const inputCounts = {text:prompt ? 1 : 0, image:refImages.length, video:refVideos.length, audio:refAudios.length};
         const inputRefs = [...refImages, ...refVideos.map(url => ({url, kind:'video'})), ...refAudios.map(url => ({url, kind:'audio'}))];

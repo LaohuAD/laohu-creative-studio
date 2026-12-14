@@ -1,36 +1,21 @@
 {
-  "version": "2026.12.02",
-  "updated_at": "2026-12-02T18:16:16+08:00",
+  "version": "2026.12.14",
+  "updated_at": "2026-12-14T13:30:05+08:00",
   "items": [
     {
       "type": "feature",
-      "text": "新增动画制作模块，可在同一作品中管理素材、查看制作进度、播放预览并定位到时间线。",
-      "text_en": "Add an animation workspace with project assets, production progress, playback and timeline navigation."
-    },
-    {
-      "type": "feature",
-      "text": "短剧创作可按视频分段管理资产与提示词，查看每段使用的图片、音频和视频。",
-      "text_en": "Manage short drama assets and prompts by video segment and inspect each segment’s image, audio and video references."
-    },
-    {
-      "type": "feature",
-      "text": "文章创作支持在公众号文章和口播稿之间切换，共用正文版本，分别管理标题与封面。",
-      "text_en": "Switch between article and spoken-script views with shared body versions and separate titles and covers."
+      "text": "视频生成节点新增 HappyWan。国内版和海外版均可选择 Standard 或 Prime，支持文生视频、图生视频和参考生视频。",
+      "text_en": "Use HappyWan in video nodes. Choose Standard or Prime for China or Global, with text, image and reference video generation."
     },
     {
       "type": "improvement",
-      "text": "画布支持查看模型费用估算，生成出错时可查看失败阶段和任务编号。",
-      "text_en": "View model cost estimates on the canvas and inspect the processing stage and task identifiers when generation fails."
-    },
-    {
-      "type": "improvement",
-      "text": "多窗口编辑画布时可自动合并不同字段的修改，同一字段发生冲突时可逐项复核。",
-      "text_en": "Merge independent canvas edits across windows and review conflicting fields individually."
+      "text": "搜索 HappyWan 或 Happy Wan 即可找到独立系列。连接图片、视频或音频后，节点会显示适用的生成模式。",
+      "text_en": "Search for HappyWan or Happy Wan to find the dedicated family. The picker shows compatible modes for connected images, videos and audio."
     },
     {
       "type": "feature",
-      "text": "新增灯下装帧室、潮汐制图室、豌豆庭院和赤焰球场等工作台主题。",
-      "text_en": "Add workbench themes inspired by a lamplit bindery, tidal atlas, pea garden and crimson court."
+      "text": "连接源视频后可编辑视频，Prime 还支持延长。编辑时自动使用源视频时长和自适应比例。",
+      "text_en": "Connect a source video to edit it or use Prime to extend it. Edits automatically follow the source duration and aspect ratio."
     }
   ]
 }

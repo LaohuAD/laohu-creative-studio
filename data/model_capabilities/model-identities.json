@@ -637,6 +637,13 @@
         "zh": "Z Image",
         "en": "Z Image"
       }
+    },
+    {
+      "id": "series-video-happywan",
+      "label": {
+        "zh": "HappyWan",
+        "en": "HappyWan"
+      }
     }
   ],
   "bindings": [
@@ -17784,6 +17791,198 @@
         "status": "reviewed",
         "source_ref": "data/model_capabilities/providers/modelscope.json",
         "matched_token": "Tongyi-MAI/Z-Image-Turbo"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "happywan-global-prime-i2v",
+        "node_type": "video_generation",
+        "operation": "image_to_video"
+      },
+      "canonical_family_id": "series-video-happywan",
+      "display_mode": "Prime · 图生视频 · 海外",
+      "display_mode_en": "Prime · Image to video · Global",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "happywan-global-prime-i2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "happywan-global-prime-r2v",
+        "node_type": "video_generation",
+        "operation": "reference_to_video"
+      },
+      "canonical_family_id": "series-video-happywan",
+      "display_mode": "Prime · 参考生视频 · 海外",
+      "display_mode_en": "Prime · Reference to video · Global",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "happywan-global-prime-r2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "happywan-global-prime-t2v",
+        "node_type": "video_generation",
+        "operation": "text_to_video"
+      },
+      "canonical_family_id": "series-video-happywan",
+      "display_mode": "Prime · 文生视频 · 海外",
+      "display_mode_en": "Prime · Text to video · Global",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "happywan-global-prime-t2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "happywan-global-standard-i2v",
+        "node_type": "video_generation",
+        "operation": "image_to_video"
+      },
+      "canonical_family_id": "series-video-happywan",
+      "display_mode": "Standard · 图生视频 · 海外",
+      "display_mode_en": "Standard · Image to video · Global",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "happywan-global-standard-i2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "happywan-global-standard-r2v",
+        "node_type": "video_generation",
+        "operation": "reference_to_video"
+      },
+      "canonical_family_id": "series-video-happywan",
+      "display_mode": "Standard · 参考生视频 · 海外",
+      "display_mode_en": "Standard · Reference to video · Global",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "happywan-global-standard-r2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "happywan-global-standard-t2v",
+        "node_type": "video_generation",
+        "operation": "text_to_video"
+      },
+      "canonical_family_id": "series-video-happywan",
+      "display_mode": "Standard · 文生视频 · 海外",
+      "display_mode_en": "Standard · Text to video · Global",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "happywan-global-standard-t2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "happywan-prime-i2v",
+        "node_type": "video_generation",
+        "operation": "image_to_video"
+      },
+      "canonical_family_id": "series-video-happywan",
+      "display_mode": "Prime · 图生视频 · 国内",
+      "display_mode_en": "Prime · Image to video · China",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "happywan-prime-i2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "happywan-prime-r2v",
+        "node_type": "video_generation",
+        "operation": "reference_to_video"
+      },
+      "canonical_family_id": "series-video-happywan",
+      "display_mode": "Prime · 参考生视频 · 国内",
+      "display_mode_en": "Prime · Reference to video · China",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "happywan-prime-r2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "happywan-prime-t2v",
+        "node_type": "video_generation",
+        "operation": "text_to_video"
+      },
+      "canonical_family_id": "series-video-happywan",
+      "display_mode": "Prime · 文生视频 · 国内",
+      "display_mode_en": "Prime · Text to video · China",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "happywan-prime-t2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "happywan-standard-i2v",
+        "node_type": "video_generation",
+        "operation": "image_to_video"
+      },
+      "canonical_family_id": "series-video-happywan",
+      "display_mode": "Standard · 图生视频 · 国内",
+      "display_mode_en": "Standard · Image to video · China",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "happywan-standard-i2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "happywan-standard-r2v",
+        "node_type": "video_generation",
+        "operation": "reference_to_video"
+      },
+      "canonical_family_id": "series-video-happywan",
+      "display_mode": "Standard · 参考生视频 · 国内",
+      "display_mode_en": "Standard · Reference to video · China",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "happywan-standard-r2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "happywan-standard-t2v",
+        "node_type": "video_generation",
+        "operation": "text_to_video"
+      },
+      "canonical_family_id": "series-video-happywan",
+      "display_mode": "Standard · 文生视频 · 国内",
+      "display_mode_en": "Standard · Text to video · China",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "happywan-standard-t2v"
       }
     }
   ]

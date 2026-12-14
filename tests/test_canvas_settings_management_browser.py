@@ -1280,6 +1280,63 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
         self.assertEqual(self.evaluate("[settings.model,activeSettingsSubject().modelSelection.option_id]"),
                          ["mai-image-2-7-flash", ids["mai-image-2-7-flash"]])
 
+    def test_happywan_video_picker_and_management_modes(self):
+        from main import _build_model_management_catalog, build_model_capability_catalog
+        from provider_fixture import configured_providers
+        from laohu_protocols import HAPPYWAN_MODELS
+
+        state = type(self).state
+        provider = next(p for p in configured_providers() if p["id"] == "ai-money")
+        provider["name"] = "laohu"
+        state["providers"] = [provider]
+        state["capability_catalog"] = build_model_capability_catalog([provider])
+        state["management_catalog"] = _build_model_management_catalog([provider])
+        state["options"] = state["management_catalog"]["options"]
+        selected = next(o for o in state["options"] if o["catalog_model_id"] == "happywan-standard-t2v")
+        state["canvas"]["nodes"] = [{
+            "id": "happy", "type": "smart-video-generator", "title": "HappyWan", "x": 320, "y": 80,
+            "runSettings": {"engine":"api", "apiKind":"video", "videoProvider":"ai-money",
+                            "videoModel":selected["catalog_model_id"], "videoFamilyId":"series-video-happywan"},
+            "modelSelection": {"schema_version":2, "option_id":selected["option_id"], "connection_id":"ai-money",
+                               "operation":selected["operation"], "parameters":{}},
+        }]
+        inspect_picker = """(()=>{
+            selectedId='happy';updateComposer();
+            document.querySelector('.capability-model-picker-pill').click();
+            const input=dynamicParams.querySelector('[data-capability-picker-search]');
+            input.value='Happy Wan';input.dispatchEvent(new Event('input',{bubbles:true}));
+            const labels=name=>[...dynamicParams.querySelectorAll('button[data-capability-picker-stage='+name+']')]
+                .filter(b=>!b.hidden).map(b=>b.getAttribute('aria-label'));
+            return [labels('family'),labels('platform'),labels('variant')];
+        })()"""
+        self.cdp("Page.navigate", {"url": f"http://127.0.0.1:{self.port}/static/smart-canvas.html?id=canvas-settings"})
+        self.wait_for("!!document.querySelector('.image-node[data-id=happy]')", "视频节点未加载")
+        families, platforms, modes = self.evaluate(inspect_picker)
+        self.assertEqual((families, platforms), (["HappyWan"], ["laohu"]))
+        self.assertCountEqual(modes, [o["display_mode"].replace("Standard", "标准") for o in state["options"]
+                                      if o["catalog_model_id"] in HAPPYWAN_MODELS and o["operation"] == "text_to_video"])
+        candidates = self.evaluate("""[ {image:1}, {image:2}, {video:1}, {audio:1} ].map(counts=>{
+            const mode=counts.image===1?'image2video':'multimodal2video';
+            const roles=counts.image?{reference:counts.image}:counts.video?{source_video:1}:{reference_audio:1};
+            const families=capabilityFamiliesAcrossEnabledProviders('video_generation',{text:1,...counts},'',
+                {prompt:1,...roles},{__execution_mode:mode});
+            return families.find(f=>f.family_id==='series-video-happywan')?.variants.map(v=>v.model_id) || [];
+        })""")
+        for index, matches in enumerate(candidates):
+            suffixes = ('-i2v','-r2v') if index < 2 else ('-r2v',)
+            self.assertCountEqual(matches, [m for m in HAPPYWAN_MODELS if m.endswith(suffixes)])
+        defaults = self.evaluate("""capabilityParameterValues(
+            capabilityProfileFor('ai-money','happywan-prime-r2v','video_generation'), {})""")
+        self.assertEqual(defaults, dict(reference_task_type='reference', duration=5, aspect_ratio='adaptive',
+                                        resolution='720p', generate_audio=True))
+        self.open_settings_canvas()
+        self.wait_for("document.getElementById('canvasSettingsCanvasFrame').contentWindow.eval("
+                      "'typeof nodes!==\"undefined\"&&nodes.length===1&&canvasModelManagementCatalog.options.length>0')",
+                      "模型管理目录未加载")
+        families, platforms, modes = self.frame_eval(inspect_picker)
+        self.assertEqual((families, platforms), (["HappyWan"], ["laohu"]))
+        self.assertCountEqual(modes, [o["display_mode"].replace("Standard", "标准") for o in state["options"] if o["catalog_model_id"] in HAPPYWAN_MODELS])
+
     def test_api_settings_shows_one_kling_family_with_distinct_modes_and_sites(self):
         from main import _build_model_management_catalog, build_model_capability_catalog
         from provider_fixture import configured_providers
