@@ -178,6 +178,18 @@
             }
         }
 
+        if(specs.reference_task_type?.source_field === 'metadata.reference_task_type' && profile.model_id?.startsWith('happywan-')){
+            const task = values.reference_task_type || 'reference';
+            if(task === 'edit' || task === 'extend'){
+                const count = inputCountForRequirement(profile, 'source_video', inputCounts, inputRoles);
+                if(count != null && count < 1) issues.source_video = 'INPUT_REQUIRED';
+                if((values.aspect_ratio || 'adaptive') !== 'adaptive') issues.aspect_ratio = 'PARAM_INVALID';
+                if(task === 'edit' && Number(values.duration) !== -1) issues.duration = 'PARAM_INVALID';
+            }
+            if(task !== 'edit' && profile.model_id.includes('-standard-') && Number(values.duration) === -1){
+                issues.duration = 'PARAM_INVALID';
+            }
+        }
         if(specs.generation_type?.source_field === 'metadata.generation_type' && inputCounts != null){
             const images = Number(inputCounts.image) || 0;
             const videos = Number(inputCounts.video) || 0;
@@ -240,6 +252,10 @@
             .filter(Boolean);
         // 本地 CLI 可能用一个聚合 operation 表示多条真实命令；命令白名单是更精确的运行依据。
         if(commands.length) return commands.includes(requested);
+        // 两张图片可能被画布判为多模态或首尾帧。HappyWan 图生支持这两种取景输入，
+        // 具体素材种类和数量仍由档案校验。
+        if(model.model_id?.startsWith('happywan-') && model.operation === 'image_to_video'
+            && ['frames2video','multimodal2video'].includes(requested)) return true;
         if(requested === 'image2video' && model.operation === 'reference_to_video' && model.inputs?.reference?.media_type === 'image'){
             // A single attached picture may also serve as the reference for a reference-video model.
             return true;
@@ -284,6 +300,7 @@
             }
         }
         const limits = mediaLimits(model.inputs);
+        if(model.requires_any_media?.length && !model.requires_any_media.some(kind => Number(effectiveInputCounts[kind]) > 0)) return false;
         for(const [mediaType, rawCount] of Object.entries(effectiveInputCounts || {})){
             const count = Math.max(0, Number(rawCount) || 0);
             const limit = limits[mediaType];

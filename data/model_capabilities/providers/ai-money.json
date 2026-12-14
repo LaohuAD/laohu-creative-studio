@@ -3,7 +3,7 @@
   "provider_id": "ai-money",
   "provider_name": "laohu",
   "status": "maintained",
-  "updated_at": "2026-12-13",
+  "updated_at": "2026-12-14",
   "sources": [
     {
       "url": "https://api.lao-hu.com/v1/models",
@@ -20773,6 +20773,1830 @@
         "endpoint": "/v1/decisions"
       },
       "variant_name_en": "1.13 · Structured Decision"
+    },
+    {
+      "model_id": "happywan-global-prime-i2v",
+      "family_id": "series-video-happywan",
+      "family_name": "HappyWan",
+      "display_name": "Prime · 图生视频 · 海外",
+      "variant_id": "happywan-global-prime-i2v",
+      "variant_name": "Prime · 图生视频 · 海外",
+      "variant_name_en": "Prime · Image to video · Global",
+      "node_type": "video_generation",
+      "operation": "image_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-14",
+          "sha256": "4436c73323ea88b4e1ac29cfdd2113912d4ba441f6ec09acab6ec8974383405a"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1,
+          "max_chars": 20000
+        },
+        "first_frame": {
+          "role": "first_frame",
+          "media_type": "image",
+          "min": 1,
+          "max": 1,
+          "max_bytes": 31457280,
+          "remote_validation": "provider"
+        },
+        "last_frame": {
+          "role": "last_frame",
+          "media_type": "image",
+          "min": 0,
+          "max": 1,
+          "max_bytes": 31457280,
+          "remote_validation": "provider"
+        }
+      },
+      "parameters": {
+        "duration": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            -1,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45
+          ],
+          "option_labels_zh": {
+            "-1": "自动"
+          },
+          "option_labels_en": {
+            "-1": "Auto"
+          },
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "480p",
+            "720p",
+            "1080p"
+          ],
+          "default": "720p",
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "adaptive",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "1:1",
+            "21:9"
+          ],
+          "default": "adaptive",
+          "source_field": "metadata.ratio"
+        },
+        "generate_audio": {
+          "type": "boolean",
+          "level": "optional",
+          "default": true,
+          "source_field": "metadata.generate_audio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "first_frame": "images",
+        "last_frame": "images",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.ratio",
+        "generate_audio": "metadata.generate_audio"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "happywan-global-prime-r2v",
+      "family_id": "series-video-happywan",
+      "family_name": "HappyWan",
+      "display_name": "Prime · 参考生视频 · 海外",
+      "variant_id": "happywan-global-prime-r2v",
+      "variant_name": "Prime · 参考生视频 · 海外",
+      "variant_name_en": "Prime · Reference to video · Global",
+      "node_type": "video_generation",
+      "operation": "reference_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-14",
+          "sha256": "4436c73323ea88b4e1ac29cfdd2113912d4ba441f6ec09acab6ec8974383405a"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1,
+          "max_chars": 20000
+        },
+        "reference": {
+          "role": "reference",
+          "media_type": "image",
+          "min": 0,
+          "max": 50
+        },
+        "source_video": {
+          "role": "source_video",
+          "media_type": "video",
+          "min": 0,
+          "max": 10,
+          "max_bytes": 104857600,
+          "min_fps": 24,
+          "max_fps": 60,
+          "mime_types": [
+            "video/mp4",
+            "video/quicktime"
+          ],
+          "min_duration_seconds": 2,
+          "max_duration_seconds": 45,
+          "max_total_duration_seconds": 45,
+          "remote_validation": "provider"
+        },
+        "reference_audio": {
+          "role": "reference_audio",
+          "media_type": "audio",
+          "min": 0,
+          "max": 10,
+          "max_bytes": 15728640,
+          "mime_types": [
+            "audio/wav",
+            "audio/x-wav",
+            "audio/wave",
+            "audio/mpeg",
+            "audio/mp3"
+          ],
+          "min_duration_seconds": 2,
+          "max_duration_seconds": 45,
+          "max_total_duration_seconds": 45,
+          "remote_validation": "provider"
+        }
+      },
+      "requires_any_media": [
+        "image",
+        "video",
+        "audio"
+      ],
+      "parameters": {
+        "reference_task_type": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "reference",
+            "edit",
+            "extend"
+          ],
+          "label": "视频任务类型",
+          "label_en": "Video task",
+          "option_labels_zh": {
+            "reference": "参考生成",
+            "edit": "编辑（自适应比例，时长跟随源视频）",
+            "extend": "延长（自适应比例）"
+          },
+          "default": "reference",
+          "source_field": "metadata.reference_task_type"
+        },
+        "duration": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            -1,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45
+          ],
+          "option_labels_zh": {
+            "-1": "自动"
+          },
+          "option_labels_en": {
+            "-1": "Auto"
+          },
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "480p",
+            "720p",
+            "1080p"
+          ],
+          "default": "720p",
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "adaptive",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "1:1",
+            "21:9"
+          ],
+          "default": "adaptive",
+          "source_field": "metadata.ratio"
+        },
+        "generate_audio": {
+          "type": "boolean",
+          "level": "optional",
+          "default": true,
+          "source_field": "metadata.generate_audio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "source_video": "metadata.video_url",
+        "reference_audio": "metadata.audio_urls",
+        "reference_task_type": "metadata.reference_task_type",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.ratio",
+        "generate_audio": "metadata.generate_audio"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "happywan-global-prime-t2v",
+      "family_id": "series-video-happywan",
+      "family_name": "HappyWan",
+      "display_name": "Prime · 文生视频 · 海外",
+      "variant_id": "happywan-global-prime-t2v",
+      "variant_name": "Prime · 文生视频 · 海外",
+      "variant_name_en": "Prime · Text to video · Global",
+      "node_type": "video_generation",
+      "operation": "text_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-14",
+          "sha256": "4436c73323ea88b4e1ac29cfdd2113912d4ba441f6ec09acab6ec8974383405a"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1,
+          "max_chars": 20000
+        }
+      },
+      "parameters": {
+        "duration": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            -1,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45
+          ],
+          "option_labels_zh": {
+            "-1": "自动"
+          },
+          "option_labels_en": {
+            "-1": "Auto"
+          },
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "480p",
+            "720p",
+            "1080p"
+          ],
+          "default": "720p",
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "adaptive",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "1:1",
+            "21:9"
+          ],
+          "default": "adaptive",
+          "source_field": "metadata.ratio"
+        },
+        "generate_audio": {
+          "type": "boolean",
+          "level": "optional",
+          "default": true,
+          "source_field": "metadata.generate_audio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.ratio",
+        "generate_audio": "metadata.generate_audio"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "happywan-global-standard-i2v",
+      "family_id": "series-video-happywan",
+      "family_name": "HappyWan",
+      "display_name": "Standard · 图生视频 · 海外",
+      "variant_id": "happywan-global-standard-i2v",
+      "variant_name": "Standard · 图生视频 · 海外",
+      "variant_name_en": "Standard · Image to video · Global",
+      "node_type": "video_generation",
+      "operation": "image_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-14",
+          "sha256": "4436c73323ea88b4e1ac29cfdd2113912d4ba441f6ec09acab6ec8974383405a"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1,
+          "max_chars": 20000
+        },
+        "first_frame": {
+          "role": "first_frame",
+          "media_type": "image",
+          "min": 1,
+          "max": 1,
+          "max_bytes": 31457280,
+          "remote_validation": "provider"
+        },
+        "last_frame": {
+          "role": "last_frame",
+          "media_type": "image",
+          "min": 0,
+          "max": 1,
+          "max_bytes": 31457280,
+          "remote_validation": "provider"
+        }
+      },
+      "parameters": {
+        "duration": {
+          "type": "integer",
+          "level": "optional",
+          "min": 4,
+          "max": 45,
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "480p",
+            "720p",
+            "1080p"
+          ],
+          "default": "720p",
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "adaptive",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "1:1",
+            "21:9"
+          ],
+          "default": "adaptive",
+          "source_field": "metadata.ratio"
+        },
+        "generate_audio": {
+          "type": "boolean",
+          "level": "optional",
+          "default": true,
+          "source_field": "metadata.generate_audio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "first_frame": "images",
+        "last_frame": "images",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.ratio",
+        "generate_audio": "metadata.generate_audio"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "happywan-global-standard-r2v",
+      "family_id": "series-video-happywan",
+      "family_name": "HappyWan",
+      "display_name": "Standard · 参考生视频 · 海外",
+      "variant_id": "happywan-global-standard-r2v",
+      "variant_name": "Standard · 参考生视频 · 海外",
+      "variant_name_en": "Standard · Reference to video · Global",
+      "node_type": "video_generation",
+      "operation": "reference_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-14",
+          "sha256": "4436c73323ea88b4e1ac29cfdd2113912d4ba441f6ec09acab6ec8974383405a"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1,
+          "max_chars": 20000
+        },
+        "reference": {
+          "role": "reference",
+          "media_type": "image",
+          "min": 0,
+          "max": 50
+        },
+        "source_video": {
+          "role": "source_video",
+          "media_type": "video",
+          "min": 0,
+          "max": 10,
+          "max_bytes": 104857600,
+          "min_fps": 24,
+          "max_fps": 60,
+          "mime_types": [
+            "video/mp4",
+            "video/quicktime"
+          ],
+          "min_duration_seconds": 2,
+          "max_duration_seconds": 45,
+          "max_total_duration_seconds": 45,
+          "remote_validation": "provider"
+        },
+        "reference_audio": {
+          "role": "reference_audio",
+          "media_type": "audio",
+          "min": 0,
+          "max": 10,
+          "max_bytes": 15728640,
+          "mime_types": [
+            "audio/wav",
+            "audio/x-wav",
+            "audio/wave",
+            "audio/mpeg",
+            "audio/mp3"
+          ],
+          "min_duration_seconds": 2,
+          "max_duration_seconds": 45,
+          "max_total_duration_seconds": 45,
+          "remote_validation": "provider"
+        }
+      },
+      "requires_any_media": [
+        "image",
+        "video",
+        "audio"
+      ],
+      "parameters": {
+        "reference_task_type": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "reference",
+            "edit"
+          ],
+          "label": "视频任务类型",
+          "label_en": "Video task",
+          "option_labels_zh": {
+            "reference": "参考生成",
+            "edit": "编辑（自适应比例，时长跟随源视频）"
+          },
+          "default": "reference",
+          "source_field": "metadata.reference_task_type"
+        },
+        "duration": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            -1
+          ],
+          "option_labels_zh": {
+            "-1": "跟随源视频（仅编辑）"
+          },
+          "option_labels_en": {
+            "-1": "Source length (edit only)"
+          },
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "480p",
+            "720p",
+            "1080p"
+          ],
+          "default": "720p",
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "adaptive",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "1:1",
+            "21:9"
+          ],
+          "default": "adaptive",
+          "source_field": "metadata.ratio"
+        },
+        "generate_audio": {
+          "type": "boolean",
+          "level": "optional",
+          "default": true,
+          "source_field": "metadata.generate_audio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "source_video": "metadata.video_url",
+        "reference_audio": "metadata.audio_urls",
+        "reference_task_type": "metadata.reference_task_type",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.ratio",
+        "generate_audio": "metadata.generate_audio"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "happywan-global-standard-t2v",
+      "family_id": "series-video-happywan",
+      "family_name": "HappyWan",
+      "display_name": "Standard · 文生视频 · 海外",
+      "variant_id": "happywan-global-standard-t2v",
+      "variant_name": "Standard · 文生视频 · 海外",
+      "variant_name_en": "Standard · Text to video · Global",
+      "node_type": "video_generation",
+      "operation": "text_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-14",
+          "sha256": "4436c73323ea88b4e1ac29cfdd2113912d4ba441f6ec09acab6ec8974383405a"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1,
+          "max_chars": 20000
+        }
+      },
+      "parameters": {
+        "duration": {
+          "type": "integer",
+          "level": "optional",
+          "min": 4,
+          "max": 45,
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "480p",
+            "720p",
+            "1080p"
+          ],
+          "default": "720p",
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "adaptive",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "1:1",
+            "21:9"
+          ],
+          "default": "adaptive",
+          "source_field": "metadata.ratio"
+        },
+        "generate_audio": {
+          "type": "boolean",
+          "level": "optional",
+          "default": true,
+          "source_field": "metadata.generate_audio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.ratio",
+        "generate_audio": "metadata.generate_audio"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "happywan-prime-i2v",
+      "family_id": "series-video-happywan",
+      "family_name": "HappyWan",
+      "display_name": "Prime · 图生视频 · 国内",
+      "variant_id": "happywan-prime-i2v",
+      "variant_name": "Prime · 图生视频 · 国内",
+      "variant_name_en": "Prime · Image to video · China",
+      "node_type": "video_generation",
+      "operation": "image_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-14",
+          "sha256": "4436c73323ea88b4e1ac29cfdd2113912d4ba441f6ec09acab6ec8974383405a"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1,
+          "max_chars": 20000
+        },
+        "first_frame": {
+          "role": "first_frame",
+          "media_type": "image",
+          "min": 1,
+          "max": 1,
+          "max_bytes": 31457280,
+          "remote_validation": "provider"
+        },
+        "last_frame": {
+          "role": "last_frame",
+          "media_type": "image",
+          "min": 0,
+          "max": 1,
+          "max_bytes": 31457280,
+          "remote_validation": "provider"
+        }
+      },
+      "parameters": {
+        "duration": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            -1,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45
+          ],
+          "option_labels_zh": {
+            "-1": "自动"
+          },
+          "option_labels_en": {
+            "-1": "Auto"
+          },
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "480p",
+            "720p",
+            "1080p"
+          ],
+          "default": "720p",
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "adaptive",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "1:1",
+            "21:9"
+          ],
+          "default": "adaptive",
+          "source_field": "metadata.ratio"
+        },
+        "generate_audio": {
+          "type": "boolean",
+          "level": "optional",
+          "default": true,
+          "source_field": "metadata.generate_audio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "first_frame": "images",
+        "last_frame": "images",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.ratio",
+        "generate_audio": "metadata.generate_audio"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "happywan-prime-r2v",
+      "family_id": "series-video-happywan",
+      "family_name": "HappyWan",
+      "display_name": "Prime · 参考生视频 · 国内",
+      "variant_id": "happywan-prime-r2v",
+      "variant_name": "Prime · 参考生视频 · 国内",
+      "variant_name_en": "Prime · Reference to video · China",
+      "node_type": "video_generation",
+      "operation": "reference_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-14",
+          "sha256": "4436c73323ea88b4e1ac29cfdd2113912d4ba441f6ec09acab6ec8974383405a"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1,
+          "max_chars": 20000
+        },
+        "reference": {
+          "role": "reference",
+          "media_type": "image",
+          "min": 0,
+          "max": 50
+        },
+        "source_video": {
+          "role": "source_video",
+          "media_type": "video",
+          "min": 0,
+          "max": 10,
+          "max_bytes": 104857600,
+          "min_fps": 24,
+          "max_fps": 60,
+          "mime_types": [
+            "video/mp4",
+            "video/quicktime"
+          ],
+          "min_duration_seconds": 2,
+          "max_duration_seconds": 45,
+          "max_total_duration_seconds": 45,
+          "remote_validation": "provider"
+        },
+        "reference_audio": {
+          "role": "reference_audio",
+          "media_type": "audio",
+          "min": 0,
+          "max": 10,
+          "max_bytes": 15728640,
+          "mime_types": [
+            "audio/wav",
+            "audio/x-wav",
+            "audio/wave",
+            "audio/mpeg",
+            "audio/mp3"
+          ],
+          "min_duration_seconds": 2,
+          "max_duration_seconds": 45,
+          "max_total_duration_seconds": 45,
+          "remote_validation": "provider"
+        }
+      },
+      "requires_any_media": [
+        "image",
+        "video",
+        "audio"
+      ],
+      "parameters": {
+        "reference_task_type": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "reference",
+            "edit",
+            "extend"
+          ],
+          "label": "视频任务类型",
+          "label_en": "Video task",
+          "option_labels_zh": {
+            "reference": "参考生成",
+            "edit": "编辑（自适应比例，时长跟随源视频）",
+            "extend": "延长（自适应比例）"
+          },
+          "default": "reference",
+          "source_field": "metadata.reference_task_type"
+        },
+        "duration": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            -1,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45
+          ],
+          "option_labels_zh": {
+            "-1": "自动"
+          },
+          "option_labels_en": {
+            "-1": "Auto"
+          },
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "480p",
+            "720p",
+            "1080p"
+          ],
+          "default": "720p",
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "adaptive",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "1:1",
+            "21:9"
+          ],
+          "default": "adaptive",
+          "source_field": "metadata.ratio"
+        },
+        "generate_audio": {
+          "type": "boolean",
+          "level": "optional",
+          "default": true,
+          "source_field": "metadata.generate_audio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "source_video": "metadata.video_url",
+        "reference_audio": "metadata.audio_urls",
+        "reference_task_type": "metadata.reference_task_type",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.ratio",
+        "generate_audio": "metadata.generate_audio"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "happywan-prime-t2v",
+      "family_id": "series-video-happywan",
+      "family_name": "HappyWan",
+      "display_name": "Prime · 文生视频 · 国内",
+      "variant_id": "happywan-prime-t2v",
+      "variant_name": "Prime · 文生视频 · 国内",
+      "variant_name_en": "Prime · Text to video · China",
+      "node_type": "video_generation",
+      "operation": "text_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-14",
+          "sha256": "4436c73323ea88b4e1ac29cfdd2113912d4ba441f6ec09acab6ec8974383405a"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1,
+          "max_chars": 20000
+        }
+      },
+      "parameters": {
+        "duration": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            -1,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45
+          ],
+          "option_labels_zh": {
+            "-1": "自动"
+          },
+          "option_labels_en": {
+            "-1": "Auto"
+          },
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "480p",
+            "720p",
+            "1080p"
+          ],
+          "default": "720p",
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "adaptive",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "1:1",
+            "21:9"
+          ],
+          "default": "adaptive",
+          "source_field": "metadata.ratio"
+        },
+        "generate_audio": {
+          "type": "boolean",
+          "level": "optional",
+          "default": true,
+          "source_field": "metadata.generate_audio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.ratio",
+        "generate_audio": "metadata.generate_audio"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "happywan-standard-i2v",
+      "family_id": "series-video-happywan",
+      "family_name": "HappyWan",
+      "display_name": "Standard · 图生视频 · 国内",
+      "variant_id": "happywan-standard-i2v",
+      "variant_name": "Standard · 图生视频 · 国内",
+      "variant_name_en": "Standard · Image to video · China",
+      "node_type": "video_generation",
+      "operation": "image_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-14",
+          "sha256": "4436c73323ea88b4e1ac29cfdd2113912d4ba441f6ec09acab6ec8974383405a"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1,
+          "max_chars": 20000
+        },
+        "first_frame": {
+          "role": "first_frame",
+          "media_type": "image",
+          "min": 1,
+          "max": 1,
+          "max_bytes": 31457280,
+          "remote_validation": "provider"
+        },
+        "last_frame": {
+          "role": "last_frame",
+          "media_type": "image",
+          "min": 0,
+          "max": 1,
+          "max_bytes": 31457280,
+          "remote_validation": "provider"
+        }
+      },
+      "parameters": {
+        "duration": {
+          "type": "integer",
+          "level": "optional",
+          "min": 4,
+          "max": 45,
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "480p",
+            "720p",
+            "1080p"
+          ],
+          "default": "720p",
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "adaptive",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "1:1",
+            "21:9"
+          ],
+          "default": "adaptive",
+          "source_field": "metadata.ratio"
+        },
+        "generate_audio": {
+          "type": "boolean",
+          "level": "optional",
+          "default": true,
+          "source_field": "metadata.generate_audio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "first_frame": "images",
+        "last_frame": "images",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.ratio",
+        "generate_audio": "metadata.generate_audio"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "happywan-standard-r2v",
+      "family_id": "series-video-happywan",
+      "family_name": "HappyWan",
+      "display_name": "Standard · 参考生视频 · 国内",
+      "variant_id": "happywan-standard-r2v",
+      "variant_name": "Standard · 参考生视频 · 国内",
+      "variant_name_en": "Standard · Reference to video · China",
+      "node_type": "video_generation",
+      "operation": "reference_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-14",
+          "sha256": "4436c73323ea88b4e1ac29cfdd2113912d4ba441f6ec09acab6ec8974383405a"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1,
+          "max_chars": 20000
+        },
+        "reference": {
+          "role": "reference",
+          "media_type": "image",
+          "min": 0,
+          "max": 50
+        },
+        "source_video": {
+          "role": "source_video",
+          "media_type": "video",
+          "min": 0,
+          "max": 10,
+          "max_bytes": 104857600,
+          "min_fps": 24,
+          "max_fps": 60,
+          "mime_types": [
+            "video/mp4",
+            "video/quicktime"
+          ],
+          "min_duration_seconds": 2,
+          "max_duration_seconds": 45,
+          "max_total_duration_seconds": 45,
+          "remote_validation": "provider"
+        },
+        "reference_audio": {
+          "role": "reference_audio",
+          "media_type": "audio",
+          "min": 0,
+          "max": 10,
+          "max_bytes": 15728640,
+          "mime_types": [
+            "audio/wav",
+            "audio/x-wav",
+            "audio/wave",
+            "audio/mpeg",
+            "audio/mp3"
+          ],
+          "min_duration_seconds": 2,
+          "max_duration_seconds": 45,
+          "max_total_duration_seconds": 45,
+          "remote_validation": "provider"
+        }
+      },
+      "requires_any_media": [
+        "image",
+        "video",
+        "audio"
+      ],
+      "parameters": {
+        "reference_task_type": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "reference",
+            "edit"
+          ],
+          "label": "视频任务类型",
+          "label_en": "Video task",
+          "option_labels_zh": {
+            "reference": "参考生成",
+            "edit": "编辑（自适应比例，时长跟随源视频）"
+          },
+          "default": "reference",
+          "source_field": "metadata.reference_task_type"
+        },
+        "duration": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            -1
+          ],
+          "option_labels_zh": {
+            "-1": "跟随源视频（仅编辑）"
+          },
+          "option_labels_en": {
+            "-1": "Source length (edit only)"
+          },
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "480p",
+            "720p",
+            "1080p"
+          ],
+          "default": "720p",
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "adaptive",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "1:1",
+            "21:9"
+          ],
+          "default": "adaptive",
+          "source_field": "metadata.ratio"
+        },
+        "generate_audio": {
+          "type": "boolean",
+          "level": "optional",
+          "default": true,
+          "source_field": "metadata.generate_audio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "reference": "images",
+        "source_video": "metadata.video_url",
+        "reference_audio": "metadata.audio_urls",
+        "reference_task_type": "metadata.reference_task_type",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.ratio",
+        "generate_audio": "metadata.generate_audio"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
+    },
+    {
+      "model_id": "happywan-standard-t2v",
+      "family_id": "series-video-happywan",
+      "family_name": "HappyWan",
+      "display_name": "Standard · 文生视频 · 国内",
+      "variant_id": "happywan-standard-t2v",
+      "variant_name": "Standard · 文生视频 · 国内",
+      "variant_name_en": "Standard · Text to video · China",
+      "node_type": "video_generation",
+      "operation": "text_to_video",
+      "status": "confirmed",
+      "readiness": "ready",
+      "runnable": true,
+      "version": 3,
+      "evidence_level": "official_documented",
+      "sources": [
+        {
+          "url": "https://api.lao-hu.com/docs/llms.txt",
+          "kind": "official_documented",
+          "checked_at": "2026-12-14",
+          "sha256": "4436c73323ea88b4e1ac29cfdd2113912d4ba441f6ec09acab6ec8974383405a"
+        }
+      ],
+      "inputs": {
+        "prompt": {
+          "role": "prompt",
+          "media_type": "text",
+          "min": 1,
+          "max": 1,
+          "max_chars": 20000
+        }
+      },
+      "parameters": {
+        "duration": {
+          "type": "integer",
+          "level": "optional",
+          "min": 4,
+          "max": 45,
+          "default": 5,
+          "source_field": "seconds"
+        },
+        "resolution": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "480p",
+            "720p",
+            "1080p"
+          ],
+          "default": "720p",
+          "source_field": "metadata.resolution"
+        },
+        "aspect_ratio": {
+          "type": "enum",
+          "level": "optional",
+          "options": [
+            "adaptive",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "1:1",
+            "21:9"
+          ],
+          "default": "adaptive",
+          "source_field": "metadata.ratio"
+        },
+        "generate_audio": {
+          "type": "boolean",
+          "level": "optional",
+          "default": true,
+          "source_field": "metadata.generate_audio"
+        }
+      },
+      "request_mapping": {
+        "prompt": "prompt",
+        "duration": "seconds",
+        "resolution": "metadata.resolution",
+        "aspect_ratio": "metadata.ratio",
+        "generate_audio": "metadata.generate_audio"
+      },
+      "output": {
+        "media_type": "video",
+        "min": 1,
+        "max": 1,
+        "async": true
+      },
+      "platform": {
+        "endpoint": "/v1/video/generations"
+      }
     }
   ]
 }

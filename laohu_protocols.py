@@ -24,7 +24,13 @@ PIXVERSE_MAX_MODELS = {f"pixverse-v6-max-{region}{mode}" for region in ("", "glo
 H3_REFERENCE_WORKFLOWS = {f"minimax-h3-comfyui-{variant}" for variant in ("wuxia-1440p", "ref-768p", "turbo-1mp")}
 COMFY_VIDEO_UPSCALERS = {"comfyui-flashvsr-plus-2k", "comfyui-relayvsr-x2"}
 AUTO_MODE_VIDEO_MODELS = MAGI_VIDEO_MODELS | VIVIX_VIDEO_MODELS
-DECEMBER_VIDEO_GENERATORS = AUTO_MODE_VIDEO_MODELS | PIXVERSE_MAX_MODELS | H3_REFERENCE_WORKFLOWS
+HAPPYWAN_MODELS = {
+    f"happywan-{region}{edition}-{mode}"
+    for region in ("", "global-")
+    for edition in ("standard", "prime")
+    for mode in ("t2v", "i2v", "r2v")
+}
+DECEMBER_VIDEO_GENERATORS = AUTO_MODE_VIDEO_MODELS | PIXVERSE_MAX_MODELS | H3_REFERENCE_WORKFLOWS | HAPPYWAN_MODELS
 DECEMBER_VIDEO_MODELS = DECEMBER_VIDEO_GENERATORS | COMFY_VIDEO_UPSCALERS
 NATIVE_REFERENCE_VIDEO_MODELS = DECEMBER_VIDEO_GENERATORS | MINIMAX_WORKFLOW_MODELS | {"minimax-h3-comfyui-max"}
 NANO_BANANA_3_MODELS = {"laohu-image-nb-3", "laohu-image-nb-3-lowprice"}
@@ -361,6 +367,26 @@ def validate_december_video(model, parameters, counts, prompt):
         return
     if prompt is not None and not prompt.strip():
         raise ValueError("视频生成需要提示词")
+    if model in HAPPYWAN_MODELS:
+        if prompt and len(prompt) > 20000:
+            raise ValueError("HappyWan 提示词最多 20000 个字符")
+        if model.endswith("-t2v") and (images or videos or audios):
+            raise ValueError("HappyWan 文生视频只接受提示词")
+        if model.endswith("-i2v") and (not 1 <= images <= 2 or videos or audios):
+            raise ValueError("HappyWan 图生视频需要一张首帧，可再加一张尾帧")
+        if model.endswith("-r2v") and (not (images or videos or audios) or images > 50 or max(videos, audios) > 10):
+            raise ValueError("HappyWan 参考生成至少需要一种素材，最多 50 张图片、10 段视频和 10 段音频")
+        task = _parameter(parameters, "reference_task_type", default="reference")
+        duration = _parameter(parameters, "duration", "seconds", default=5)
+        if task in ("edit", "extend"):
+            if not videos:
+                raise ValueError("HappyWan 编辑或延长需要源视频")
+            if _parameter(parameters, "aspect_ratio", "ratio", default="adaptive") != "adaptive":
+                raise ValueError("HappyWan 编辑或延长需要自适应比例")
+            if task == "edit" and duration not in (-1, "-1"):
+                raise ValueError("HappyWan 编辑时，时长请选择跟随源视频（-1）")
+        if "-prime-" not in model and (task == "extend" or (duration in (-1, "-1") and task != "edit")):
+            raise ValueError("HappyWan Standard 只在编辑时支持自动时长，延长视频请选择 Prime")
     if model in AUTO_MODE_VIDEO_MODELS:
         magi = model in MAGI_VIDEO_MODELS
         if images > (10 if magi else 8) or max(videos, audios) > (5 if magi else 4):
@@ -406,6 +432,10 @@ def december_video_parameters(model, mapped, legacy, seconds):
                 supplied.update({f"metadata.{key}": item for key, item in value.items()})
             else:
                 supplied[path] = value
+    if model in HAPPYWAN_MODELS and "metadata.duration" in supplied:
+        if supplied["metadata.duration"] != -1 or "seconds" in supplied:
+            raise ValueError("HappyWan 自动时长应仅传 metadata.duration=-1")
+        supplied["seconds"] = supplied.pop("metadata.duration")
     if "duration" in specs:
         supplied.setdefault("seconds", seconds)
     result = {}
@@ -561,7 +591,9 @@ def native_video_body(model, prompt, seconds, images, videos, audios, parameters
             metadata["audio_urls"] = list(audios)
         body["metadata"] = metadata
         body = merge_body(body, p, omit={"metadata", "seconds", "duration"})
-        body["seconds"] = str(_parameter(p, "seconds", "duration", default=seconds))
+        if model in HAPPYWAN_MODELS and body["seconds"] == "-1":
+            del body["seconds"]
+            body["metadata"]["duration"] = -1
         return body
 
     if model in {"laohu-video-g-omni-1.2-flash-lowprice", "kling-v4-flash"}:

@@ -155,7 +155,11 @@
     "wan-2.7-global-i2i",
     "wan-2.7-global-i2i-pro",
     "wan-2.7-global-t2i",
-    "z-image-t2i"
+    "z-image-t2i",
+    "laohu-image-nb-3",
+    "laohu-image-nb-3-layer-decomposition",
+    "laohu-image-nb-3-layer-decomposition-lowprice",
+    "laohu-image-nb-3-lowprice"
   ],
   "video_models": [
     "FlashVSR_video_upscale",
@@ -330,7 +334,19 @@
     "wan-3.0-prime-r2v",
     "wan-3.0-prime-t2v",
     "wan-3.0-r2v",
-    "wan-3.0-t2v"
+    "wan-3.0-t2v",
+    "happywan-global-prime-i2v",
+    "happywan-global-prime-r2v",
+    "happywan-global-prime-t2v",
+    "happywan-global-standard-i2v",
+    "happywan-global-standard-r2v",
+    "happywan-global-standard-t2v",
+    "happywan-prime-i2v",
+    "happywan-prime-r2v",
+    "happywan-prime-t2v",
+    "happywan-standard-i2v",
+    "happywan-standard-r2v",
+    "happywan-standard-t2v"
   ],
   "audio_models": [
     "bytedance-seed/seed-tts-3-0",
@@ -731,15 +747,6 @@
       "object": "model",
       "created": 1626777600,
       "owned_by": "doubaovideo",
-      "supported_endpoint_types": [
-        "openai"
-      ]
-    },
-    {
-      "id": "glm-5v-turbo",
-      "object": "model",
-      "created": 1626777600,
-      "owned_by": "openai",
       "supported_endpoint_types": [
         "openai"
       ]
@@ -1156,15 +1163,6 @@
       ]
     },
     {
-      "id": "glm-5-turbo",
-      "object": "model",
-      "created": 1626777600,
-      "owned_by": "openai",
-      "supported_endpoint_types": [
-        "openai"
-      ]
-    },
-    {
       "id": "seedance-2.0-mini-multi",
       "object": "model",
       "created": 1626777600,
@@ -1316,15 +1314,6 @@
       "object": "model",
       "created": 1626777600,
       "owned_by": "doubaovideo",
-      "supported_endpoint_types": [
-        "openai"
-      ]
-    },
-    {
-      "id": "glm-5",
-      "object": "model",
-      "created": 1626777600,
-      "owned_by": "openai",
       "supported_endpoint_types": [
         "openai"
       ]
@@ -2244,15 +2233,6 @@
       "supported_endpoint_types": []
     },
     {
-      "id": "glm-5.2",
-      "object": "model",
-      "created": 1626777600,
-      "owned_by": "openai",
-      "supported_endpoint_types": [
-        "openai"
-      ]
-    },
-    {
       "id": "laohu-image-g-v2.5-flare",
       "object": "model",
       "created": 1626777600,
@@ -3109,15 +3089,6 @@
       "owned_by": "doubaovideo",
       "supported_endpoint_types": [
         "openai-video"
-      ]
-    },
-    {
-      "id": "glm-5.1",
-      "object": "model",
-      "created": 1626777600,
-      "owned_by": "openai",
-      "supported_endpoint_types": [
-        "openai"
       ]
     },
     {
@@ -4216,10 +4187,370 @@
       "supported_endpoint_types": [
         "openai"
       ]
+    },
+    {
+      "id": "comfyui-miaoshou-segment-video",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "happywan-prime-i2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "happywan-prime-t2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "happywan-global-standard-i2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "glm/glm-5.4",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openai",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "seedance-2.0-discount-multi",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai-video"
+      ]
+    },
+    {
+      "id": "laohu/g6.3-astra",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu-image-nb-3-layer-decomposition",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu-image-nb-3-lowprice",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "happywan-global-prime-r2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "seedance-2.5-discount-t2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai-video"
+      ]
+    },
+    {
+      "id": "happywan-global-standard-r2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "tencent/hy4",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "flux-3.1-video",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "image-generation"
+      ]
+    },
+    {
+      "id": "happywan-standard-t2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "happywan-prime-r2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "typesafe/jev-1.14",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "decisions"
+      ]
+    },
+    {
+      "id": "tripo-h-v3.5-image-to-3d",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "happywan-standard-i2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "seedance-2.0-discount-i2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai-video"
+      ]
+    },
+    {
+      "id": "laohu-image-nb-3-layer-decomposition-lowprice",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "tripo-h-v3.5-multiview-to-3d",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu/muse-ember",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu-image-nb-3",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "ltx-subtitle-watermark-remove",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "minimax-h3-comfyui-charswap-fast-token",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "seedance-2.5-discount-multi",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai-video"
+      ]
+    },
+    {
+      "id": "happywan-global-prime-i2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "happywan-global-standard-t2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu/inkling-2-small",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "tripo-h-v3.5-text-to-3d",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "seedance-2.0-discount-t2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai-video"
+      ]
+    },
+    {
+      "id": "laohu/solar-mini-4.5",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "seedance-2.5-discount-i2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai-video"
+      ]
+    },
+    {
+      "id": "happywan-global-prime-t2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu/ergo-1.0",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu/muse-ember-1.1",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "happywan-standard-r2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu/nemotron-3-ultra",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu/nemotron-3.5-super-vl",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
     }
   ],
-  "source_model_count": 433,
-  "source_retrieved_at": "2026-12-07T09:54:06.177267+00:00",
+  "source_model_count": 468,
+  "source_retrieved_at": "2026-12-14T05:09:07.894483+00:00",
   "unclassified_models": [
     "hitem3d-portrait-v2.1-image-to-3d",
     "hitem3d-portrait-v2.1-multi-image-to-3d",
@@ -4258,12 +4589,36 @@
     "tripo-retopology-v1",
     "tripo-retopology-v2",
     "tripo-texture-v2.5",
-    "tripo-texture-v3.0"
+    "tripo-texture-v3.0",
+    "comfyui-miaoshou-segment-video",
+    "flux-3.1-video",
+    "glm/glm-5.4",
+    "laohu/ergo-1.0",
+    "laohu/g6.3-astra",
+    "laohu/inkling-2-small",
+    "laohu/muse-ember",
+    "laohu/muse-ember-1.1",
+    "laohu/nemotron-3-ultra",
+    "laohu/nemotron-3.5-super-vl",
+    "laohu/solar-mini-4.5",
+    "ltx-subtitle-watermark-remove",
+    "minimax-h3-comfyui-charswap-fast-token",
+    "seedance-2.0-discount-i2v",
+    "seedance-2.0-discount-multi",
+    "seedance-2.0-discount-t2v",
+    "seedance-2.5-discount-i2v",
+    "seedance-2.5-discount-multi",
+    "seedance-2.5-discount-t2v",
+    "tencent/hy4",
+    "tripo-h-v3.5-image-to-3d",
+    "tripo-h-v3.5-multiview-to-3d",
+    "tripo-h-v3.5-text-to-3d",
+    "typesafe/jev-1.14"
   ],
   "source_document": {
     "url": "https://api.lao-hu.com/docs/llms.txt",
     "kind": "official_documented",
-    "checked_at": "2026-12-07",
-    "sha256": "04a44932ecf5233b9fdda084a08e3e1e65ab2fb5a30dc96f99d74c0a7b91b76d"
+    "checked_at": "2026-12-14",
+    "sha256": "4436c73323ea88b4e1ac29cfdd2113912d4ba441f6ec09acab6ec8974383405a"
   }
 }

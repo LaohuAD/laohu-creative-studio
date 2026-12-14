@@ -3398,8 +3398,21 @@ class ModelCapabilityRegistry:
         effective_parameters = self._effective_parameters(profile, parameters)
         mapping = profile.get("request_mapping") or {}
         platform_request: Dict[str, Any] = {}
-        from laohu_protocols import MUSIC_AVATAR_V4, music_avatar_values
+        from laohu_protocols import HAPPYWAN_MODELS, MUSIC_AVATAR_V4, music_avatar_values
         fields = {**inputs, **effective_parameters}
+        if profile.get("model_id") in HAPPYWAN_MODELS:
+            # The two frame roles share one ordered array, even when the UI supplied the tail first.
+            if profile["operation"] == "image_to_video":
+                frames = []
+                for role in ("first_frame", "last_frame"):
+                    frame = fields.pop(role, None)
+                    if frame:
+                        frames.extend(frame if isinstance(frame, list) else [frame])
+                if frames:
+                    platform_request["images"] = frames
+            if fields.get("duration") in (-1, "-1"):
+                fields.pop("duration")
+                platform_request["metadata"] = {"duration": -1}
         if profile.get("model_id") == MUSIC_AVATAR_V4:
             media = {self._request_mapping_target(profile, k): v for k, v in inputs.items()}
             normalized = {k: media[mapping[k]] for k in profile["inputs"] if mapping[k] in media}

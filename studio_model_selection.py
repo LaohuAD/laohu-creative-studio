@@ -87,6 +87,7 @@ MODEL_ID_RULES: List[Dict[str, Any]] = [
     {"family": "series-video-grok", "label": {"zh": "Grok", "en": "Grok"}, "tokens": ["laohu-video-gk", "video-grok"], "node_types": ["video_generation"]},
     {"family": "series-video-sora", "label": {"zh": "Sora", "en": "Sora"}, "tokens": ["sora", "omni-video-s"], "node_types": ["video_generation"]},
     {"family": "series-video-minimax", "label": {"zh": "MiniMax", "en": "MiniMax"}, "tokens": ["hailuo", "minimax-h3"], "node_types": ["video_generation"]},
+    {"family": "series-video-happywan", "label": {"zh": "HappyWan", "en": "HappyWan"}, "tokens": ["happywan-"], "node_types": ["video_generation"], "source_ref": "https://api.lao-hu.com/docs/llms.txt"},
     {"family": "series-video-happyhorse", "label": {"zh": "HappyHorse", "en": "HappyHorse"}, "tokens": ["happyhorse", "happy-horse"], "node_types": ["video_generation"]},
     {"family": "series-video-gemini-omni", "label": {"zh": "Gemini Omni", "en": "Gemini Omni"}, "tokens": ["gemini-omni-"], "node_types": ["video_generation"]},
     {"family": "series-video-flashvsr", "label": {"zh": "FlashVSR", "en": "FlashVSR"}, "model_ids": [

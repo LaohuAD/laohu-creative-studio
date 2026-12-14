@@ -12,7 +12,7 @@ from fastapi import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import main
-from laohu_protocols import DECEMBER_VIDEO_MODELS, MUSIC_AVATAR_V4
+from laohu_protocols import DECEMBER_VIDEO_MODELS, HAPPYWAN_MODELS, MUSIC_AVATAR_V4
 from model_capabilities import ModelCapabilityError, ai_money_profile_from_model_id
 from provider_fixture import ConfiguredProvidersMixin
 
@@ -40,7 +40,7 @@ class DecemberVideoContracts(unittest.TestCase):
                 build(MUSIC_AVATAR_V4, "", 5, **{"image_urls": ["portrait"], "audio_urls": ["song"], **changes})
 
     def test_profiles_and_native_query_route_for_every_sku(self):
-        self.assertEqual(len(DECEMBER_VIDEO_MODELS), 15)
+        self.assertEqual(len(DECEMBER_VIDEO_MODELS), 27)
         for model in DECEMBER_VIDEO_MODELS:
             with self.subTest(model=model):
                 profile = profile_for(model)
@@ -49,6 +49,38 @@ class DecemberVideoContracts(unittest.TestCase):
                 self.assertEqual(profile["platform"]["endpoint"], "/v1/video/generations")
                 self.assertEqual(profile["output"], {"media_type": "video", "min": 1, "max": 1, "async": True})
                 self.assertTrue(profile["runnable"])
+
+    def test_happywan_frames_edit_and_automatic_duration(self):
+        registry = main.MODEL_CAPABILITY_REGISTRY
+        build = main.ai_money_video_request_body
+        model = 'happywan-prime-i2v'
+        dry = registry.build_dry_run(profile_for(model), {'last_frame':['end'], 'first_frame':['start']},
+                                     {'duration': -1, 'generate_audio': False})
+        self.assertEqual(dry['platform_request'], {'images':['start','end'], 'metadata':{'duration':-1,'generate_audio':False}})
+        model = 'happywan-global-standard-r2v'
+        edit = dict(duration=-1, reference_task_type='edit', aspect_ratio='adaptive', generate_audio=False)
+        params = registry.platform_parameters(profile_for(model), edit)
+        body = build(model, 'waves', 5, video_urls=['video'], audio_urls=['music'], capability_parameters=params)
+        self.assertEqual(body, {'model':model, 'prompt':'waves', 'metadata':{
+            'reference_task_type':'edit','duration':-1,'ratio':'adaptive','generate_audio':False,
+            'video_url':['video'],'audio_urls':['music']}})
+        for patch_values in ({'duration':5}, {'aspect_ratio':'16:9'}, {'reference_task_type':'reference'},
+                             {'reference_task_type':'extend'}):
+            with self.subTest(patch_values=patch_values), self.assertRaises(HTTPException):
+                build(model, 'waves', 5, video_urls=['video'],
+                      capability_parameters=registry.platform_parameters(profile_for(model), {**edit, **patch_values}))
+        with self.assertRaises(HTTPException):
+            build(model, 'waves', 5, image_urls=['image'], capability_parameters=params)
+        for duration in [3, 46, -1]:
+            with self.assertRaises(HTTPException):
+                build('happywan-standard-t2v', 'waves', duration)
+        for kwargs in [{}, {'image_urls':['i']*51}, {'video_urls':['v']*11}, {'audio_urls':['a']*11},
+                       {'image_urls':['i'], 'capability_parameters':{'metadata':{'watermark':True}}}]:
+            with self.assertRaises(HTTPException):
+                build(model, 'waves', 5, **kwargs)
+        video = dict(duration_seconds=23, fps=24, mime='video/mp4', bytes=1000)
+        with self.assertRaises(ModelCapabilityError):
+            registry.validate_input_metadata(profile_for(model), {'source_video':[video,video]})
 
     def test_magi_native_modes_preserve_input_order_limits_and_false_zero(self):
         videos = [f"https://media.invalid/{i}.mp4" for i in range(5)]
@@ -118,6 +150,20 @@ class DecemberVideoContracts(unittest.TestCase):
         const visible = Function(fn + 'return capabilityProfileMatchesCurrentInput')();
         const catalog = require('./data/model_capabilities/providers/ai-money.json');
         const profile = id => ({...catalog.models.find(x => x.model_id === id), validation_mode:'strict'});
+        for(const query of ['HappyWan', 'Happy Wan']) assert(c.matchesSearch('HappyWan', query));
+        assert(visible(profile('happywan-standard-t2v'), 'video_generation', {text:1}));
+        assert(c.modelSupportsInputs(profile('happywan-prime-i2v'), {text:1,image:2}, {prompt:1,first_frame:1,last_frame:1}));
+        const happy = profile('happywan-standard-r2v');
+        assert(!visible(happy, 'video_generation', {text:1}));
+        assert(visible(happy, 'video_generation', {text:1,video:1}));
+        assert(visible(happy, 'video_generation', {text:1,audio:1}));
+        for(const mode of ['multimodal2video','frames2video']){
+            assert(c.modelSupportsInputs(profile('happywan-prime-i2v'), {text:1,image:2},
+                {prompt:1,first_frame:1,last_frame:1}, {__execution_mode:mode}));
+        }
+        assert(c.modelSupportsInputs(happy, {text:1,audio:1}, {prompt:1,reference_audio:1}));
+        assert(c.parameterIssues(happy, {reference_task_type:'edit',duration:-1},{image:1}).source_video);
+        assert(c.parameterIssues(happy, {reference_task_type:'reference',duration:-1},{video:1}).duration);
         const avatar = profile('rh-ai-2119720152632049665');
         assert(c.modelSupportsInputs(avatar, {image:1, audio:1}, {reference:1, reference_audio:1}));
         assert(c.modelSupportsInputs(avatar, {image:2, audio:1, text:1}));
@@ -139,6 +185,17 @@ class DecemberVideoContracts(unittest.TestCase):
 
 
 class DecemberVideoHttpTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTestCase):
+    def test_happywan_is_its_own_family_and_respects_enablement(self):
+        provider = next(p for p in main.load_api_providers() if p['id'] == 'ai-money')
+        opts = main.build_model_capability_catalog([provider])['options']
+        happy = [o for o in opts if o['canonical_family_id'] == 'series-video-happywan']
+        self.assertEqual({o['catalog_model_id'] for o in happy}, HAPPYWAN_MODELS)
+        self.assertEqual(len({o['display_mode'] for o in happy}), 12)
+        provider['video_models'] = ['happywan-prime-t2v']
+        opts = main.build_model_capability_catalog([provider])['options']
+        self.assertEqual([o['catalog_model_id'] for o in opts if o['canonical_family_id'] == 'series-video-happywan'],
+                         ['happywan-prime-t2v'])
+
     async def test_music_avatar_v4_exact_option_quote_and_submission(self):
         import canvas_pricing
 
@@ -206,6 +263,15 @@ class DecemberVideoHttpTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioT
         }
         for model in sorted(DECEMBER_VIDEO_MODELS):
             prompt, inputs, params = cases.get(model, ("clouds", {}, {"duration": 5}))
+            if model in HAPPYWAN_MODELS:
+                if model.endswith('-i2v'):
+                    inputs = {'first_frame':image}
+                if model.endswith('-r2v'):
+                    inputs = {'source_video':source_video}
+                    params = {'reference_task_type':'extend','duration':45} if '-prime-' in model else {
+                        'reference_task_type':'edit','duration':-1}
+                elif '-prime-' in model:
+                    params = {'duration':-1}
             with self.subTest(model=model):
                 client = AsyncMock()
                 client.__aenter__.return_value = client
