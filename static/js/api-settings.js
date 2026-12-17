@@ -5259,7 +5259,7 @@ function closeModelPicker(){
 }
 function renderModelPicker({preserveRows=false}={}){
     const item = provider();
-    if(item?.id==='ai-money')void directoryPriceFeed.refresh();
+    if(item?.id==='ai-money')void directoryPriceFeed?.refresh();
     const filter = (document.getElementById('pickerFilter')?.value || '').toLowerCase();
     const currentTab = document.querySelector('.picker-cat-tab.active')?.dataset.cat || 'all';
     const ids = Object.keys(pickerState.category).sort();
@@ -5669,15 +5669,17 @@ function modelRowIcon(name, classes){
     }
     return modelRowIcons.get(name);
 }
-document.getElementById('refreshDirectoryPrices')?.addEventListener('click',async event=>{
-    const button=event.currentTarget;
-    button.disabled=true;
-    try{await directoryPriceFeed.refresh(true);}finally{button.disabled=false;}
-});
-const directoryPriceFeed=window.CanvasCost.createPriceFeed(()=>{
+const directoryPriceFeed=window.CanvasCost?.createPriceFeed?.(()=>{
     document.querySelectorAll('[data-directory-price]').forEach(el=>{
         syncDirectoryPrice(el,el.dataset.directoryPrice);
     });
+});
+const refreshDirectoryPrices=document.getElementById('refreshDirectoryPrices');
+if(!directoryPriceFeed && refreshDirectoryPrices)refreshDirectoryPrices.disabled=true;
+else refreshDirectoryPrices?.addEventListener('click',async event=>{
+    const button=event.currentTarget;
+    button.disabled=true;
+    try{await directoryPriceFeed.refresh(true);}finally{button.disabled=false;}
 });
 function syncDirectoryPrice(el,id){
     el.dataset.directoryPrice=id;
@@ -5688,7 +5690,7 @@ function syncDirectoryPrice(el,id){
     }
 }
 function directoryPrice(item,model,link=false){
-    if(item?.id!=='ai-money')return '';
+    if(!directoryPriceFeed||item?.id!=='ai-money')return '';
     const id=String(model||'').trim();
     const label=id?directoryPriceFeed.describe(id,window.StudioI18n?.lang?.()):'';
     const attributes=`class="directory-price" data-directory-price="${escapeAttr(id)}"`;
@@ -5705,7 +5707,7 @@ function renderModels(kind){
         list.innerHTML = `<div class="empty">${tr('api.noModels')}</div>`;
         return;
     }
-    if(item.id==='ai-money')void directoryPriceFeed.refresh();
+    if(item.id==='ai-money')void directoryPriceFeed?.refresh();
     const showProtocol = kind !== 'video' && providerSupportsModelProtocol(item);
     list.innerHTML = models.map((model, index) => {
         const label = modelDisplayName(model, item);
