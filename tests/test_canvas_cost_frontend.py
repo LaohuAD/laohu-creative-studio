@@ -78,6 +78,51 @@ controller.clear();console.log(JSON.stringify({passed:true}));
 """)
         self.assertTrue(result['passed'])
 
+    def test_public_prices_show_units_modes_tiers_and_missing_rates(self):
+        result = self.run_js("""
+const card={billing_basis:{unit:'image',drivers:['resolution']},price_table:{per:'request',rows:[
+    {price_cny:.02,params:{resolution:'1k',reference:'none'},source:'history'},
+    {price_cny:.04,params:{resolution:'2k',reference:'image'},source:'history'}]}};
+assert.equal(c.publicRate(card),'历史参考 ¥0.02–¥0.04 / 次');
+assert.deepEqual(c.rateDetails(card),[['1k · 无参考','¥0.02'],['2k · 参考图','¥0.04']]);
+assert.equal(c.publicRate({minute_cny:.063}),'音频 ¥0.063 / 分钟');
+assert.equal(c.publicRate({price_table:{per:'second',rows:[{source:'tariff',price_cny:0}]}}),'标价 ¥0 / 秒');
+assert.equal(c.publicRate({price_table:{per:'request',rows:[{price_cny:null}]}}),'');
+assert.ok(!c.publicRate({price_table:{per:'request',rows:[{price_cny:1e-10}]}}).includes('¥0 /'));
+const text={rh_llm_prices:{currency:'CNY',rows:[
+ {dimension:'input',price:1,end:100},{dimension:'output',price:4,end:100},
+ {dimension:'input',price:2,start:101},{dimension:'output',price:8,start:101}]}};
+assert.equal(c.publicRate(text,'en'),'Input ¥1–¥2 · Output ¥4–¥8 / 1M tokens');
+assert.match(c.rateDetails(text)[2][0],/≥ 101/);
+assert.match(c.billingHint(card),/分辨率/);
+assert.match(c.billingHint(null),/未找到/);
+console.log(JSON.stringify({passed:true}));
+""")
+        self.assertTrue(result['passed'])
+
+    def test_public_feed_shares_reads_and_retries_without_exposing_old_prices(self):
+        result = self.run_js("""
+(async()=>{
+const calls=[];let updated=0;
+global.fetch=async url=>{
+    calls.push(url);
+    if(calls.length===2)throw Error('offline');
+    return {ok:true,json:async()=>({status:'stale',models:{m:{minute_cny:.063}}})};
+};
+const feed=c.createPriceFeed(()=>updated++);
+await Promise.all([feed.refresh(),feed.refresh(),feed.refresh()]);
+await feed.refresh();
+assert.equal(calls.length,1);
+assert.equal(feed.describe('m'),'缓存 · 音频 ¥0.063 / 分钟');
+await feed.refresh(true);
+assert.equal(calls[1],'/api/laohu/model-prices?refresh=true');
+assert.equal(feed.describe('m'),'暂时无法读取价目');
+assert.equal(updated,2);
+console.log(JSON.stringify({passed:true}));
+})().catch(e=>{console.error(e);process.exitCode=1;});
+""")
+        self.assertTrue(result['passed'])
+
     def test_partial_quote_and_different_currencies_are_never_full_total(self):
         result = self.run_js("""
 const a={estimate_available:true,amount:.5,currency:'CNY',approximate:true};

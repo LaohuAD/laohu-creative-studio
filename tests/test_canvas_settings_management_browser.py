@@ -105,6 +105,12 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
                         owner.state["delayed_api_started"].set()
                         owner.state["delayed_api_started_paths"].append(path)
                         gate.wait(15)
+                if path == "/api/laohu/model-prices" and "pricing" in owner.state:
+                    self._json(200, owner.state["pricing"])
+                    return
+                if path == "/api/model-pricing" and "pricing" in owner.state:
+                    self._json(200, {"image_reference_prices": {"rows": [{"id": "example-only"}]}})
+                    return
                 if path == "/api/static-revision":
                     self._json(200, {"revision": owner.state.get("interface_revision", "initial")})
                     return
@@ -885,6 +891,42 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
         ], observed)
         self.assertFalse(type(self).state["writes"], "只读核对站点状态不能触发保存")
 
+    def test_laohu_price_panel_shows_real_model_instead_of_image_examples(self):
+        state = type(self).state
+        model = "qwen-image-2.1-turbo"
+        sibling = model + "-other"
+        state["providers"][0].update(id="ai-money", name="laohu", image_models=[model, sibling])
+        for option in state["options"]:
+            option.update(connection_id="ai-money", catalog_model_id=model if option["enabled"] else sibling,
+                          capability_provider_id="ai-money")
+        catalog = self.capability_payload()
+        catalog["providers"][0].update(id="ai-money", name="laohu")
+        state["capability_catalog"] = catalog
+        state["pricing"] = {"models": {model: {
+            "billing_basis": {"unit": "image", "drivers": ["resolution"]},
+            "price_table": {"per": "request", "rows": [
+                {"source": "history", "params": {"resolution": "2k", "reference": "image"}, "price_cny": .11424},
+            ]},
+        }}}
+        self.open_settings_canvas()
+        self.wait_for("document.getElementById('canvasSettingsCanvasFrame').contentWindow.eval("
+                      "\"laohuPriceFeed.get().status==='ready'\")", "没有载入隔离价格表")
+        self.frame_eval("""openSmartPriceComparison({providerId:'ai-money',modelId:'qwen-image-2.1-turbo',
+            nodeType:'image_generation'});smartPriceComparisonBody.querySelector('summary').click();true""")
+        text = self.frame_eval("smartPriceComparisonBody.textContent")
+        self.assertIn("历史参考 ¥0.11424 / 次", text)
+        self.assertIn("2k · 参考图", text)
+        self.assertIn("必填 文字", text)
+        self.assertNotIn("example-only", text)
+        self.assertEqual(self.frame_eval("smartPriceComparisonBody.querySelector('.price-cell.highlight a').href"),
+                         "https://api.lao-hu.com/pricing/" + model)
+        self.assertIn(sibling, text)
+        self.frame_eval("smartPriceComparisonSearch.value='qwen-image-2.1-turbo';renderPriceComparisonTable();true")
+        self.assertNotIn(sibling, self.frame_eval("smartPriceComparisonBody.textContent"))
+        self.assertTrue(self.frame_eval("!!smartPriceComparisonBody.querySelector('details[open]')"))
+        self.assertEqual(state["api_requests"].count("/api/laohu/model-prices"), 1)
+        self.assertFalse(state["writes"])
+
     def test_model_text_fields_and_price_actions_keep_consistent_layout(self):
         from main import build_model_capability_catalog
         from provider_fixture import configured_providers
@@ -1273,6 +1315,11 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
             return {families,modes,selected,filtered:['family','platform','variant'].map(labels)};
         })()""")
         self.assertEqual(result["families"].count("MAI Image"), 1)
+        self.assertTrue(self.evaluate("""(() => {
+            const option = dynamicParams.querySelector('button[data-capability-picker-stage=variant]:not([hidden])');
+            const rate = option.querySelector('[data-laohu-rate]').textContent;
+            return !!rate && option.getAttribute('aria-description') === rate;
+        })()"""))
         self.assertCountEqual(result["modes"], ["2.6", "2.6 Flash", "2.7", "2.7 Flash"])
         self.assertEqual(result["selected"], ids["mai-image-2-6-flash"])
         self.assertEqual(result["filtered"], [["MAI Image"], ["laohu"], ["2.7 Flash"]])

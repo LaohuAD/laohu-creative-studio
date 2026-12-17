@@ -3,6 +3,7 @@ import asyncio
 from decimal import Decimal, InvalidOperation
 import ipaddress
 import math
+import re
 import time
 from urllib.parse import urlsplit
 
@@ -13,37 +14,188 @@ _price_cards = {}
 _prices_expire_at = 0
 _prices_loaded_at = 0
 _prices_lock = asyncio.Lock()
+_prices_checked_at = None
+_prices_stale = False
 
 
-async def laohu_price_cards():
+# Only the provider's public billing fields leave this module. Observed parameters
+# can include other users' titles, URLs and task IDs, even in the public feed.
+_PRICE_KEYS = {"resolution", "quality", "reference", "duration", "audio", "input_video_count", "speed", "max_mode"}
+_DIMENSIONS = {"p": "input", "c": "output", "cr": "cache_read", "cc": "cache_write", "cc1h": "cache_write_1h"}
+
+
+def _tier_rates(expression):
+    """Recognize published linear tiers without executing provider expressions."""
+    if not isinstance(expression, str) or len(expression) > 4096:
+        return []
+    branches = expression.split("?")
+    if len(branches) > 2:
+        return []
+    tiers = branches[-1].split(":")
+    if len(tiers) != len(branches):
+        return []
+    threshold = None
+    if len(tiers) == 2:
+        condition = branches[0].strip()
+        length = re.fullmatch(r"len\s*(<=?)\s*(\d+)", condition)
+        if length:
+            threshold = int(length[2]) - (length[1] == "<")
+        elif 'hour("Asia/Shanghai")' not in condition:
+            return []
+    rows = []
+    for index, tier in enumerate(tiers):
+        match = re.fullmatch(r'tier\("(standard|long_context|peak|offpeak)",\s*([^()]+)\)', tier.strip())
+        if not match:
+            return []
+        name, terms = match.groups()
+        expected = ("standard", "long_context") if threshold is not None or len(tiers) == 1 else ("peak", "offpeak")
+        if name != expected[index]:
+            return []
+        rates = {}
+        for term in terms.split("+"):
+            pair = re.fullmatch(r"(p|c|cr|cc|cc1h)\s*\*\s*(\d+(?:\.\d+)?)", term.strip())
+            if not pair or pair[1] in rates or money(pair[2]) is None:
+                return []
+            rates[pair[1]] = float(pair[2])
+        if not {"p", "c"} <= rates.keys():
+            return []
+        limits = {}
+        if threshold is not None:
+            limits = {"tier_basis": "input", **({"start": threshold + 1} if index else {"end": threshold})}
+        # Time-based prices are shown as a range. Do not predict the settlement time.
+        rows.extend(dict(dimension=_DIMENSIONS[key], price=value, tier=name, **limits)
+                    for key, value in rates.items())
+    return rows
+
+
+def _token_rates(row):
+    rates = row.get("rh_llm_prices") or {}
+    if isinstance(rates, dict) and rates.get("currency") == "CNY" and rates.get("rows"):
+        return [{**{k: item[k] for k in ("dimension", "tier_basis", "start", "end") if k in item},
+                 "price": float(item["price"])}
+                for item in rates["rows"] if isinstance(item, dict) and money(item.get("price")) is not None
+                and all(type(item[k]) is int and item[k] >= 0 for k in ("start", "end") if k in item)]
+    if row.get("quota_type") != 0 or row.get("tags") != "llm":
+        return []
+    if row.get("billing_mode") == "tiered_expr":
+        return _tier_rates(row.get("billing_expr"))
+    if row.get("billing_mode") or row.get("billing_expr"):
+        return []
+    # Laohu's CNY display uses 500,000 quota units per yuan. The completion
+    # and cache ratios are relative to the input price, not absolute prices.
+    ratio = money(row.get("model_ratio"))
+    if not ratio:
+        return []
+    return [dict(dimension=key, price=float(2 * ratio * factor))
+            for key, factor in (("input", Decimal(1)), ("output", money(row.get("completion_ratio"))),
+                                ("cache_read", money(row.get("cache_ratio"))),
+                                ("cache_write", money(row.get("create_cache_ratio")))) if factor is not None]
+
+
+def _price_row(item, source=None):
+    if not isinstance(item, dict) or money(item.get("price_cny")) is None:
+        return None
+    params = item.get("params") or {}
+    if not isinstance(params, dict) or (source or item.get("source")) not in ("history", "estimate", "tariff", "quote"):
+        return None
+    result = {"params": {}, "source": source or item.get("source"), "price_cny": float(item["price_cny"])}
+    for key in ("low_cny", "high_cny"):
+        if money(item.get(key)) is not None:
+            result[key] = float(item[key])
+    for key, value in params.items():
+        key = {"metadata.resolution": "resolution", "metadata.quality": "quality", "seconds": "duration"}.get(key, key)
+        if key in _PRICE_KEYS and re.fullmatch(r"[\w.-]{1,24}", str(value), re.ASCII):
+            result["params"][key] = value
+        else:
+            result["incomplete"] = True
+    return result
+
+
+def laohu_public_catalog(payload):
+    """Map the public price feed by exact ID, keeping tariff and sample units separate."""
+    if not isinstance(payload, dict) or payload.get("success") is False or not isinstance(payload.get("data"), list):
+        raise ValueError("Missing price catalog")
+    cards = {}
+    for row in payload["data"]:
+        if not isinstance(row, dict) or not isinstance(row.get("model_name"), str):
+            continue
+        model = row["model_name"]
+        basis = row.get("billing_basis")
+        if (not model or not isinstance(basis, dict) or not isinstance(basis.get("drivers"), list)
+                or not all(isinstance(key, str) for key in basis["drivers"])):
+            continue
+        card = cards[model] = {"billing_basis": {k: basis[k] for k in ("unit", "drivers", "settlement") if k in basis}}
+        rates = _token_rates(row)
+        if rates:
+            card["rh_llm_prices"] = {"currency": "CNY", "rows": rates}
+            continue
+        if (model in {"whisper-1", "mai-transcribe-2.5"} and row.get("quota_type") == 0
+                and "1 minute = 1000 tokens" in str(row.get("description")) and money(row.get("model_ratio"))
+                and not row.get("billing_mode")):
+            card["minute_cny"] = float(money(row["model_ratio"]) / 500)
+            continue
+        table = row.get("price_table") or {}
+        if not isinstance(table, dict):
+            continue
+        per = table.get("per")
+        rows = [entry for item in table.get("rows") or [] if (entry := _price_row(item))]
+        if (row.get("billing_mode") == "tenant_fixed_cny" and row.get("quota_type") == 1
+                and basis.get("unit") == "generation" and not basis["drivers"] and money(row.get("model_price"))):
+            per, rows = "request", [{"source": "tariff", "params": {}, "price_cny": float(row["model_price"])}]
+        observed = (payload.get("observed_prices") or {}).get(model) or {}
+        # A per-second range can conceal different fixed totals for 5, 10 and 15 s.
+        if (observed.get("source") == "fixed" and observed.get("unit") == "request"
+                and per == "second" and any(item.get("high_cny") for item in rows)):
+            fixed = [_price_row(item, "tariff") for item in observed.get("entries") or []]
+            if fixed and all(item and not item.get("incomplete") and "duration" in item["params"] for item in fixed):
+                per, rows = "request", fixed
+        if not rows and model.startswith(("suno-", "midjourney-")):
+            estimates = (payload.get("price_estimates") or {}).get(model) or {}
+            samples = estimates.get("entries") if estimates.get("status") == "ready" else None
+            per = "request"
+            rows = [entry for item in samples or observed.get("entries") or []
+                    if (entry := _price_row(item, "history")) and entry["price_cny"] > 0]
+        if rows and per in {"request", "second"}:
+            card["price_table"] = {"per": per, "rows": rows}
+            if table.get("unpriced"):
+                card["price_table"]["partial"] = True
+    if not cards:
+        raise ValueError("Empty price catalog")
+    return cards
+
+
+def laohu_price_status():
+    return {"status": "unavailable" if not _price_cards else "stale" if _prices_stale else "ready",
+            "checked_at": _prices_checked_at}
+
+
+async def laohu_price_cards(*, refresh=False):
     """Public rates, shared across requests. No prompts, account keys or media."""
-    global _price_cards, _prices_expire_at, _prices_loaded_at
+    global _price_cards, _prices_expire_at, _prices_loaded_at, _prices_checked_at, _prices_stale
+    requested_at = time.monotonic()
     async with _prices_lock:
-        if time.monotonic() < _prices_expire_at:
+        # Coalesce simultaneous refreshes, including requests from embedded canvases.
+        if time.monotonic() < _prices_expire_at and (not refresh or _prices_loaded_at >= requested_at):
             return _price_cards
         try:
-            async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
-                response = await client.get("https://api.lao-hu.com/api/pricing")
-                response.raise_for_status()
-                data = response.json().get("data")
-            if not isinstance(data, list) or not data:
-                raise ValueError("Missing price catalog")
-            cards = {}
-            for row in data:
-                if isinstance(row, dict) and isinstance(row.get("model_name"), str):
-                    cards[row["model_name"]] = {key: row[key] for key in
-                        ("billing_basis", "price_table", "rh_llm_prices") if key in row}
-                    basis = row.get("billing_basis") or {}
-                    if (row.get("billing_mode") == "tenant_fixed_cny" and row.get("quota_type") == 1
-                            and basis.get("unit") == "generation" and basis.get("drivers") == []
-                            and money(row.get("model_price"))):
-                        cards[row["model_name"]]["price_table"] = {
-                            "per": "request", "rows": [{"source": "tariff", "price_cny": float(row["model_price"])}],
-                        }
-            _price_cards = cards
+            async with httpx.AsyncClient(timeout=httpx.Timeout(15, connect=12), follow_redirects=False) as client:
+                for delay in (0, 2, 5):
+                    if delay:
+                        await asyncio.sleep(delay)
+                    try:
+                        response = await client.get("https://api.lao-hu.com/api/pricing")
+                        response.raise_for_status()
+                        break
+                    except httpx.TransportError:
+                        if delay == 5:
+                            raise
+                _price_cards = laohu_public_catalog(response.json())
+            _prices_stale = False
+            _prices_checked_at = int(time.time())
             _prices_loaded_at = time.monotonic()
             _prices_expire_at = _prices_loaded_at + 300
         except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+            _prices_stale = True
             if time.monotonic() - _prices_loaded_at > 1200:
                 _price_cards = {}
             _prices_expire_at = time.monotonic() + 15
@@ -130,6 +282,7 @@ def text_reference_quote(card, prompt, system_prompt, parameters, count):
     quote = normalize_quote(dict(estimate_available=True, amount=high, currency="CNY",
                                  range={"low": low, "high": high}, basis="text_budget"), count)
     return {**quote, "input_tokens_estimated": input_tokens, "output_token_budget": output_budget,
+            "time_tiered": any(row.get("tier") == "peak" for row in rates.get("rows", [])),
             "source_url": PRICE_PAGE}
 
 
@@ -150,7 +303,8 @@ def tariff_reference_quote(card, parameters, drivers, count):
     for row in table.get("rows") or []:
         params = row.get("params") or {}
         amount = money(row.get("price_cny"))
-        if (row.get("source") == "tariff" and amount is not None
+        if (row.get("source") == "tariff" and amount is not None and not row.get("incomplete")
+                and all(money(row.get(key, amount)) == amount for key in ("low_cny", "high_cny"))
                 and required <= set(params)
                 and all(key in parameters and same(parameters[key], value) for key, value in params.items())):
             candidates.append(amount)
@@ -173,7 +327,7 @@ def video_reference_quote(card, parameters, count):
     duration = money(parameters.get("duration"))
     resolution = str(parameters.get("resolution") or "").lower()
     rows = [row for row in table.get("rows", [])
-            if row.get("source") in {"history", "estimate", "quote"}
+            if not row.get("incomplete") and row.get("source") in {"history", "estimate", "quote"}
             and set(row.get("params") or {}) == {"resolution"}
             and str(row["params"]["resolution"]).lower() == resolution]
     if not duration or duration == 0 or len(rows) != 1:
@@ -203,7 +357,7 @@ def image_reference_quote(card, parameters, reference, count):
     matches = []
     for row in table.get("rows") or []:
         params = row.get("params") or {}
-        if (row.get("source") == "history" and drivers <= params.keys()
+        if (row.get("source") == "history" and not row.get("incomplete") and drivers <= params.keys()
                 and all(str(values.get(key, "")).lower() == str(value).lower()
                         for key, value in params.items())):
             matches.append(row)

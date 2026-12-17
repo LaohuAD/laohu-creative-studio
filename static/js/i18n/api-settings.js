@@ -143,6 +143,7 @@
         "api.loraIdPlaceholder": { zh: "例如 Daniel8152/Klein-enhance", en: "e.g. Daniel8152/Klein-enhance" },
         "api.loraTargetModel": { zh: "绑定模型", en: "Bound Model" },
         "api.loraDefaultStrength": { zh: "默认强度", en: "Default Strength" },
+        "api.refreshDirectoryPrices": { zh: "重查价目", en: "Refresh prices" },
         "api.fetchModels": { zh: "拉取模型", en: "Fetch Models" },
         "api.fetchingModels": { zh: "拉取中...", en: "Fetching..." },
         "api.testUrl": { zh: "验证地址", en: "Test URL" },

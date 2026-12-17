@@ -154,7 +154,8 @@ class CanvasPricingTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTestC
                     self.assertNotIn('amount', data)
 
     async def test_unavailable_preserves_unknown_without_zero(self):
-        data, _, _, _ = await self.quote(response={'estimate_available': False})
+        with patch('canvas_pricing.laohu_price_cards', new=AsyncMock(return_value={})):
+            data, _, _, _ = await self.quote(response={'estimate_available': False})
         self.assertFalse(data['estimate_available'])
         self.assertNotIn('amount', data)
 
@@ -310,6 +311,90 @@ class CanvasPricingTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioTestC
                     self.assertEqual(request["model"], model)
                     if module in ("script", "novel"):
                         self.assertIn(source, request["prompt"])
+
+    def test_public_rate_projection_separates_chat_transcription_and_usage(self):
+        from canvas_pricing import laohu_public_catalog, text_reference_quote
+        base = dict(billing_basis={"unit": "token", "drivers": []}, tags="llm",
+                    model_ratio=22.155, quota_type=0, completion_ratio=5, model_price=0)
+        cards = laohu_public_catalog({"data": [
+            dict(base, model_name="chat"),
+            dict(base, model_name="unknown", billing_mode="rh_actual_cost"),
+            dict(base, model_name="whisper-1", tags="audio", model_ratio=31.5,
+                 description="1 minute = 1000 tokens"),
+            dict(base, model_name="tier", billing_mode="tiered_expr", billing_expr=(
+                'len <= 10 ? tier("standard", p * 2 + c * 5 + cr * 0.1) : tier("long_context", p * 4 + c * 8)')),
+            dict(base, model_name="unsupported", billing_mode="tiered_expr", billing_expr='tier("standard", p * 4 / 2 + c * 8)'),
+        ]})
+        self.assertEqual([r["price"] for r in cards["chat"]["rh_llm_prices"]["rows"]], [44.31, 221.55])
+        self.assertEqual(cards["whisper-1"]["minute_cny"], .063)
+        for model in ("unknown", "unsupported", "whisper-1"):
+            self.assertNotIn("rh_llm_prices", cards[model])
+        for prompt, total in (("12345678", 25), ("123456789", 52)):
+            price = text_reference_quote(cards["tier"], prompt, "", {"max_tokens": 1}, 1)
+            self.assertAlmostEqual(price["amount"], total / 1_000_000)
+
+    def test_samples_are_not_tariffs_and_never_publish_private_parameters(self):
+        from canvas_pricing import laohu_public_catalog, tariff_reference_quote
+        base = dict(billing_basis={"unit": "token", "drivers": []}, quota_type=0, model_ratio=1.08)
+        cards = laohu_public_catalog({"data": [dict(base, model_name=m) for m in ("suno-generation", "midjourney-pan", "suno-crop")],
+            "price_estimates": {"suno-generation": {"status": "ready", "entries": [
+                {"params": {"max_mode": "false"}, "price_cny": .42}]}},
+            "observed_prices": {"suno-generation": {"entries": [{"price_cny": .99}]},
+                "midjourney-pan": {"entries": [{"price_cny": .32, "params": {"title": "PRIVATE", "task_id": "PRIVATE"}}]}}})
+        self.assertEqual(cards["suno-generation"]["price_table"]["rows"][0]["price_cny"], .42)
+        self.assertNotIn("PRIVATE", json.dumps(cards))
+        self.assertNotIn("price_table", cards["suno-crop"])
+        self.assertIsNone(tariff_reference_quote(cards["midjourney-pan"], {}, set(), 1))
+
+    def test_exact_duration_tariff_overrides_aggregated_per_second_range(self):
+        from canvas_pricing import laohu_public_catalog, tariff_reference_quote
+        row = dict(model_name="video", billing_basis={"unit": "second", "drivers": ["duration", "resolution"]},
+                   price_table={"per": "second", "rows": [{"source": "tariff", "price_cny": .0396,
+                                "high_cny": .066, "params": {"resolution": "480p"}}]})
+        payload = {"data": [row]}
+        params = {"duration": 10, "resolution": "480p"}
+        self.assertIsNone(tariff_reference_quote(laohu_public_catalog(payload)["video"], params, set(params), 1))
+        payload["observed_prices"] = {"video": {"source": "fixed", "unit": "request", "entries": [
+            {"price_cny": .495, "params": {"seconds": "10", "metadata.resolution": "480P"}}]}}
+        card = laohu_public_catalog(payload)["video"]
+        self.assertEqual(tariff_reference_quote(card, params, set(params), 2)["amount"], .99)
+        self.assertIsNone(tariff_reference_quote(card, dict(params, duration=5), set(params), 2))
+
+    async def test_missing_estimate_uses_only_a_matching_published_rate(self):
+        model = "qwen-image-2.1-turbo"
+        card = {"billing_basis": {"unit": "image", "drivers": ["resolution"]},
+                "price_table": {"per": "request", "rows": [
+                    {"source": "tariff", "params": {"resolution": "1k"}, "price_cny": .08}]}}
+        with patch("canvas_pricing.laohu_price_cards", new=AsyncMock(return_value={model: card})):
+            price, client, _, _ = await self.quote(self.payload(count=2), status=404)
+            other, _, _, _ = await self.quote(self.payload(parameters={"resolution": "2k"}), status=404)
+        self.assertEqual(price["amount"], .16)
+        self.assertTrue(price["reference_only"])
+        self.assertNotIn("amount", other)
+        client.post.assert_awaited_once()
+
+    async def test_price_feed_reuses_public_get_and_labels_stale_cache(self):
+        import canvas_pricing as pricing
+        request = httpx.Request("GET", "https://api.lao-hu.com/api/pricing")
+        client = AsyncMock()
+        client.__aenter__.return_value = client
+        client.get.side_effect = [httpx.ConnectTimeout("timeout"), httpx.Response(200, request=request, json={
+            "data": [{"model_name": "m", "billing_basis": {"unit": "usage", "drivers": []}}]}),
+            httpx.Response(503, request=request)]
+        with patch.multiple(pricing, _price_cards={}, _prices_expire_at=0, _prices_loaded_at=0,
+                            _prices_checked_at=None, _prices_stale=False), \
+                patch.object(pricing.httpx, "AsyncClient", return_value=client), \
+                patch.object(pricing.asyncio, "sleep", new=AsyncMock()) as sleep:
+            first = json.loads((await main.laohu_model_prices()).body)
+            self.assertEqual(first["status"], "ready")
+            sleep.assert_awaited_once_with(2)
+            self.assertEqual(json.loads((await main.laohu_model_prices()).body), first)
+            self.assertEqual(client.get.await_count, 2)
+            cached = json.loads((await main.laohu_model_prices(refresh=True)).body)
+            self.assertEqual(cached["status"], "stale")
+            self.assertEqual(cached["models"], first["models"])
+            client.get.assert_called_with(str(request.url))
+            client.post.assert_not_called()
 
     def test_settled_usage_uses_actual_amount_and_never_token_usage(self):
         from canvas_pricing import settled_usage
