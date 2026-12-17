@@ -195,7 +195,7 @@ const laohuPriceFeed = CanvasCost.createPriceFeed(()=>{
     document.querySelectorAll('[data-laohu-rate]').forEach(el=>{
         el.textContent=laohuPriceFeed.describe(el.dataset.laohuRate,window.StudioI18n?.lang?.());
         const button=el.closest('button');
-        if(button)button.setAttribute('aria-label',button.querySelector('.capability-picker-option-label').textContent+' · '+el.textContent);
+        if(button)button.setAttribute('aria-description',el.textContent);
     });
     syncRunCostLabels();
     if(smartPriceComparisonPanel?.classList.contains('open'))renderPriceComparisonTable();
@@ -6168,7 +6168,7 @@ function renderCapabilityPickerOption(stage, value, label, searchText, active=fa
     const rateMarkup=rate?`<small class="capability-picker-rate" data-laohu-rate="${escapeAttr(data.model)}">${escapeHtml(rate)}</small>`:'';
     const preferenceId=data.preferenceId||value;
     const preferenceHandle=data.preferenceScope?renderPreferenceHandle(data.preferenceScope,preferenceId):'';
-    return `<button type="button" class="capability-picker-option ${active ? 'active' : ''}" data-capability-picker-option data-preference-id="${escapeAttr(preferenceId)}" data-capability-picker-search-text="${escapeAttr(searchText)}" ${attributes} ${exactSelectionAttrs} aria-label="${escapeAttr(rate?label+' · '+rate:label)}">${preferenceHandle}<span class="capability-picker-option-main"><span class="capability-picker-option-label">${escapeHtml(label)}</span>${rateMarkup}</span>${badgeMarkup}</button>`;
+    return `<button type="button" class="capability-picker-option ${active ? 'active' : ''}" data-capability-picker-option data-preference-id="${escapeAttr(preferenceId)}" data-capability-picker-search-text="${escapeAttr(searchText)}" ${attributes} ${exactSelectionAttrs} aria-label="${escapeAttr(label)}"${rate?` aria-description="${escapeAttr(rate)}"`:''}>${preferenceHandle}<span class="capability-picker-option-main"><span class="capability-picker-option-label">${escapeHtml(label)}</span>${rateMarkup}</span>${badgeMarkup}</button>`;
 }
 function renderCapabilityPickerStage(stage, index, label, options, emptyText, orderInfo=null){
     return `<section class="capability-picker-stage capability-picker-stage-${escapeAttr(stage)}" data-capability-picker-stage="${escapeAttr(stage)}">

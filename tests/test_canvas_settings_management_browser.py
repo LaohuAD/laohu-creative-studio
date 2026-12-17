@@ -1315,6 +1315,11 @@ class CanvasSettingsManagementBrowserTests(unittest.TestCase):
             return {families,modes,selected,filtered:['family','platform','variant'].map(labels)};
         })()""")
         self.assertEqual(result["families"].count("MAI Image"), 1)
+        self.assertTrue(self.evaluate("""(() => {
+            const option = dynamicParams.querySelector('button[data-capability-picker-stage=variant]:not([hidden])');
+            const rate = option.querySelector('[data-laohu-rate]').textContent;
+            return !!rate && option.getAttribute('aria-description') === rate;
+        })()"""))
         self.assertCountEqual(result["modes"], ["2.6", "2.6 Flash", "2.7", "2.7 Flash"])
         self.assertEqual(result["selected"], ids["mai-image-2-6-flash"])
         self.assertEqual(result["filtered"], [["MAI Image"], ["laohu"], ["2.7 Flash"]])
