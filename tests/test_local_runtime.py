@@ -244,6 +244,25 @@ finally:
         browser.assert_called_once()
         self.assertEqual(list((self.root / 'cache/runtime/restarts').glob('*.json')), [])
 
+    def test_cold_install_checks_new_version_and_existing_server_never_installs(self):
+        import canvas_update
+        (self.root/'VERSION').write_text('2.0')
+        child = Mock()
+        child.poll.side_effect = [None, 0]
+        with patch.object(canvas_update,'install_pending',return_value=True) as apply, \
+                patch.object(canvas_update,'finish') as finish, \
+                patch.object(self.runtime,'port_open',return_value=False), \
+                patch.object(self.runtime,'canvas_ready',side_effect=[True,False,True]) as ready, \
+                patch.object(self.runtime,'environment_python',return_value=Path(sys.executable)), \
+                patch.object(self.runtime.subprocess,'Popen',return_value=child), \
+                patch.object(self.runtime,'stop_owned_process'):
+            self.assertEqual(self.runtime.launch(self.root,open_browser=False),0)
+            apply.assert_not_called()
+            self.assertEqual(self.runtime.launch(self.root,open_browser=False),0)
+            apply.assert_called_once_with(self.root)
+            ready.assert_called_with(expected_version='2.0')
+            finish.assert_called_once_with(self.root)
+
     def test_real_upgrade_start_failure_restores_old_service(self):
         import canvas_update
         from test_canvas_update import package

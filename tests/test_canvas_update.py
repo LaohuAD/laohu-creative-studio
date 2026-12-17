@@ -75,6 +75,117 @@ class UpgradeTests(unittest.TestCase):
         updater.write_state(job/'prepared.json',{'python':sys.executable,'python_version':'3.14.5','new_environment':False})
         return job
 
+    def test_background_download_then_cold_start_and_restore(self):
+        manifest, body = package()
+        def prepare(root, job):
+            updater.write_state(job/'prepared.json', {'python':sys.executable,
+                'python_version':'3.14.5','new_environment':False})
+        with patch.object(updater, 'fetch_bytes', return_value=body) as fetch, \
+                patch.object(updater, 'prepare_job', side_effect=prepare) as probe:
+            for _ in range(2):
+                updater.download_automatic(self.root, manifest)
+            fetch.assert_called_once_with(updater.package_url(manifest), updater.MAX_PACKAGE_BYTES)
+            self.assertEqual(updater.auto_status(self.root)['status'], 'ready')
+            self.assertEqual((self.root/'main.py').read_text(), 'OLD')
+            probe.assert_not_called()
+            tasks = self.root/'data/indexes/canvas_tasks.json'
+            updater.write_state(tasks, {'items':[{'status':'running'}]})
+            self.assertFalse(updater.install_pending(self.root))
+            probe.assert_not_called()
+            updater.write_state(tasks, {'items':[]})
+            fetch.side_effect = TimeoutError()
+            self.assertFalse(updater.install_pending(self.root))
+            self.assertEqual(updater.auto_status(self.root)['status'], 'ready')
+            fetch.side_effect = None
+            fetch.return_value = json.dumps(manifest).encode()
+            self.assertTrue(updater.install_pending(self.root))
+            probe.assert_called_once()
+            self.assertEqual((self.root/'VERSION').read_text(), '2.0')
+            self.assertTrue(updater.recover(self.root))
+            self.assertEqual((self.root/'VERSION').read_text(), '1.0')
+            self.assertEqual((self.root/'API/.env').read_text(), 'KEY')
+            self.assertEqual((self.root/'assets/output/keep.png').read_text(), 'MEDIA')
+            updater.download_automatic(self.root, manifest)
+            self.assertEqual(fetch.call_count, 3, 'Do not retry a rolled-back release')
+
+    def test_automatic_updates_opt_out_and_git_protection(self):
+        manifest, body = package()
+        with patch.object(updater, 'fetch_bytes', return_value=body) as fetch:
+            updater.download_automatic(self.root, manifest)
+            updater.set_auto_enabled(self.root, False)
+            self.assertFalse(updater.auto_enabled(self.root))
+            self.assertFalse((updater._auto_dir(self.root)/'update.zip').exists())
+            self.assertFalse(updater.install_pending(self.root))
+            updater.download_automatic(self.root, manifest)
+            updater.set_auto_enabled(self.root, True)
+            (self.root/'.git').touch()
+            updater.download_automatic(self.root, manifest)
+            self.assertFalse(updater.auto_status(self.root)['enabled'])
+            self.assertEqual(fetch.call_count, 1)
+
+    def test_auto_download_disabled_during_transfer_cannot_rearm(self):
+        manifest, body = package()
+        def stop(*args):
+            updater.set_auto_enabled(self.root, False)
+            return body
+        with patch.object(updater, 'fetch_bytes', side_effect=stop):
+            updater.download_automatic(self.root, manifest)
+        self.assertFalse((updater._auto_dir(self.root)/'pending.json').exists())
+
+    def test_automatic_download_rechecks_archive_before_preparing(self):
+        manifest, body = package()
+        with patch.object(updater, 'fetch_bytes', return_value=body):
+            updater.download_automatic(self.root, manifest)
+        (updater._auto_dir(self.root)/'update.zip').write_bytes(body+b'bad')
+        with patch.object(updater, 'prepare_job') as prepare, \
+                patch.object(updater,'fetch_bytes',return_value=json.dumps(manifest).encode()):
+            self.assertFalse(updater.install_pending(self.root))
+            prepare.assert_not_called()
+        self.assertEqual((self.root/'main.py').read_text(), 'OLD')
+        self.assertFalse(updater.install_pending(self.root))
+
+    def test_withdrawn_release_is_not_installed(self):
+        manifest, body = package()
+        with patch.object(updater,'fetch_bytes',side_effect=[body, json.dumps({**manifest,'version':'1.0'}).encode()]), \
+                patch.object(updater,'prepare_job') as prepare:
+            updater.download_automatic(self.root, manifest)
+            self.assertFalse(updater.install_pending(self.root))
+            prepare.assert_not_called()
+            self.assertFalse((updater._auto_dir(self.root)/'pending.json').exists())
+
+    def test_update_routes_only_stage_official_archives_for_managed_installs(self):
+        import main
+        from fastapi.testclient import TestClient
+        manifest, body = package()
+        client = TestClient(main.app)
+        with patch.object(main,'BASE_DIR',str(self.root)), patch.dict(os.environ,
+                INFINITE_CANVAS_RESTART_FILE='test',INFINITE_CANVAS_UPDATER_PROTOCOL='1'), \
+                patch.object(main,'fetch_r2_manifest',return_value=manifest) as official, \
+                patch.object(updater,'fetch_bytes',return_value=body) as fetch:
+            self.assertTrue(client.get('/api/auto-update').json()['enabled'])
+            self.assertEqual(client.put('/api/auto-update',json={'enabled':'false'}).status_code,422)
+            self.assertFalse(client.put('/api/auto-update',json={'enabled':False}).json()['enabled'])
+            client.post('/api/auto-update/download')
+            official.assert_not_called()
+            self.assertTrue(client.put('/api/auto-update',json={'enabled':True}).json()['enabled'])
+            real = client.post('/api/auto-update/download', json={'url':'https://example.invalid/unsafe'})
+            self.assertEqual(real.json()['status'],'ready')
+            fetch.assert_called_once_with(updater.package_url(manifest), updater.MAX_PACKAGE_BYTES)
+            self.assertEqual((self.root/'main.py').read_text(), 'OLD')
+            os.environ.pop('INFINITE_CANVAS_RESTART_FILE')
+            self.assertFalse(client.get('/api/auto-update').json()['supported'])
+            self.assertEqual(client.put('/api/auto-update',json={'enabled':True}).status_code,409)
+
+    def test_public_release_must_match_what_the_client_can_download(self):
+        from tools import publish_r2
+        manifest, body = package()
+        with patch.object(publish_r2,'fetch_bytes',side_effect=[body,json.dumps(manifest).encode()]):
+            publish_r2.verify_public(manifest,latest=False)
+            publish_r2.verify_public(manifest,latest=True)
+        with patch.object(publish_r2.time,'sleep'), patch.object(publish_r2,'fetch_bytes',
+                return_value=b'{"version":"1.0"}'), self.assertRaises(RuntimeError):
+            publish_r2.verify_public(manifest,latest=True)
+
     def test_full_apply_and_recovery_preserve_original_data_media_and_keys(self):
         job=self.job();updater.apply_job(self.root,job)
         self.assertEqual((self.root/'VERSION').read_text(),'2.0')

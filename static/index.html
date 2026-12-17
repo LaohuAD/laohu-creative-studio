@@ -662,7 +662,7 @@
             transition: max-height .28s var(--fluid-ease), opacity .18s ease;
         }
         .settings-fold-group:not(.is-collapsed) {
-            max-height: 126px;
+            max-height: 170px;
             opacity: 1;
             pointer-events: auto;
         }
@@ -800,7 +800,7 @@
                 gap: 5px;
             }
             .settings-fold-group:not(.is-collapsed) {
-                max-height: 105px;
+                max-height: 140px;
             }
             .side-pill {
                 height:30px;
@@ -837,7 +837,7 @@
                 gap: 4px;
             }
             .settings-fold-group:not(.is-collapsed) {
-                max-height: 102px;
+                max-height: 136px;
             }
             .side-pill {
                 height:30px;
@@ -847,6 +847,11 @@
             .side-pill svg { width:15px; height:15px; }
             .project-version-badge { width:38px; min-height:16px; font-size:8px; }
             .update-now-btn.show { width:46px; min-height:22px; font-size:8px; }
+        }
+
+        @media (max-height: 480px) {
+            .sidebar .side-actions, .settings-fold-group { gap:2px; }
+            .sidebar .side-actions .side-pill { height:26px; flex-basis:26px; min-height:26px; }
         }
 
         .studio-modal[hidden] {
@@ -972,6 +977,9 @@
 
         /* 更新弹窗：双卡片需要更宽的面板，避免左右布局被裁剪 */
         #project-update-modal .studio-modal-panel { width:min(880px, 100%); max-height:min(840px, calc(100vh - 48px)); }
+        .auto-update-option { display:flex; align-items:flex-start; gap:10px; margin:12px 0; font-size:13px; cursor:pointer; }
+        .auto-update-option input { width:16px; height:16px; flex:none; margin:2px 0; accent-color:var(--studio-accent); }
+        .auto-update-option small { display:block; font-size:12px; line-height:1.55; margin-top:3px; opacity:.82; }
         .update-notes-box { margin:2px 0 14px; padding:12px; border:1px solid #e5e7eb; border-radius:8px; background:#fbfdff; }
         .update-notes-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; }
         .update-notes-head strong { font-size:12px; color:#111827; font-weight:950; }
@@ -1387,6 +1395,12 @@
                         </svg>
                         <span class="side-pill-text" data-i18n="common.apiSettings">API 设置</span>
                     </button>
+                    <button class="side-pill" onclick="openProjectUpdateModal()" type="button" title="软件更新" data-i18n-title="common.softwareUpdate">
+                        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
+                        </svg>
+                        <span class="side-pill-text" data-i18n="common.softwareUpdate">软件更新</span>
+                    </button>
                     <button class="side-pill" onclick="toggleTheme()" id="theme-toggle-btn" type="button" title="主题" data-i18n-title="common.theme" aria-controls="studioThemePanel" aria-expanded="false">
                         <svg id="icon-moon" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
@@ -1497,6 +1511,11 @@
                 </button>
             </div>
             <div class="studio-modal-body">
+                <label class="auto-update-option">
+                    <input id="auto-update-toggle" type="checkbox" disabled aria-describedby="auto-update-status">
+                    <span><strong id="auto-update-title">自动更新</strong>
+                        <small id="auto-update-status" role="status"></small></span>
+                </label>
                 <p id="project-update-copy" class="studio-modal-copy"></p>
                 <div id="project-update-notes" class="update-notes-box" hidden>
                     <div class="update-notes-head">
@@ -1985,6 +2004,7 @@
                 sidebar.addEventListener('mouseleave', () => sidebar.classList.remove('is-collapsing'));
             }
             checkForUpdates();
+            setInterval(() => { if(!projectUpdateRunning) checkForUpdates(); }, 6 * 60 * 60 * 1000);
         });
 
         // sync theme when iframe loads
@@ -2270,6 +2290,7 @@
         }
 
         function refreshProjectUpdateModalText() {
+            renderAutomaticUpdate();
             document.getElementById('r2-update-title').textContent = updateUiText('老胡更新服务 · Cloudflare', 'Laohu updates · Cloudflare');
             document.getElementById('r2-update-description').textContent = updateUiText('完整发布包，下载后校验，再备份安装。', 'Complete release package. Verified and backed up before installation.');
             const gitBtn = document.getElementById('github-entry-btn');
@@ -2278,7 +2299,7 @@
             const sourceName = updateSourceLabel();
             const title = remoteVersion
                 ? updateUiText(`更新到 ${versionLabel(remoteVersion)}`, `Update to ${versionLabel(remoteVersion)}`)
-                : updateUiText('一键更新', 'One-click update');
+                : updateUiText('软件更新', 'Software updates');
             const titleEl = document.getElementById('project-update-title');
             const copyEl = document.getElementById('project-update-copy');
             const testText = document.getElementById('connectivity-test-text');
@@ -2303,13 +2324,18 @@
                     }
                 }
             });
-            if(copyEl) copyEl.textContent = updateUiText(
+            const installButton = document.getElementById('project-update-confirm-btn');
+            if(installButton) installButton.disabled = projectUpdateRunning;
+            if(copyEl) copyEl.textContent = !remoteVersion ? updateUiText(
+                '当前版本 '+versionLabel(localVersion)+'。自动更新只使用通过校验的正式发布包。', 'Current version '+versionLabel(localVersion)+'. Only verified official releases install automatically.'
+            ) : updateUiText(
                 `将从 ${sourceName} 更新程序、界面和模型能力档案，不覆盖用户密钥、配置或素材。先备份，再安装并重启。当前 ${versionLabel(localVersion)}，最新 ${versionLabel(remoteVersion || localVersion)}。`,
                 `Updates program files, UI and model capabilities from ${sourceName}, preserving your keys, settings and media. Backs up before installation and restart. Current ${versionLabel(localVersion)}, latest ${versionLabel(remoteVersion || localVersion)}.`
             );
             if(testText) testText.textContent = updateConnectivityResult ? updateUiText('重新测试', 'Retest') : updateUiText('测试连通性', 'Test connectivity');
-            if(cancelText) cancelText.textContent = updateUiText('取消', 'Cancel');
-            if(confirmText && !projectUpdateRunning) confirmText.textContent = updateUiText('开始更新', 'Start update');
+            if(cancelText) cancelText.textContent = updateUiText('关闭', 'Close');
+            if(confirmText && !projectUpdateRunning) confirmText.textContent = !remoteVersion && updateSource==='r2'
+                ? updateUiText('检查更新','Check for updates') : updateUiText('开始更新', 'Start update');
             if(closeBtn) {
                 closeBtn.title = updateUiText('关闭', 'Close');
                 closeBtn.setAttribute('aria-label', closeBtn.title);
@@ -2356,7 +2382,61 @@
             renderConnectivityList(updateConnectivityResult?.results || []);
         }
 
+        let automaticState = null, automaticRequest = 0;
+        const automaticToggle = document.getElementById('auto-update-toggle');
+        function renderAutomaticUpdate(){
+            const t = updateUiText, state = automaticState;
+            document.getElementById('auto-update-title').textContent = t('自动更新','Automatic updates');
+            automaticToggle.disabled = !state?.supported;
+            automaticToggle.checked = !!state?.enabled;
+            let description = t('正在读取设置…','Loading preferences…');
+            if(state){
+                if(!state.supported) description = t('自动更新适用于通过启动脚本运行的普通安装版。开发目录请使用 Git 更新。','Automatic updates require a launcher-managed installation. Use Git in a developer checkout.');
+                else if(!state.enabled) description = t('只提示新版本，下载和安装由你确认。','Notify only. You choose when to download and install.');
+                else if(state.downloading) description = t('正在后台下载并校验，当前工作不会中断。','Downloading and verifying in the background.');
+                else if(state.status==='ready') description = t('已下载','Downloaded')+' v'+state.version+t('。下次启动服务时自动安装，关闭此选项可取消。',' · Installs on next launch. Turn this off to cancel.');
+                else if(state.status==='rolled_back') description = t('新版启动失败，已恢复旧版。此版本不会自动重试。','Startup failed. The previous version was restored. This release will not be retried automatically.');
+                else if(state.status==='install_failed') description = t('安装未完成，已保留原版本。可检查启动日志后手动更新。','Installation failed. Check the launcher log before updating manually.');
+                else if(state.status==='download_failed') description = t('下载或校验失败，稍后会重试。','Download or verification failed. Will retry later.');
+                else description = t('后台下载正式版，下次启动服务时安装。不会打断当前创作。','Download official releases in the background and install on next launch.');
+            }
+            document.getElementById('auto-update-status').textContent = description;
+        }
+        async function automaticUpdateRequest(method='GET', enabled){
+            const seq = ++automaticRequest;
+            const saving = method==='PUT';
+            if(saving) automaticToggle.disabled = true;
+            if(method==='POST' && automaticState){
+                automaticState.downloading = true;
+                renderAutomaticUpdate();
+            }
+            try {
+                const res = await fetch('/api/auto-update'+(method==='POST'?'/download':''), {
+                    method, cache:'no-store', ...(saving ? {headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled})} : {})
+                });
+                if(!res.ok) throw Error();
+                const state = await res.json();
+                if(seq!==automaticRequest) return;
+                automaticState = state;
+                renderAutomaticUpdate();
+                if(state.downloading) setTimeout(()=>{ if(seq===automaticRequest) automaticUpdateRequest(); },3000);
+                return state;
+            } catch {
+                if(seq!==automaticRequest) return;
+                if(automaticState) automaticState.downloading=false;
+                renderAutomaticUpdate();
+                document.getElementById('auto-update-status').textContent = method==='POST'
+                    ? updateUiText('下载或校验未完成，稍后会重试。','Download or verification failed. Will retry later.')
+                    : updateUiText('无法读取或保存设置，请重新打开软件更新。','Unable to load or save settings. Reopen Updates to retry.');
+            }
+        }
+        automaticToggle.addEventListener('change', async ()=>{
+            const state = await automaticUpdateRequest('PUT',automaticToggle.checked);
+            if(state?.enabled) checkForUpdates();
+        });
+
         function openProjectUpdateModal() {
+            automaticUpdateRequest();
             const modal = document.getElementById('project-update-modal');
             if(!modal) return;
             updateConnectivityResult = null;
@@ -2514,6 +2594,13 @@
         }
 
         async function confirmProjectUpdate() {
+            if(projectUpdateRunning) return;
+            if(updateSource==='r2' && !document.getElementById('github-entry-btn')?.dataset.remoteVersion){
+                const button=document.getElementById('project-update-confirm-btn');
+                button.disabled=true;
+                try { await checkForUpdates(true); } finally { button.disabled=false; }
+                return;
+            }
             const isEn = window.StudioI18n?.lang?.() === 'en';
             const btn = document.getElementById('update-now-btn');
             const text = document.getElementById('update-now-text');
@@ -2685,9 +2772,23 @@
                 }
                 const hasUpdate = !!(current && best?.version && compareVersions(best.version, current) > 0);
                 if(hasUpdate) {
+                    showUpdateNotice(current, best.version);
                     setUpdateSource(best.source);
                     setProjectUpdateNotes(best.update_notes || null);
-                    showUpdateNotice(current, best.version);
+                    if(best.source==='r2'){
+                        const state = await automaticUpdateRequest();
+                        if(state?.enabled && !state.downloading && !(state.version===best.version &&
+                             ['ready','install_failed','rolled_back'].includes(state.status))) {
+                            void automaticUpdateRequest('POST');
+                        }
+                    }
+                } else if(reachable) {
+                    const gitBtn=document.getElementById('github-entry-btn');
+                    gitBtn?.classList.remove('update-available');
+                    if(gitBtn) delete gitBtn.dataset.remoteVersion;
+                    document.getElementById('update-now-btn')?.classList.remove('show');
+                    setProjectUpdateNotes(null);
+                    refreshProjectUpdateModalText();
                 }
                 if(manual) {
                     if(hasUpdate) {

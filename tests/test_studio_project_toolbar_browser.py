@@ -278,6 +278,51 @@ class StudioProjectToolbarBrowserTests(unittest.TestCase):
         move(900)
         self.assertEqual(snapshot(), compact)
 
+    def test_auto_update_prepares_only_official_releases_without_restarting(self):
+        browser = self.browser
+        setup = browser.cdp("Page.addScriptToEvaluateOnNewDocument", {"source": """
+            const realFetch=window.fetch;
+            window.updateTest={enabled:true, downloads:0, restarts:0, source:'r2'};
+            window.fetch=async (path,opts={})=>{
+                const state=window.updateTest;
+                if(path==='/api/app-info')return Response.json({version:'1.0'});
+                if(path==='/api/check-update')return Response.json({current:'1.0',reachable:true,
+                    latest:{source:state.source,version:'2.0'}});
+                if(path==='/api/auto-update/download')state.downloads++;
+                if(path==='/api/auto-update'||path==='/api/auto-update/download'){
+                    if(opts.method==='PUT')state.enabled=JSON.parse(opts.body).enabled;
+                    return Response.json({supported:true,enabled:state.enabled,version:'2.0',
+                        status:state.enabled&&state.downloads?'ready':'idle'});
+                }
+                if(path==='/api/update-from-github'){state.restarts++;return Response.error();}
+                return realFetch(path,opts);
+            };
+        """})
+        try:
+            browser.navigate("shell", "light", 980)
+            result = browser.evaluate("""(async()=>{
+                const el=id=>document.getElementById(id);
+                const wait=async f=>{for(let n=0;n<100&&!f();n++)await new Promise(r=>setTimeout(r,25));};
+                await wait(()=>updateTest.downloads===1);
+                const quiet=el('project-update-modal').hidden;
+                document.querySelector('#settings-fold-group [data-i18n-title="common.softwareUpdate"]').click();
+                await wait(()=>el('auto-update-status').textContent.includes('2.0'));
+                const ready=el('auto-update-status').textContent.includes('2.0')&&el('auto-update-toggle').checked;
+                el('auto-update-toggle').click();
+                await wait(()=>!updateTest.enabled && !el('auto-update-toggle').disabled);
+                const disabled=!el('auto-update-toggle').checked;
+                await checkForUpdates();
+                updateTest.source='github';
+                el('auto-update-toggle').click();
+                await wait(()=>updateTest.enabled && updateSource==='github');
+                await checkForUpdates();
+                return {quiet,ready,disabled,...updateTest};
+            })()""")
+            self.assertEqual(result,dict(quiet=True,ready=True,disabled=True,enabled=True,
+                                         source='github',downloads=1,restarts=0))
+        finally:
+            browser.cdp("Page.removeScriptToEvaluateOnNewDocument", setup)
+
     def test_short_sidebar_keeps_social_links_visible_and_reachable(self):
         browser = self.browser
         browser.navigate("shell", "light", 980, theme_id="lamplit-bindery")

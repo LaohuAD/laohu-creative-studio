@@ -36,7 +36,7 @@ function press(el, on) {
 }
 
 export function createInspector({groups, stage, L, controls, project, report, defaults}) {
-    let view = 'realtime', lastFrame, lastRefresh = 0, start = 0, frames = 0, blinkStart = -1;
+    let view = 'realtime', lastRender, lastRefresh = 0, start = 0, frames = 0, blinkStart = -1;
     let parts;
     const options = {};
     const layers = createLayers({stage,L,options,node,button,press,$});
@@ -183,17 +183,22 @@ export function createInspector({groups, stage, L, controls, project, report, de
     };
     let feedback;
     $('copyParams').onclick = async () => {
-        if (!lastFrame) return;
-        const live = {};
-        for (const key of slides.keys()) live[key] = Number(lastFrame.params[key].toFixed(3));
-        const snapshot = {project_id:project().id, revision:project().revision, settings:controls(), live};
-        if (view === 'layers') {
-            snapshot.selected_layer_id = layers.selectedId;
-            snapshot.inspection_angle = layers.angle;
-            snapshot.layers = layers.snapshot();
-            snapshot.landmark_changes = layers.pivotChanges();
-        }
+        if (!lastRender) return;
         try {
+            // Render the current inspection state at the last real frame time.
+            // Keep this synchronous so clipboard user activation is retained.
+            const {t,values} = lastRender;
+            const {frame} = render(t,{...values,overrides:controls().overrides});
+            if (!frame) return;
+            const live = {};
+            for (const key of slides.keys()) live[key] = Number(frame.params[key].toFixed(3));
+            const snapshot = {project_id:project().id, revision:project().revision, settings:controls(), live};
+            if (view === 'layers') {
+                snapshot.selected_layer_id = layers.selectedId;
+                snapshot.inspection_angle = layers.angle;
+                snapshot.layers = layers.snapshot();
+                snapshot.landmark_changes = layers.pivotChanges();
+            }
             await navigator.clipboard.writeText(L('角色预览快照。live 是当前帧，仅调整我指定的项。','Preview snapshot. Only adjust requested values. live is one frame.') + '\n' + JSON.stringify(snapshot,null,2));
             $('copyParams').textContent = L('已复制','Copied');
             clearTimeout(feedback);
@@ -204,7 +209,6 @@ export function createInspector({groups, stage, L, controls, project, report, de
         if (!frame) return;
         for (const [key,item] of Object.entries(shortcuts)) press(item,options[key]);
         press($('hair'),!$('inspector').hidden && layers.hairActive);
-        lastFrame = frame;
         if (!start) start = ms;
         frames++;
         if (ms-start >= 800) {
@@ -238,6 +242,23 @@ export function createInspector({groups, stage, L, controls, project, report, de
         rate.textContent = controls().blinkRate.toFixed(2) + '×';
         frequency.value = controls().blinkRate;
     }
+    function render(t,values) {
+        const trial = view === 'layers' && !$('inspector').hidden;
+        if (trial && layers.checkingPivots) {
+            const {zoom,panX,panY} = values;
+            const neutral = {zoom,panX,panY,sway:false,breathing:false,autoBlink:false,physics:false};
+            layers.positionPivots(neutral);
+            const frame = stage.render(t,neutral,layers.model);
+            if (frame) lastRender = {t,values};
+            return {frame};
+        }
+        const angle = trial && layers.angle;
+        const input = {...values,...options};
+        if (angle) input.overrides = {...values.overrides,...angle};
+        const frame = stage.render(t,input,trial ? layers.model : stage.model);
+        if (frame) lastRender = {t,values};
+        return {frame, sample:angle ? null : frame?.params};
+    }
     return {
         update,
         sync() {
@@ -262,20 +283,7 @@ export function createInspector({groups, stage, L, controls, project, report, de
             layers.leave();
             for (const key in inspection) delete options[key];
         },
-        render(t,values) {
-            const trial = view === 'layers' && !$('inspector').hidden;
-            if (trial && layers.checkingPivots) {
-                const {zoom,panX,panY} = values;
-                const neutral = {zoom,panX,panY,sway:false,breathing:false,autoBlink:false,physics:false};
-                layers.positionPivots(neutral);
-                return {frame:stage.render(t,neutral,layers.model)};
-            }
-            const angle = trial && layers.angle;
-            const input = {...values,...options};
-            if (angle) input.overrides = {...values.overrides,...angle};
-            const frame = stage.render(t,input,trial ? layers.model : stage.model);
-            return {frame, sample:angle ? null : frame?.params};
-        },
+        render,
         blink(ms) {
             const elapsed = ms-blinkStart;
             if (blinkStart >= 0 && elapsed < 220) return Math.sin(Math.PI * Math.max(0,elapsed)/220);
