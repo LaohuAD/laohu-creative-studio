@@ -12,6 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from static.release_update import allowed_file, validate_package
+from canvas_update import PUBLIC_ROOT, LATEST_URL, MAX_PACKAGE_BYTES, fetch_bytes, package_url
 from tools.check_regression import module_boundary_errors
 
 
@@ -60,13 +61,32 @@ def build(root, output):
     return manifest
 
 
+def verify_public(manifest, *, latest):
+    """Use the same public addresses and checks as an installed client."""
+    for delay in (0, 2, 5):
+        if delay:
+            time.sleep(delay)
+        try:
+            if latest:
+                public = json.loads(fetch_bytes(LATEST_URL, 4 * 1024 * 1024))
+                if any(public.get(k) != manifest.get(k) for k in
+                       ('schema_version','version','commit','bytes','sha256','files','update_notes')):
+                    raise ValueError('公开更新清单与本次发布不一致')
+            else:
+                validate_package(fetch_bytes(package_url(manifest), MAX_PACKAGE_BYTES), manifest)
+            return
+        except (ValueError, OSError, zipfile.BadZipFile) as exc:
+            if delay == 5:
+                raise RuntimeError('客户端公开地址验证失败，请核对正式发布渠道') from exc
+
+
 def publish(output, manifest):
     import boto3
     from botocore.exceptions import ClientError
     bucket = os.environ["R2_BUCKET"]
     base = os.environ["R2_PUBLIC_URL"].rstrip("/")
-    if not base.startswith("https://"):
-        raise ValueError("R2_PUBLIC_URL 必须是 HTTPS 地址")
+    if base != PUBLIC_ROOT:
+        raise ValueError("R2_PUBLIC_URL 与客户端正式下载地址不一致")
     client = boto3.client("s3", endpoint_url=os.environ["R2_ENDPOINT"], region_name="auto")
     def read(key):
         try:
@@ -77,10 +97,14 @@ def publish(output, manifest):
             raise
     latest_key = PREFIX + "latest.json"
     old = read(latest_key)
+    if old and tuple(map(int, old["version"].split("."))) > tuple(map(int, manifest["version"].split("."))):
+        raise ValueError("正式渠道已有更高版本，禁止旧任务回退发布")
     if old and old["version"] == manifest["version"]:
         if old.get("commit") != manifest["commit"]:
             raise ValueError("相同版本号对应不同提交，请先更新 VERSION")
-        print("该版本已经发布，无需重复上传")
+        verify_public(old, latest=False)
+        verify_public(old, latest=True)
+        print("该版本已经发布，公开清单及更新包校验通过")
         return
     existing = read(PREFIX + manifest["version"] + "/manifest.json")
     if existing and existing.get("commit") != manifest["commit"]:
@@ -89,8 +113,10 @@ def publish(output, manifest):
     manifest.update({"url": base + "/" + manifest["package"], "published_at": int(time.time()), "previous_version": old["version"] if old else None})
     body = json.dumps(manifest, ensure_ascii=False).encode()
     client.put_object(Bucket=bucket, Key=PREFIX + manifest["version"] + "/manifest.json", Body=body, ContentType="application/json")
+    verify_public(manifest, latest=False)
     # 最后发布入口，客户端不会发现尚未传完的更新包。
     client.put_object(Bucket=bucket, Key=latest_key, Body=body, ContentType="application/json", CacheControl="no-store")
+    verify_public(manifest, latest=True)
     keep = {manifest["version"], manifest["previous_version"]}
     cutoff = time.time() - 7 * 86400
     for page in client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=PREFIX):

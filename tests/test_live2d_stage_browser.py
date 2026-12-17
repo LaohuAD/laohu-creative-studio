@@ -245,7 +245,11 @@ class Live2DStageBrowserTests(unittest.TestCase):
             })()"""))
             checks = browser.evaluate("""(async () => {
               const el = id => document.getElementById(id);
-              const tick = () => new Promise(done => setTimeout(done,125));
+              const until = async ready => {
+                const end = performance.now()+4000;
+                while (!ready() && performance.now()<end) await new Promise(done=>setTimeout(done,25));
+                return ready();
+              };
               const audio = new AudioContext();
               const stream = audio.createMediaStreamDestination().stream;
               const requests = [];
@@ -259,7 +263,7 @@ class Live2DStageBrowserTests(unittest.TestCase):
                  bounds(el('camera')).bottom <= bounds(el('mic')).top;
               const standby = el('facePanel').contains(el('mic')) && requests.length === 0;
               el('mic').click();
-              await tick();
+              await until(()=>el('mic').getAttribute('aria-pressed')==='true');
               const mic = requests.length === 1 && requests[0].audio && !requests[0].video &&
                   el('mic').getAttribute('aria-pressed') === 'true';
               el('parameters').click();
@@ -267,12 +271,10 @@ class Live2DStageBrowserTests(unittest.TestCase):
               const slider = el('rig-angleX');
               slider.value = -18.6;
               slider.dispatchEvent(new Event('input'));
-              await tick();
-              const pinned = slider.previousElementSibling.textContent.includes('-18.6°');
+              const pinned = await until(()=>slider.previousElementSibling.textContent.includes('-18.6°'));
               const number = document.querySelectorAll('#inspector input[id^="rig-"]').length;
               slider.previousElementSibling.click();
-              await tick();
-              const released = Math.abs(slider.valueAsNumber) < 5;
+              const released = await until(()=>Math.abs(slider.valueAsNumber) < 5);
               document.querySelector('[data-view=layers]').click();
               const layers = el('layerCount').textContent === '3' && !el('layers').hidden;
               document.querySelector('[data-view=engine]').click();
@@ -288,51 +290,86 @@ class Live2DStageBrowserTests(unittest.TestCase):
               return {camera,standby,mic,parallel,pinned,number,released,layers,engine,returned,stopped,popup};
             })()""")
             self.assertEqual(checks["number"], 39)
-            self.assertTrue(all(checks.values()), checks)
+            for key, value in checks.items():
+                if key != "number":
+                    with self.subTest(check=key):
+                        self.assertTrue(value, checks)
             trials = browser.evaluate("""(async () => {
-              const el = id => document.getElementById(id);
-              const find = (parent,text) => Array.from(parent.querySelectorAll('button')).find(b=>b.textContent===text);
-              const tick = () => new Promise(done => setTimeout(done,120));
-              let snapshot;
-              Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{
-                snapshot=JSON.parse(value.slice(value.indexOf('{')));
-              }}});
-              el('demo').click();
-              el('backdrop').click();
-              const demo = !el('pose').querySelector('[value=wave]') && el('demo').getAttribute('aria-pressed')==='true' && el('stage').dataset.scene==='dark';
-              el('demo').click();
-              el('hair').click();
-              const filtered = el('layers').querySelectorAll('.part:not([hidden])').length===2;
-              const active = () => el('layers').querySelector('.layer-editor:not([hidden])');
-              const picker = active().querySelector('select');
-              picker.value='front_hair';
-              picker.dispatchEvent(new Event('change'));
-              find(active(),'左转').click();
-              find(active(),'→').click();
-              const mask = active().querySelectorAll('select')[1];
-              mask.value='body';
-              mask.dispatchEvent(new Event('change'));
-              find(active(),'反向蒙版').click();
-              find(active(),'下移').click();
-              await tick();
-              el('copyParams').click();
-              const part = snapshot.layers.find(p=>p.id==='front_hair');
-              const edited = part.keyformOffsets.left.offsetX===1 && part.clipBy==='body' && part.invertMask &&
-                part.zIndex<18 && snapshot.live.angleX===-30 && !('angleX' in snapshot.settings.overrides);
-              find(el('layers'),'检查支点').click();
-              await tick();
-              const pivot = document.querySelector('.pivot-markers button');
-              pivot.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft'}));
-              el('copyParams').click();
-              const marker = !!snapshot.landmark_changes.bustCenter;
-              el('resetParams').click();
-              el('copyParams').click();
-              const reset = !snapshot.layers.find(p=>p.id==='front_hair').keyformOffsets &&
-                 !Object.keys(snapshot.landmark_changes).length && document.querySelector('.pivot-markers').hidden;
-              el('parameters').click();
-              return {demo,filtered,edited,marker,reset};
+              const {Live2DStage} = await import('/static/live2d/stage.js');
+              const original = Live2DStage.prototype.render;
+              let draws = 0, drawn, snapshot;
+              Live2DStage.prototype.render = function(...args) {
+                const frame = original.apply(this,args);
+                const model = args[2], part = model?.parts.find(p=>p.id==='front_hair');
+                drawn = frame && {angleX:frame.params.angleX,angleY:frame.params.angleY,
+                  trial:!!model && model!==this.model,part:part && {
+                    offsetX:part.keyformOffsets?.left?.offsetX,clip:part.clipBy,
+                    invert:part.invertMask,z:part.zIndex}};
+                draws++;
+                return frame;
+              };
+              try {
+                const el = id => document.getElementById(id);
+                const find = (parent,text) => Array.from(parent.querySelectorAll('button')).find(b=>b.textContent===text);
+                Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{
+                  snapshot=JSON.parse(value.slice(value.indexOf('{')));
+                }}});
+                const copy = () => {
+                  const before=draws;
+                  snapshot=undefined;
+                  el('copyParams').click();
+                  return draws===before+1;
+                };
+                el('demo').click();
+                el('backdrop').click();
+                const demo = !el('pose').querySelector('[value=wave]') && el('demo').getAttribute('aria-pressed')==='true' && el('stage').dataset.scene==='dark';
+                el('demo').click();
+                el('hair').click();
+                const filtered = el('layers').querySelectorAll('.part:not([hidden])').length===2;
+                const active = () => el('layers').querySelector('.layer-editor:not([hidden])');
+                const picker = active().querySelector('select');
+                picker.value='front_hair';
+                picker.dispatchEvent(new Event('change'));
+                find(active(),'正面').click();
+                const frontRedrawn = copy();
+                const frontAngle = snapshot?.inspection_angle?.angleX===0 && snapshot?.live.angleX===0;
+                const frontFrame = drawn?.trial && drawn.angleX===snapshot?.live.angleX && drawn.angleY===snapshot?.live.angleY;
+                find(active(),'左转').click();
+                find(active(),'→').click();
+                const mask = active().querySelectorAll('select')[1];
+                mask.value='body';
+                mask.dispatchEvent(new Event('change'));
+                find(active(),'反向蒙版').click();
+                find(active(),'下移').click();
+                const leftRedrawn = copy();
+                const part = snapshot?.layers.find(p=>p.id==='front_hair');
+                const offset = part?.keyformOffsets?.left?.offsetX===1;
+                const clipping = part?.clipBy==='body' && part.invertMask;
+                const order = part?.zIndex<18;
+                const leftAngle = snapshot?.inspection_angle?.angleX===-30 && snapshot?.live.angleX===-30;
+                const leftFrame = drawn?.trial && drawn.angleX===snapshot?.live.angleX && drawn.angleY===snapshot?.live.angleY;
+                const renderedLayer = drawn?.part?.offsetX===1 && drawn.part.clip===part?.clipBy &&
+                  drawn.part.invert===part?.invertMask && drawn.part.z===part?.zIndex;
+                const unpinned = !('angleX' in (snapshot?.settings.overrides ?? {}));
+                find(el('layers'),'检查支点').click();
+                const pivot = document.querySelector('.pivot-markers button');
+                pivot.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft'}));
+                const pivotRedrawn = copy();
+                const marker = !!snapshot?.landmark_changes?.bustCenter;
+                el('resetParams').click();
+                const resetRedrawn = copy();
+                const reset = !snapshot?.layers.find(p=>p.id==='front_hair').keyformOffsets &&
+                   !Object.keys(snapshot?.landmark_changes ?? {}).length && document.querySelector('.pivot-markers').hidden;
+                el('parameters').click();
+                return {demo,filtered,frontRedrawn,frontAngle,frontFrame,leftRedrawn,offset,clipping,order,
+                  leftAngle,leftFrame,renderedLayer,unpinned,pivotRedrawn,marker,resetRedrawn,reset};
+              } finally {
+                Live2DStage.prototype.render = original;
+              }
             })()""")
-            self.assertTrue(all(trials.values()), trials)
+            for key, value in trials.items():
+                with self.subTest(check=key):
+                    self.assertTrue(value, trials)
         finally:
             browser.cdp("Page.removeScriptToEvaluateOnNewDocument", setup)
 

@@ -1,21 +1,21 @@
 {
-  "version": "2026.12.17",
-  "updated_at": "2026-12-17T11:25:16+08:00",
+  "version": "2026.12.17.1",
+  "updated_at": "2026-12-17T15:25:23+08:00",
   "items": [
     {
-      "type": "improvement",
-      "text": "在模型小屋的模型列表、运行模式和价格对比中查看单价、计费单位和适用条件。选择图片模型时可直接查看该模型的报价。",
-      "text_en": "See rates, billing units and conditions in the Laohu model list, mode picker and price comparison. Image pricing now follows the selected model."
+      "type": "feature",
+      "text": "普通安装版可在「设置 → 软件更新」关闭自动更新。默认后台下载正式版，下次启动服务时安装。旧版用户请先点击左下角更新按钮，确认本次安装。",
+      "text_en": "Confirm this update once from the sidebar. Standard installations then download official releases in the background and install on next launch. Turn this off in Settings → Updates."
     },
     {
       "type": "improvement",
-      "text": "区分公开单价、历史参考价和按实际用量结算的模型。缺少报价时可重查价目或打开平台价格页核对。",
-      "text_en": "Distinguish published rates, historical estimates and usage-based billing. Refresh missing rates or check the provider’s pricing page."
+      "text": "模型小屋在模型列表、运行模式和价格对比中展示单价、计费单位和适用条件，并区分历史参考和实际用量。",
+      "text_en": "See published rates, units, billing conditions and historical estimates in Laohu model lists, mode selection and comparison."
     },
     {
-      "type": "improvement",
-      "text": "图片和视频暂时取不到实时估价时，可按匹配的公开档位查看参考费用。实际扣费以平台账单为准。",
-      "text_en": "When live quotes are unavailable for images or videos, matching published rates can provide an estimate. The provider’s bill determines the final charge."
+      "type": "fix",
+      "text": "虚拟形象检查图层时，复制的参数跟随最新预览帧。",
+      "text_en": "Copied layer parameters follow the latest preview frame."
     }
   ]
 }

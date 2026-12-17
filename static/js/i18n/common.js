@@ -11,6 +11,7 @@
         "common.comfyuiSettings": { zh: "工作流设置", en: "Workflow Settings" },
         "common.darkMode": { zh: "黑夜模式", en: "Dark Mode" },
         "common.lightMode": { zh: "白天模式", en: "Light Mode" },
+        "common.softwareUpdate": { zh: "软件更新", en: "Updates" },
         "common.theme": { zh: "主题", en: "Theme" },
         "common.language": { zh: "中文", en: "English" },
         "common.cancel": { zh: "取消", en: "Cancel" },

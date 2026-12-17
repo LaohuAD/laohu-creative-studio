@@ -3468,6 +3468,48 @@ def version_gt(a: str, b: str) -> bool:
     tb += [0] * (n - len(tb))
     return ta > tb
 
+def automatic_update_supported():
+    return (not (Path(BASE_DIR) / '.git').exists()
+            and bool(os.environ.get('INFINITE_CANVAS_RESTART_FILE'))
+            and os.environ.get('INFINITE_CANVAS_UPDATER_PROTOCOL') == '1')
+
+
+@app.get("/api/auto-update")
+def automatic_update_status():
+    import canvas_update
+    state = canvas_update.auto_status(BASE_DIR)
+    supported = automatic_update_supported()
+    last = application_update_status()
+    if last.get('status') == 'rolled_back' and version_gt(last.get('version'), current_app_version()) and state['status'] == 'idle':
+        state.update(status='rolled_back', version=last['version'])
+    return {**state, 'supported': supported, 'enabled': supported and state['enabled']}
+
+
+class AutomaticUpdatePreference(BaseModel):
+    enabled: bool = Field(strict=True)
+
+
+@app.put("/api/auto-update")
+def save_automatic_update(preference: AutomaticUpdatePreference):
+    import canvas_update
+    if not automatic_update_supported():
+        raise HTTPException(status_code=409, detail='当前安装不支持自动更新')
+    canvas_update.set_auto_enabled(BASE_DIR, preference.enabled)
+    return automatic_update_status()
+
+
+@app.post("/api/auto-update/download")
+def download_automatic_update():
+    import canvas_update
+    if automatic_update_supported() and canvas_update.auto_enabled(BASE_DIR):
+        try:
+            # Only the server's official manifest is trusted. No browser-supplied URLs.
+            canvas_update.download_automatic(BASE_DIR, fetch_r2_manifest())
+        except Exception:
+            raise HTTPException(status_code=503, detail='暂时无法下载或校验正式更新包，当前版本保持不变')
+    return automatic_update_status()
+
+
 @app.get("/api/check-update")
 def check_update():
     """优先正式发布包，未发布或暂不可达时检查自己的 GitHub 仓库。"""

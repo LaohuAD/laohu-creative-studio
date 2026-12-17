@@ -131,8 +131,27 @@ def launch(root: Path = ROOT, open_browser: bool = True) -> int:
     if port_open():
         print('3000 端口已被其他服务占用或画布尚未就绪。请稍后重试或检查该程序；启动器不会结束它。', flush=True)
         return 1
+    # A second double-click must not launch the old service during a cold install.
+    lock_path = root / 'cache/runtime/launcher.lock'
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open('a+b') as lock:
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print('启动器正在运行，请等待启动或更新完成。', flush=True)
+            return 1
+        return _launch_owned(root, open_browser)
+
+
+def _launch_owned(root, open_browser):
     import canvas_update
-    canvas_update.recover(root)
+    recovered = canvas_update.recover(root)
     env = runtime_environment(root)
     # 本地开发服务开启 Uvicorn 的 Python 自动重载；静态资源仍由
     # /api/static-revision + live-reload.js 负责无感刷新。
@@ -145,7 +164,7 @@ def launch(root: Path = ROOT, open_browser: bool = True) -> int:
     kwargs = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
     child = None
     browser_opened = False
-    upgrading = False
+    upgrading = not recovered and canvas_update.install_pending(root)
     try:
         while True:
             try:
@@ -155,6 +174,7 @@ def launch(root: Path = ROOT, open_browser: bool = True) -> int:
                 if upgrading:
                     canvas_update.recover(root)
                     upgrading = False
+                    continue
                 print(str(exc), flush=True)
                 return 1
             except OSError:

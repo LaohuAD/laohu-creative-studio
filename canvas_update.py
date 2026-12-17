@@ -1,5 +1,6 @@
 """R2 发布包校验。只接收程序文件，不接收用户数据。"""
 import hashlib
+import http.client
 import io
 import json
 from pathlib import PurePosixPath
@@ -141,6 +142,7 @@ import sys
 import time
 import uuid
 import urllib.request
+import threading
 from pathlib import Path
 
 
@@ -150,6 +152,159 @@ def write_state(path, value):
     temp = path.with_suffix('.tmp')
     temp.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
     os.replace(temp, path)
+
+
+# Only the launcher consumes this cache, once, before spawning the server.
+# Browser input never supplies a URL, file path, manifest or install command.
+_auto_lock = threading.Lock()
+_downloading = False
+
+
+def _preference(root):
+    return Path(root) / 'data/settings/automatic-updates.json'
+
+
+def _auto_dir(root):
+    return Path(root) / 'cache/automatic-updates'
+
+
+def _read_update_state(path):
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def auto_enabled(root):
+    path = _preference(root)
+    return not (Path(root) / '.git').exists() and (
+        not path.exists() or _read_update_state(path).get('enabled') is True)
+
+
+def auto_status(root):
+    with _auto_lock:
+        directory = _auto_dir(root)
+        state = _read_update_state(directory / 'status.json')
+        if state.get('status') == 'ready' and not all((directory / name).is_file()
+                                                       for name in ('pending.json','update.zip')):
+            state = {}
+        return {'enabled': auto_enabled(root), 'downloading': _downloading,
+                'status': state.get('status', 'idle'), 'version': state.get('version', '')}
+
+
+def set_auto_enabled(root, enabled):
+    with _auto_lock:
+        write_state(_preference(root), {'enabled': enabled})
+        if not enabled:
+            for name in ('pending.json', 'update.zip', 'status.json'):
+                (_auto_dir(root) / name).unlink(missing_ok=True)
+
+
+def _eligible(root, manifest):
+    version = manifest['version']
+    package_url(manifest)
+    if manifest.get('schema_version') != 1 or not re.fullmatch(r'\d+(?:\.\d+)+', version):
+        return False
+    current = (Path(root) / 'VERSION').read_text(encoding='utf-8').strip()
+    parts = lambda v: tuple(map(int, re.findall(r'\d+', v)))
+    failed = _read_update_state(Path(root) / 'cache/runtime/last-update.json')
+    return (parts(version) > parts(current) and
+            not (failed.get('status') == 'rolled_back' and failed.get('version') == version))
+
+
+def download_automatic(root, manifest):
+    """Fetch and verify an official archive without importing or running the new version."""
+    global _downloading
+    directory = _auto_dir(root)
+    status = directory / 'status.json'
+    with _auto_lock:
+        if _downloading or not auto_enabled(root) or not _eligible(root, manifest):
+            return
+        previous = _read_update_state(status)
+        if previous.get('version') == manifest['version']:
+            if previous.get('status') == 'install_failed':
+                return
+            if previous.get('status') == 'ready' and (directory/'pending.json').is_file() and (directory/'update.zip').is_file():
+                return
+        _downloading = True
+    try:
+        body = fetch_bytes(package_url(manifest), MAX_PACKAGE_BYTES)
+        validate_package(body, manifest)
+        with _auto_lock:
+            if not auto_enabled(root):
+                return
+            directory.mkdir(parents=True, exist_ok=True)
+            temporary = directory / 'download.tmp'
+            temporary.write_bytes(body)
+            os.replace(temporary, directory / 'update.zip')
+            write_state(directory / 'pending.json', manifest)
+            write_state(status, {'status': 'ready', 'version': manifest['version']})
+    except Exception:
+        with _auto_lock:
+            if auto_enabled(root):
+                write_state(status, {'status':'download_failed', 'version':manifest['version']})
+        raise
+    finally:
+        with _auto_lock:
+            _downloading = False
+
+
+def install_pending(root):
+    """Cold start only. A bad download or failed preparation must not block normal startup."""
+    root = Path(root)
+    directory = _auto_dir(root)
+    pending = directory / 'pending.json'
+    if not pending.is_file() or not auto_enabled(root):
+        return False
+    tasks = root / 'data/indexes/canvas_tasks.json'
+    if tasks.exists():
+        items = _read_update_state(tasks).get('items')
+        if not isinstance(items, list) or any(not isinstance(t, dict) or t.get('status') in
+                                              ('running', 'queued') for t in items):
+            return False
+    manifest = _read_update_state(pending)
+    archive = directory / 'update.zip'
+    version = manifest.get('version', '')
+    status = directory / 'status.json'
+    # Reconfirm the release on the official domain. Local cache metadata alone
+    # must not authorize an installation, including a subsequently withdrawn build.
+    try:
+        public = json.loads(fetch_bytes(LATEST_URL, 4 * 1024 * 1024, timeout=3))
+        if not isinstance(public, dict) or not public.get('sha256'):
+            return False
+    except (OSError, ValueError, http.client.HTTPException):
+        print('暂时无法核对正式版本，保留下载，下次启动再检查。', flush=True)
+        return False
+    try:
+        if public != manifest or not _eligible(root, public):
+            status.unlink(missing_ok=True)
+            return False
+        print(f'正在校验并安装已下载的版本 {version}，请勿关闭启动窗口。', flush=True)
+        if archive.stat().st_size > MAX_PACKAGE_BYTES:
+            raise ValueError('自动更新包过大')
+        job = stage_release(root, manifest, archive.read_bytes())
+        prepare_job(root, job)
+        if not auto_enabled(root) or not _eligible(root, manifest):
+            return False
+        status.unlink(missing_ok=True)
+        apply_job(root, job)
+        return True
+    except Exception as exc:
+        if (root / 'cache/runtime/update-transaction.json').exists():
+            recover(root)
+        print(f'自动更新未完成，继续使用原版本：{exc}', flush=True)
+        try:
+            write_state(status, {'status': 'install_failed', 'version': version})
+        except OSError:
+            pass
+        return False
+    finally:
+        for path in (pending, archive):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _runtime_candidates(root, platform=None):
@@ -293,9 +448,9 @@ def run_checked(command, root, log, timeout=900):
         raise RuntimeError('升级检查失败，当前版本未切换。详细日志：' + str(log))
 
 
-def fetch_bytes(url, limit):
+def fetch_bytes(url, limit, *, timeout=60):
     request = urllib.request.Request(url, headers={'User-Agent': 'LaohuInfiniteCanvas-Updater/1.0'})
-    with urllib.request.urlopen(request, timeout=60) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         data = response.read(limit + 1)
     if len(data) > limit:
         raise ValueError('升级下载超过大小限制')
