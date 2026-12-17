@@ -12,6 +12,7 @@
         "smart.previewExitBackdrop": {zh:"点击黑色区域也可退出",en:"Click the dark area to exit"},
         "smart.title": { zh: "智能画布", en: "Smart Canvas" },
         "smart.priceComparison": { zh: "价格对比", en: "Price comparison" },
+        "smart.priceRefresh": { zh: "重查价目", en: "Refresh prices" },
         "smart.priceSearch": { zh: "搜索模型或平台", en: "Search model or provider" },
         "smart.engineApi": { zh: "API生成", en: "API" },
         "smart.engineVolcengine": { zh: "火山引擎", en: "Volcengine" },

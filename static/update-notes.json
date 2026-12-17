@@ -1,21 +1,21 @@
 {
-  "version": "2026.12.14",
-  "updated_at": "2026-12-14T13:30:05+08:00",
+  "version": "2026.12.17",
+  "updated_at": "2026-12-17T11:25:16+08:00",
   "items": [
     {
-      "type": "feature",
-      "text": "视频生成节点新增 HappyWan。国内版和海外版均可选择 Standard 或 Prime，支持文生视频、图生视频和参考生视频。",
-      "text_en": "Use HappyWan in video nodes. Choose Standard or Prime for China or Global, with text, image and reference video generation."
+      "type": "improvement",
+      "text": "在模型小屋的模型列表、运行模式和价格对比中查看单价、计费单位和适用条件。选择图片模型时可直接查看该模型的报价。",
+      "text_en": "See rates, billing units and conditions in the Laohu model list, mode picker and price comparison. Image pricing now follows the selected model."
     },
     {
       "type": "improvement",
-      "text": "搜索 HappyWan 或 Happy Wan 即可找到独立系列。连接图片、视频或音频后，节点会显示适用的生成模式。",
-      "text_en": "Search for HappyWan or Happy Wan to find the dedicated family. The picker shows compatible modes for connected images, videos and audio."
+      "text": "区分公开单价、历史参考价和按实际用量结算的模型。缺少报价时可重查价目或打开平台价格页核对。",
+      "text_en": "Distinguish published rates, historical estimates and usage-based billing. Refresh missing rates or check the provider’s pricing page."
     },
     {
-      "type": "feature",
-      "text": "连接源视频后可编辑视频，Prime 还支持延长。编辑时自动使用源视频时长和自适应比例。",
-      "text_en": "Connect a source video to edit it or use Prime to extend it. Edits automatically follow the source duration and aspect ratio."
+      "type": "improvement",
+      "text": "图片和视频暂时取不到实时估价时，可按匹配的公开档位查看参考费用。实际扣费以平台账单为准。",
+      "text_en": "When live quotes are unavailable for images or videos, matching published rates can provide an estimate. The provider’s bill determines the final charge."
     }
   ]
 }

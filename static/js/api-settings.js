@@ -5259,6 +5259,7 @@ function closeModelPicker(){
 }
 function renderModelPicker({preserveRows=false}={}){
     const item = provider();
+    if(item?.id==='ai-money')void directoryPriceFeed.refresh();
     const filter = (document.getElementById('pickerFilter')?.value || '').toLowerCase();
     const currentTab = document.querySelector('.picker-cat-tab.active')?.dataset.cat || 'all';
     const ids = Object.keys(pickerState.category).sort();
@@ -5318,6 +5319,7 @@ function renderModelPicker({preserveRows=false}={}){
                     <div class="picker-model-name" title="${escapeAttr(id)}">
                         <div class="picker-model-label">${escapeHtml(label || id)} ${runningHubAvailabilityBadge(id, item)}</div>
                         ${label && label !== id ? `<div class="picker-model-id">${escapeHtml(id)}</div>` : ''}
+                        ${directoryPrice(item,id)}
                     </div>
                 </div>
             `;
@@ -5667,6 +5669,33 @@ function modelRowIcon(name, classes){
     }
     return modelRowIcons.get(name);
 }
+document.getElementById('refreshDirectoryPrices')?.addEventListener('click',async event=>{
+    const button=event.currentTarget;
+    button.disabled=true;
+    try{await directoryPriceFeed.refresh(true);}finally{button.disabled=false;}
+});
+const directoryPriceFeed=window.CanvasCost.createPriceFeed(()=>{
+    document.querySelectorAll('[data-directory-price]').forEach(el=>{
+        syncDirectoryPrice(el,el.dataset.directoryPrice);
+    });
+});
+function syncDirectoryPrice(el,id){
+    el.dataset.directoryPrice=id;
+    el.textContent=id?directoryPriceFeed.describe(id,window.StudioI18n?.lang?.()):'';
+    if(el.matches('a')){
+        if(directoryPriceFeed.get().models[id])el.href=AI_MONEY_HOME_URL+'pricing/'+encodeURIComponent(id);
+        else el.removeAttribute('href');
+    }
+}
+function directoryPrice(item,model,link=false){
+    if(item?.id!=='ai-money')return '';
+    const id=String(model||'').trim();
+    const label=id?directoryPriceFeed.describe(id,window.StudioI18n?.lang?.()):'';
+    const attributes=`class="directory-price" data-directory-price="${escapeAttr(id)}"`;
+    const href=directoryPriceFeed.get().models[id]?`href="${escapeAttr(AI_MONEY_HOME_URL+'pricing/'+encodeURIComponent(id))}"`:'';
+    return link?`<a ${attributes} ${href} target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`
+        :`<small ${attributes}>${escapeHtml(label)}</small>`;
+}
 function renderModels(kind){
     const item = provider();
     const list = kind === 'image' ? imageModelList : kind === 'video' ? videoModelList : kind === 'audio' ? audioModelList : kind === 'music' ? musicModelList : chatModelList;
@@ -5676,6 +5705,7 @@ function renderModels(kind){
         list.innerHTML = `<div class="empty">${tr('api.noModels')}</div>`;
         return;
     }
+    if(item.id==='ai-money')void directoryPriceFeed.refresh();
     const showProtocol = kind !== 'video' && providerSupportsModelProtocol(item);
     list.innerHTML = models.map((model, index) => {
         const label = modelDisplayName(model, item);
@@ -5694,7 +5724,8 @@ function renderModels(kind){
                         ${regionBadge}
                         <span class="model-capability-status is-${escapeAttr(capabilityStatus.readiness)}" title="${escapeAttr(capabilityStatus.title)}">${escapeHtml(capabilityStatus.label)}</span>
                     </div>
-                    <input value="${escapeAttr(model)}" oninput="updateModel('${kind}', ${index}, this.value)">
+                    <input value="${escapeAttr(model)}" oninput="updateModel('${kind}', ${index}, this.value, this)">
+                    ${directoryPrice(item,model,true)}
                 </div>
                 ${modelProtocolSelectHtml(kind, index, model, item)}
                 ${preflightButton}
@@ -5993,7 +6024,9 @@ function modelProtocolStillUsed(item, name){
     const lists = ['image_models', 'chat_models', 'video_models', 'audio_models'];
     return lists.some(k => Array.isArray(item[k]) && item[k].includes(name));
 }
-function updateModel(kind, index, value){
+function updateModel(kind, index, value, input){
+    const rate=input?.parentElement?.querySelector('[data-directory-price]');
+    if(rate)syncDirectoryPrice(rate,value.trim());
     const item = provider();
     const key = kind === 'image' ? 'image_models' : kind === 'video' ? 'video_models' : ['audio','music'].includes(kind) ? 'audio_models' : 'chat_models';
     const storageIndex = modelStorageIndex(item, kind, index);

@@ -17771,10 +17771,11 @@ async def model_pricing():
         return JSONResponse(json.load(handle))
 
 @app.get("/api/laohu/model-prices")
-async def laohu_model_prices():
-    from canvas_pricing import PRICE_PAGE, laohu_price_cards
+async def laohu_model_prices(refresh: bool = False):
+    from canvas_pricing import PRICE_PAGE, laohu_price_cards, laohu_price_status
 
-    return {"models": await laohu_price_cards(), "source_url": PRICE_PAGE}
+    return JSONResponse({"models": await laohu_price_cards(refresh=refresh), "source_url": PRICE_PAGE, **laohu_price_status()},
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/canvas-cost-estimate")
@@ -17867,14 +17868,27 @@ async def canvas_cost_estimate(payload: CanvasCostEstimateRequest):
             return (tariff_reference_quote(card, params, {"resolution", "quality"}, payload.count)
                     or image_reference_quote(card, params, bool(images), payload.count))
 
+        async def published_reference():
+            if payload.node_type != "video_generation":
+                return await published_image_reference()
+            if videos or audios or masks or payload.parameters.get("generate_audio"):
+                return None
+            metadata = platform.get("metadata")
+            params = {**payload.parameters, **platform, **(metadata if isinstance(metadata, dict) else {})}
+            if params.get("frames") or params.get("enhance_prompt"):
+                return None
+            if "seconds" in params:
+                params["duration"] = params["seconds"]
+            card = (await laohu_price_cards()).get(model, {})
+            fixed = tariff_reference_quote(card, params, {"resolution", "duration"}, payload.count)
+            if fixed or images:
+                return fixed
+            if operation == "text_to_video" or preview_only:
+                return video_reference_quote(card, params, payload.count)
+            return None
+
         if preview_only:
-            value = await published_image_reference()
-            if payload.node_type == "video_generation" and not (images or videos or audios):
-                cards = await laohu_price_cards()
-                params = {**payload.parameters, **platform}
-                card = cards.get(model, {})
-                value = (tariff_reference_quote(card, params, {"resolution"}, payload.count)
-                         or video_reference_quote(card, params, payload.count))
+            value = await published_reference()
             return reply({**value, "reference_only": True} if value
                          else unavailable("missing_input", "补充创作内容后查询本次费用"))
         if payload.node_type == "text_generation" and operation in {"chat", "chat_or_agent_text", "multimodal_chat"}:
@@ -17891,7 +17905,7 @@ async def canvas_cost_estimate(payload: CanvasCostEstimateRequest):
             value = tariff_reference_quote(cards.get(model, {}), params, {"resolution"}, payload.count)
             return reply(value or unavailable("no_public_rate", "MiniMax-H3 V2 当前参数没有匹配的公开价目"))
         if any(not remote_reference(url) for url in images + videos + audios + masks):
-            reference = await published_image_reference()
+            reference = await published_reference()
             if reference:
                 return reply(reference)
             return reply(unavailable("local_reference", "参考素材尚无可用于报价的远端地址"))
@@ -17967,14 +17981,11 @@ async def canvas_cost_estimate(payload: CanvasCostEstimateRequest):
         if response.status_code == 429:
             return reply(unavailable("rate_limited", "费用查询较频繁，请稍后重查"))
         raw_quote = response.json() if response.is_success else {}
-        if (payload.node_type == "video_generation" and not (images or videos or audios)
-                and not payload.parameters.get("generate_audio")
-                and operation == "text_to_video"
-                and (response.status_code == 404 or isinstance(raw_quote, dict) and raw_quote.get("estimate_available") is False)):
-            prices = await laohu_price_cards()
-            reference = video_reference_quote(prices.get(model, {}), payload.parameters, payload.count)
+        if (response.status_code in {404, 405, 501}
+                or isinstance(raw_quote, dict) and raw_quote.get("estimate_available") is False):
+            reference = await published_reference()
             if reference:
-                return reply(reference)
+                return reply({**reference, "reference_only": True})
         if response.status_code in {404, 405, 501}:
             return reply(unavailable("unsupported_operation", "中转站没有为当前操作返回可用的报价接口"))
         if response.status_code in {400, 422}:

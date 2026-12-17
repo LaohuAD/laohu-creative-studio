@@ -6901,3 +6901,12 @@ html:is([data-studio-theme="lamplit-bindery"],[data-studio-theme="tidal-atlas"],
         box-sizing:border-box; border:1px solid var(--api-keyline); border-radius:8px;
     }
 }
+.directory-price { display:block; margin-top:3px; font-size:11px; line-height:1.45; font-weight:650; color:var(--text); font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.model-id-field .directory-price { margin:0 10px 5px; }
+.directory-price:empty { display:none; }
+
+body:not(.show-ai-money) #refreshDirectoryPrices { display:none; }
+.model-id-field a.directory-price { width:fit-content; max-width:calc(100% - 20px); text-decoration:none; }
+.model-id-field a.directory-price[href] { text-decoration:underline; text-decoration-color:var(--line-strong); text-underline-offset:3px; }
+.model-id-field a.directory-price[href]:hover { text-decoration-color:currentColor; }
+.model-id-field a.directory-price:focus-visible { outline:2px solid currentColor; outline-offset:2px; }

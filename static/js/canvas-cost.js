@@ -27,7 +27,7 @@
         const prefix=q.approximate===false?'':en?'≈ ':'约 ';
         const r=q.range;
         if(r&&valid(r.low)&&valid(r.high)&&r.high>r.low&&(q.confidence==='low'||r.high-r.low>q.amount*.1)){
-            return `${prefix}${amount(r.low,q.currency,language)}–${number(r.high)}`;
+            return `${prefix}${amount(r.low,q.currency,language)}–${r.high<.0001?amount(r.high,q.currency,language):number(r.high)}`;
         }
         return prefix+amount(q.amount,q.currency,language);
     }
@@ -35,9 +35,10 @@
         const en=String(language).startsWith('en');
         const quote=state?.quote;
         if(quote?.basis==='text_budget'){
-            return en
+            const tier=quote.time_tiered?(en?'Includes peak and off-peak rates. ':'覆盖高峰与低峰两档价格。'):'';
+            return tier+(en
                 ? `Public rates, ~${quote.input_tokens_estimated} input tokens and up to ${quote.output_token_budget} assumed output tokens. Actual usage may differ.`
-                : `按公开单价估算，输入约 ${quote.input_tokens_estimated} tokens，输出按最多 ${quote.output_token_budget} tokens 计算。实际用量可能不同。`;
+                : `按公开单价估算，输入约 ${quote.input_tokens_estimated} tokens，输出按最多 ${quote.output_token_budget} tokens 计算。实际用量可能不同。`);
         }
         if(quote?.basis==='catalog_history'){
             return en?'Based on past charges for these settings.':'参考相同设置的历史费用，实扣随用量变化。';
@@ -69,26 +70,108 @@
         }
         return label(state,language);
     }
-    function publicRate(card, language='zh'){
+    function priceSpan(values){
+        const prices=[...new Set(values.filter(valid))].sort((a,b)=>a-b);
+        if(!prices.length)return '';
+        const format=v=>v>0&&v<.000001?'<¥0.000001':'¥'+Number(v.toFixed(6));
+        const low=format(prices[0]),high=format(prices.at(-1));
+        return low===high?low:low+'–'+high;
+    }
+    function publicRate(card,language='zh'){
         if(!card)return '';
         const en=String(language).startsWith('en');
-        const span=(values,currency)=>{
-            const prices=[...new Set(values.filter(valid))].sort((a,b)=>a-b);
-            if(!prices.length)return '';
-            const low=amount(prices[0],currency,language);
-            return prices.length===1?low:`${low}–${amount(prices.at(-1),currency,language)}`;
-        };
+        if(valid(card.minute_cny))return en?priceSpan([card.minute_cny])+' / audio min':'音频 '+priceSpan([card.minute_cny])+' / 分钟';
         const rates=card.rh_llm_prices;
         if(rates?.currency==='CNY'&&Array.isArray(rates.rows)){
-            const input=span(rates.rows.filter(row=>row.dimension==='input').map(row=>row.price),'CNY');
-            const output=span(rates.rows.filter(row=>row.dimension==='output').map(row=>row.price),'CNY');
+            const rate=key=>priceSpan(rates.rows.filter(row=>row?.dimension===key).map(row=>row.price));
+            const input=rate('input'),output=rate('output');
             if(input&&output)return en?`Input ${input} · Output ${output} / 1M tokens`:`输入 ${input} · 输出 ${output} / 百万 tokens`;
         }
         const table=card.price_table;
         if(!['request','second'].includes(table?.per)||!Array.isArray(table.rows))return '';
-        const prices=span(table.rows.flatMap(row=>[row.low_cny,row.price_cny,row.high_cny]),'CNY');
+        const rows=table.rows.filter(row=>valid(row?.price_cny));
+        const prices=priceSpan(rows.flatMap(row=>[row.low_cny,row.price_cny,row.high_cny]));
         if(!prices)return '';
-        return en?`Ref. ${prices} / ${table.per}`:`参考 ${prices} / ${table.per==='second'?'秒':'次'}`;
+        const fixed=rows.every(row=>row.source==='tariff');
+        const prefix=fixed?(en?'Tariff ':'标价 '):rows.every(row=>row.source==='history')?(en?'Historical ':'历史参考 '):(en?'Ref. ':'参考 ');
+        return prefix+prices+' / '+(en?table.per:table.per==='second'?'秒':'次');
+    }
+    function billingHint(card,language='zh'){
+        const en=String(language).startsWith('en');
+        const basis=card?.billing_basis;
+        if(!basis)return en?'Model ID missing from price list':'价目中未找到该型号';
+        if(basis.settlement==='video_tokens')return en?'Settled by actual video tokens':'按实际视频 token 用量结算';
+        const names={duration:['时长','duration'],resolution:['分辨率','resolution'],quality:['质量','quality'],
+            audio:['是否带声音','audio'],input_video_duration:['输入视频时长','source duration'],
+            reference_input:['参考素材','references'],text_length:['文本长度','text length'],
+            size:['尺寸','size'],output_count:['输出数量','output count'],mesh_options:['网格设置','mesh settings'],
+            creative_llm:['创意模型','creative model']};
+        const drivers=(Array.isArray(basis.drivers)?basis.drivers:[]).map(key=>names[key]?.[+en]).filter(Boolean);
+        if(drivers.length)return en?'Depends on '+drivers.join(', '):'按'+drivers.join('、')+'计费';
+        if(basis.unit==='generation')return en?'Per request · no published amount':'按次计费，暂无公开金额';
+        return en?'Settled by usage · no published rate':'按实际用量结算，暂无公开单价';
+    }
+    function rateDetails(card,language='zh'){
+        if(!card)return [];
+        const en=String(language).startsWith('en'),lines=[];
+        const rates=card.rh_llm_prices;
+        if(rates?.currency==='CNY'&&Array.isArray(rates.rows)){
+            const labels={input:['输入','Input'],output:['输出','Output'],cache_read:['缓存读取','Cache read'],
+                cache_write:['缓存写入','Cache write'],cache_write_5m:['缓存写入 5 分钟','5m cache write'],cache_write_1h:['缓存写入 1 小时','1h cache write']};
+            const tiers={peak:['高峰','Peak'],offpeak:['低峰','Off-peak']};
+            for(const row of rates.rows){
+                const name=labels[row.dimension]?.[+en];
+                if(!name||!valid(row.price))continue;
+                const limit=row.end||row.start?(en?'Context ':'上下文 ')+(row.end?(row.start||0)+'–'+row.end:'≥ '+row.start)+' tokens':tiers[row.tier]?.[+en]||'';
+                lines.push([[limit,name].filter(Boolean).join(' · '),priceSpan([row.price])]);
+            }
+            return lines;
+        }
+        const table=card.price_table;
+        if(!Array.isArray(table?.rows))return [];
+        const ref={none:['无参考','No reference'],image:['参考图','Image reference'],video:['参考视频','Video reference']};
+        const quality={low:['低','Low'],medium:['中','Medium'],high:['高','High'],xhigh:['超高','Extra high'],auto:['自动','Auto']};
+        for(const row of table.rows){
+            if(!valid(row.price_cny))continue;
+            const p=row.params||{};
+            const terms=[p.resolution,p.duration&&(p.duration+(en?' s':' 秒')),ref[p.reference]?.[+en],
+                p.quality&&((en?'Quality ':'质量 ')+(quality[p.quality]?.[+en]||p.quality)),
+                p.audio&&(p.audio==='on'?(en?'Audio on':'有声'):(en?'Audio off':'无声')),
+                p.input_video_count!=null&&((en?'Input videos ':'视频数 ')+p.input_video_count),
+                p.max_mode!=null&&(String(p.max_mode)==='true'?(en?'Max on':'开启 Max'):(en?'Max off':'关闭 Max')),
+                p.speed&&((en?'Speed ':'速度 ')+p.speed),row.incomplete&&(en?'Sample':'样本')].filter(Boolean);
+            if(!terms.length&&table.rows.length===1)continue;
+            lines.push([terms.join(' · ')||(en?'Other settings':'其他设置'),priceSpan([row.low_cny,row.price_cny,row.high_cny])]);
+        }
+        return lines;
+    }
+    function createPriceFeed(onChange){
+        let pending=null,expires=0,feed={status:'loading',models:{}};
+        async function refresh(force=false){
+            if(pending)return pending;
+            if(!force&&Date.now()<expires)return;
+            pending=fetch('/api/laohu/model-prices'+(force?'?refresh=true':''),{cache:'no-store'}).then(async response=>{
+                if(!response.ok)throw Error('pricing');
+                const data=await response.json();
+                if(!data?.models||!Object.keys(data.models).length)throw Error('pricing');
+                feed={...data,status:data.status||'ready'};
+            }).catch(()=>{feed={status:'unavailable',models:{}};}).then(()=>{
+                expires=Date.now()+(feed.status==='ready'?300000:15000);
+                onChange(feed);
+            }).finally(()=>{pending=null;});
+            return pending;
+        }
+        function describe(model,language='zh'){
+            const en=String(language).startsWith('en');
+            if(feed.status==='loading')return en?'Loading rates…':'正在读取价目…';
+            if(feed.status==='unavailable')return en?'Price list unavailable':'暂时无法读取价目';
+            const card=feed.models[model];
+            const rate=publicRate(card,language);
+            const hint=rate?'':billingHint(card,language);
+            const extra=!rate&&card?.billing_basis?.drivers?.length?(en?' · No published price':'，暂无公开金额'):'';
+            return (feed.status==='stale'?(en?'Cached · ':'缓存 · '):'')+(rate||hint+extra);
+        }
+        return {refresh,describe,get:()=>feed};
     }
     function aggregate(quotes,multiplier=1){
         const known=quotes.filter(q=>q?.estimate_available&&valid(q.amount));
@@ -152,5 +235,5 @@
         }
         return {update,refresh,clear,quoteFor,getState:()=>state};
     }
-    return {create,label,buttonLabel,detail,publicRate,aggregate,amount,recordSettlement};
+    return {create,label,buttonLabel,detail,publicRate,billingHint,rateDetails,createPriceFeed,aggregate,amount,recordSettlement};
 });

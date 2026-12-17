@@ -191,6 +191,15 @@ let hypitModelOptionCatalogRevision = '';
 let hypitModelOptionPendingNodeId = '';
 let hypitModelOptionPendingContextKey = '';
 let modelPricingCatalog = {schema_version:0, default_status:'pending', entries:{}, unit_definitions:{}};
+const laohuPriceFeed = CanvasCost.createPriceFeed(()=>{
+    document.querySelectorAll('[data-laohu-rate]').forEach(el=>{
+        el.textContent=laohuPriceFeed.describe(el.dataset.laohuRate,window.StudioI18n?.lang?.());
+        const button=el.closest('button');
+        if(button)button.setAttribute('aria-label',button.querySelector('.capability-picker-option-label').textContent+' · '+el.textContent);
+    });
+    syncRunCostLabels();
+    if(smartPriceComparisonPanel?.classList.contains('open'))renderPriceComparisonTable();
+});
 let modelCapabilityLoadError = '';
 let comfyWorkflowLoadState = 'idle';
 let comfyWorkflowLoadError = '';
@@ -6155,9 +6164,11 @@ function renderCapabilityPickerOption(stage, value, label, searchText, active=fa
         ? `data-capability-picker-option-id="${escapeAttr(data.optionId)}" data-capability-picker-operation="${escapeAttr(data.operation||'')}"`
         : '';
     // 不把完整搜索串放进浏览器原生 title，避免悬停时弹出重复且过长的技术提示。
+    const rate=stage==='variant'&&data.provider==='ai-money'?laohuPriceFeed.describe(data.model,window.StudioI18n?.lang?.()):'';
+    const rateMarkup=rate?`<small class="capability-picker-rate" data-laohu-rate="${escapeAttr(data.model)}">${escapeHtml(rate)}</small>`:'';
     const preferenceId=data.preferenceId||value;
     const preferenceHandle=data.preferenceScope?renderPreferenceHandle(data.preferenceScope,preferenceId):'';
-    return `<button type="button" class="capability-picker-option ${active ? 'active' : ''}" data-capability-picker-option data-preference-id="${escapeAttr(preferenceId)}" data-capability-picker-search-text="${escapeAttr(searchText)}" ${attributes} ${exactSelectionAttrs} aria-label="${escapeAttr(label)}">${preferenceHandle}<span class="capability-picker-option-main"><span class="capability-picker-option-label">${escapeHtml(label)}</span></span>${badgeMarkup}</button>`;
+    return `<button type="button" class="capability-picker-option ${active ? 'active' : ''}" data-capability-picker-option data-preference-id="${escapeAttr(preferenceId)}" data-capability-picker-search-text="${escapeAttr(searchText)}" ${attributes} ${exactSelectionAttrs} aria-label="${escapeAttr(rate?label+' · '+rate:label)}">${preferenceHandle}<span class="capability-picker-option-main"><span class="capability-picker-option-label">${escapeHtml(label)}</span>${rateMarkup}</span>${badgeMarkup}</button>`;
 }
 function renderCapabilityPickerStage(stage, index, label, options, emptyText, orderInfo=null){
     return `<section class="capability-picker-stage capability-picker-stage-${escapeAttr(stage)}" data-capability-picker-stage="${escapeAttr(stage)}">
@@ -7035,6 +7046,7 @@ function renderCapabilityCostEstimate(profile){
     return `<div class="smart-control composer-cost-control">
         <button type="button" class="smart-pill composer-cost-toggle" title="${escapeAttr(priceUiText('费用详情','Cost details'))}" aria-label="${escapeAttr(priceUiText('费用详情','Cost details'))}"><i data-lucide="wallet-cards"></i></button>
         <div class="smart-popover composer-cost-popover"><div class="capability-cost-estimate">
+        <strong data-canvas-public-rate hidden></strong>
         <div class="capability-cost-status" aria-live="polite"><span data-canvas-cost-icon hidden><i data-lucide="wallet-cards" aria-hidden="true"></i></span><span data-canvas-cost-detail hidden></span></div>
         <div class="capability-cost-actions">
             <button type="button" class="capability-cost-link" data-canvas-cost-refresh hidden>${escapeHtml(priceUiText('重查费用','Refresh cost'))}</button>
@@ -12424,7 +12436,8 @@ async function loadConfigAuxiliary(generation,{invalidateWorkflows=false}={}){
     const previousState=comfyWorkflowLoadState;
     if(invalidateWorkflows||previousState==='idle')comfyWorkflowLoadState='loading';
     if(invalidateWorkflows)invalidateComfyWorkflowDetails();
-    const [pricingResult,workflowsResult,laohuPrices]=await Promise.allSettled([
+    if(apiProviders.some(item=>item.id==='ai-money'))void laohuPriceFeed.refresh();
+    const [pricingResult,workflowsResult]=await Promise.allSettled([
         fetch('/api/model-pricing',{cache:'no-store'}).then(async response=>{
             if(!response.ok)throw new Error(`HTTP ${response.status}`);
             return response.json();
@@ -12432,17 +12445,12 @@ async function loadConfigAuxiliary(generation,{invalidateWorkflows=false}={}){
         fetch('/api/workflows',{cache:'no-store'}).then(async response=>{
             if(!response.ok)throw new Error(await smartResponseErrorMessage(response,'工作流目录读取失败'));
             return response.json();
-        }),
-        fetch('/api/laohu/model-prices',{cache:'no-store'}).then(async response=>{
-            if(!response.ok)throw new Error(`HTTP ${response.status}`);
-            return response.json();
         })
     ]);
     if(generation!==configRefreshGeneration)return;
     let priceChanged=false;
     if(pricingResult.status==='fulfilled'&&pricingResult.value&&typeof pricingResult.value==='object'){
-        const nextPricing={...pricingResult.value,
-            laohu_models:laohuPrices.status==='fulfilled'?laohuPrices.value?.models||{}:{}};
+        const nextPricing=pricingResult.value;
         priceChanged=JSON.stringify(modelPricingCatalog)!==JSON.stringify(nextPricing);
         modelPricingCatalog=nextPricing;
     }
@@ -13985,24 +13993,23 @@ function syncRunCostLabels(){
         detail=CanvasCost.detail(runCostState,language)||detail;
     }
     if(runCostState.status==='idle'||['missing_input','invalid_input'].includes(q?.reason_code))detail='';
-    if(isSettingsCanvasMode && !q?.estimate_available && runCostState.status!=='pending'){
-        const subject=selectedNode();
-        const descriptor=executionSelectionDescriptor(subject);
-        const source=subject?.runSettings || settings;
-        const rate=descriptor&&source[descriptor.providerKey]==='ai-money'
-            ? CanvasCost.publicRate(modelPricingCatalog.laohu_models?.[source[descriptor.modelKey]],language)
-            : '';
-        if(rate)detail=[detail,rate].filter(Boolean).join(' ');
-    }
+    const priceJump=dynamicParams?.querySelector?.('[data-smart-price-jump]');
+    const laohuId=priceJump?.dataset.providerId==='ai-money'?priceJump.dataset.modelId:'';
+    const publicRate=laohuId&&(!q?.estimate_available||laohuPriceFeed.get().models[laohuId])
+        ?laohuPriceFeed.describe(laohuId,language):'';
+    dynamicParams?.querySelectorAll('[data-canvas-public-rate]').forEach(el=>{
+        el.textContent=publicRate;
+        el.hidden=!publicRate;
+    });
     dynamicParams?.querySelectorAll('[data-canvas-cost-detail]').forEach(el=>{
         el.textContent=detail;
         el.hidden=!detail;
     });
     dynamicParams?.querySelectorAll('[data-canvas-cost-icon]').forEach(el=>{el.hidden=!detail;});
     dynamicParams?.querySelectorAll('[data-canvas-cost-refresh]').forEach(el=>{
-        el.hidden=runCostState.status==='idle'||['missing_input','invalid_input'].includes(q?.reason_code);
+        el.hidden=!laohuId&&(runCostState.status==='idle'||['missing_input','invalid_input'].includes(q?.reason_code));
     });
-    if(runBtn)runBtn.title=detail;
+    if(runBtn)runBtn.title=[publicRate,detail].filter(Boolean).join(' · ');
     queueMicrotask(()=>{
         const actions=runBtn?.closest('.composer-actions');
         if(!actions)return;
@@ -17017,6 +17024,12 @@ function priceLookupUrl(provider){
 }
 function priceLookupButton(provider, modelId, record, nodeType){
     if(!priceLookupUrl(provider)) return '';
+    if(provider.id==='ai-money'){
+        const known=laohuPriceFeed.get().models[modelId];
+        const url=priceLookupUrl(provider)+(known?'/'+encodeURIComponent(modelId):'');
+        const name=known?priceUiText('官方详情','Official details'):priceUiText('官方价目','Official prices');
+        return `<a class="price-lookup-btn" href="${escapeAttr(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(name)}</a>`;
+    }
     const label = priceUiText('查询价格','Check price');
     const current = formatPriceRecord(record, nodeType);
     const hint = priceUiText(`当前价格：${current}。复制模型名称“${modelId}”并打开官方价格页`, `Current price: ${current}. Copy “${modelId}” and open the official pricing page`);
@@ -17045,7 +17058,7 @@ async function openPriceLookup(providerId, modelId){
     ), {tone:'error', duration:6200});
 }
 function priceProfileFor(providerId, modelId, nodeType=''){
-    const provider = (modelCapabilityCatalog.providers || []).find(item => item.id === providerId || item.capability_provider_id === providerId);
+    const provider = (capabilityPickerCatalog().providers || []).find(item => item.id === providerId || item.capability_provider_id === providerId);
     if(!provider) return null;
     const models = provider.models || [];
     return models.find(item => item.model_id === modelId && (!nodeType || item.node_type === nodeType)) || null;
@@ -17068,10 +17081,10 @@ function priceUnitLabel(unit){
 }
 function priceRecordFor(providerId, modelId, profile, nodeType){
     if(providerId==='ai-money'){
-        const card=modelPricingCatalog.laohu_models?.[modelId];
-        const display_zh=CanvasCost.publicRate(card,'zh');
-        if(display_zh)return {status:'estimate',display_zh,display_en:CanvasCost.publicRate(card,'en'),
-            source_url:'https://api.lao-hu.com/pricing',source_label_zh:'模型小屋公开价目',source_label_en:'Laohu published pricing'};
+        const card=laohuPriceFeed.get().models[modelId];
+        const fixed=card?.price_table?.rows?.every(row=>row.source==='tariff');
+        const status=!CanvasCost.publicRate(card)?'pending':fixed||card?.minute_cny?'confirmed':card.rh_llm_prices?'tiered':'estimate';
+        return {status,card,display_zh:laohuPriceFeed.describe(modelId,'zh'),display_en:laohuPriceFeed.describe(modelId,'en')};
     }
     const entries = modelPricingCatalog.entries || {};
     const keys = [
@@ -17096,6 +17109,7 @@ function priceRecordFor(providerId, modelId, profile, nodeType){
 }
 function priceComparableName(modelId, profile){
     const raw = String(profile?.family_name || profile?.display_name || modelId || '').trim();
+    if(profile?.provider_id==='ai-money')return capabilityFamilyLabel(profile)||raw;
     const lower = `${raw} ${modelId}`.toLowerCase();
     const aliases = [
         [/seedance\s*2(?:\.0)?/i, 'Seedance 2.0'],
@@ -17110,11 +17124,23 @@ function priceComparableName(modelId, profile){
     return raw || modelId;
 }
 function priceModelKey(modelId, profile, nodeType){
-    return `${nodeType}:${priceComparableName(modelId, profile).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+    return `${nodeType}:${priceComparableName(modelId, profile).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-')}`;
 }
-function configuredPriceRows(){
+function priceProviders(){
+    return (apiProviders||[]).filter(provider=>provider&&provider.enabled!==false).map(provider=>{
+        if(!isCanvasSettingsMode||provider.id!=='ai-money')return provider;
+        const scoped={...provider};
+        for(const type of SMART_PRICE_NODE_TYPES){
+            const models=canvasModelManagementCatalog.options.filter(o=>o.connection_id===provider.id&&o.node_type===type.key&&o.runnable!==false)
+                .map(o=>o.catalog_model_id);
+            scoped[type.configKey]=[...new Set([...(scoped[type.configKey]||[]),...models])];
+        }
+        return scoped;
+    }).filter(provider=>SMART_PRICE_NODE_TYPES.some(type=>provider[type.configKey]?.length));
+}
+function configuredPriceRows(providers=priceProviders()){
     const rows = new Map();
-    (apiProviders || []).filter(provider => provider && provider.enabled !== false).forEach(provider => {
+    providers.forEach(provider => {
         SMART_PRICE_NODE_TYPES.forEach(type => {
             const models = Array.isArray(provider[type.configKey]) ? provider[type.configKey] : [];
             models.filter(Boolean).forEach(modelId => {
@@ -17180,17 +17206,52 @@ function renderImageReferencePriceTable(query=''){
     const body = rows.map(row => `<tr data-price-row-key="${escapeAttr(`image-reference:${row.id}`)}"><td><div class="price-model-cell"><span class="price-model-name">${escapeHtml(priceUiText(row.name_zh, row.name_en))}</span><span class="price-model-meta">${escapeHtml(priceUiText(config.source_label_zh || '参考价格', config.source_label_en || 'Reference price'))}</span></div></td>${cell(row.text_to_image, priceUiText('文生图','Text-to-image'))}${cell(row.image_to_image, priceUiText('图生图','Image-to-image'))}</tr>`).join('');
     return `<div class="price-reference-caption">${escapeHtml(priceUiText(config.note_zh || '', config.note_en || ''))}</div><table class="price-comparison-table price-reference-table">${header}<tbody>${body}</tbody></table>`;
 }
+function renderLaohuPriceDetails({profile,record}){
+    const card=record.card,language=window.StudioI18n?.lang?.()||'zh';
+    const lines=CanvasCost.rateDetails(card,language);
+    const info=[];
+    if(profile){
+        const usage=capabilityModelDescription(profile);
+        if(usage)info.push(usage);
+        const media={prompt:['文字','Text'],reference:['参考图','Reference image'],first_frame:['首帧','First frame'],
+            last_frame:['尾帧','Last frame'],source_video:['视频','Video'],reference_audio:['音频','Audio'],mask:['蒙版','Mask']};
+        const specs=Object.entries(profile.inputs||{});
+        for(const required of [true,false]){
+            const parts=specs.filter(([,spec])=>(spec.min>0)===required&&spec.max!==0).map(([key,spec])=>{
+                const label=media[spec.role]||media[key];
+                return label?priceUiText(...label)+(spec.max>1?` × ${spec.min||1}–${spec.max}`:''):'';
+            }).filter(Boolean);
+            if(parts.length)info.push((required?priceUiText('必填 ','Required '):priceUiText('可选 ','Optional '))+parts.join(' · '));
+        }
+    }
+    if(card?.billing_basis?.settlement||card?.billing_basis?.drivers?.length&&CanvasCost.publicRate(card))info.push(CanvasCost.billingHint(card,language));
+    if(card?.price_table?.partial)info.push(priceUiText('仅列出已有报价的档位。','Only priced options are listed.'));
+    if(card?.rh_llm_prices)info.push(priceUiText('每百万 tokens 单价','Prices per million tokens'));
+    if(!lines.length&&!info.length)return '';
+    return `<details class="price-breakdown"><summary>${escapeHtml(priceUiText('用法与计费','Usage and rates'))}</summary>${info.map(line=>`<p>${escapeHtml(line)}</p>`).join('')}${lines.map(([key,value])=>`<div><span>${escapeHtml(key)}</span><b>${escapeHtml(value)}</b></div>`).join('')}</details>`;
+}
 function renderPriceComparisonTable(){
     if(!smartPriceComparisonBody) return;
     const query = String(smartPriceComparisonSearch?.value || '').trim().toLowerCase();
     const kind = smartPriceComparisonKind?.value || 'all';
-    const providers = (apiProviders || []).filter(provider => provider && provider.enabled !== false && SMART_PRICE_NODE_TYPES.some(type => (provider[type.configKey] || []).length));
-    const rows = configuredPriceRows().filter(row => {
-        if(kind !== 'all' && row.nodeType !== kind) return false;
-        if(!query) return true;
-        return `${row.label} ${row.nodeType} ${row.variants.map(item => `${priceProviderName(providers.find(p => p.id === item.providerId))} ${item.modelId}`).join(' ')}`.toLowerCase().includes(query);
+    const configured=priceProviders();
+    const candidates=configuredPriceRows(configured).filter(row=>kind==='all'||row.nodeType===kind);
+    const exact=query&&candidates.some(row=>row.variants.some(item=>item.modelId.toLowerCase()===query));
+    const rows=candidates.filter(row=>{
+        if(!query||!exact&&row.label.toLowerCase().includes(query))return true;
+        for(const provider of configured){
+            const variants=row.providers[provider.id];
+            if(!variants)continue;
+            const platform=priceProviderName(provider).toLowerCase();
+            row.providers[provider.id]=variants.filter(({modelId,profile})=>exact
+                ?modelId.toLowerCase()===query
+                :[platform,modelId,profile?.variant_name,profile?.variant_name_en].join(' ').toLowerCase().includes(query));
+        }
+        return Object.values(row.providers).some(items=>items.length);
     });
-    if(kind === 'image_generation' && modelPricingCatalog.image_reference_prices?.rows?.length){
+    const providers=query&&rows.length?configured.filter(provider=>rows.some(row=>row.providers[provider.id]?.length)):configured;
+    document.getElementById('smartPriceRefresh').hidden=kind==='image_examples'||!providers.some(p=>p.id==='ai-money');
+    if(kind === 'image_examples' && modelPricingCatalog.image_reference_prices?.rows?.length){
         if(smartPriceComparisonNote){
             smartPriceComparisonNote.classList.remove('pending');
             smartPriceComparisonNote.textContent = priceUiText(
@@ -17202,43 +17263,61 @@ function renderPriceComparisonTable(){
         smartPriceComparisonBody.innerHTML = renderImageReferencePriceTable(query);
         return;
     }
-    const priceRecords = rows.flatMap(row => row.variants.map(item => item.record));
-    const statusCount = status => priceRecords.filter(record => record.status === status).length;
-    const fixedCount = statusCount('confirmed') + statusCount('free') + statusCount('tiered');
-    const variableCount = statusCount('formula') + statusCount('estimate') + statusCount('dynamic') + statusCount('account');
-    const unpublishedCount = statusCount('unpublished') + statusCount('pending');
     if(smartPriceComparisonNote){
-        smartPriceComparisonNote.classList.toggle('pending', unpublishedCount > 0);
-        smartPriceComparisonNote.textContent = priceUiText(
-            `已核实固定或阶梯价格 ${fixedCount} 项，公式、浮动或账号计费 ${variableCount} 项，官方未公开或待同步 ${unpublishedCount} 项。laohu 和 RunningHub 可点击“查询价格”：模型名称会自动复制，打开官方页面后粘贴搜索，再点击“详情”查看资费。最终以平台实际扣费为准。`,
-            `${fixedCount} fixed or tiered prices verified, ${variableCount} formula, variable, or account-billed items, and ${unpublishedCount} unpublished or pending items. For laohu and RunningHub, Check price copies the model name and opens the official page; paste it into search, then open Details. Final billing follows the provider.`
-        );
+        const feed=laohuPriceFeed.get();
+        const hasLaohu=providers.some(p=>p.id==='ai-money');
+        const stamp=feed.checked_at?new Date(feed.checked_at*1000).toLocaleString(window.StudioI18n?.lang?.()==='en'?'en-US':'zh-CN'):'';
+        const status={loading:priceUiText('正在读取模型小屋价目…','Loading Laohu pricing…'),
+            unavailable:priceUiText('模型小屋价目读取失败，可重查或查看官方详情。','Laohu pricing unavailable. Retry or open official details.'),
+            stale:priceUiText('更新失败，正在显示缓存价目','Update failed. Showing cached prices'),
+            ready:priceUiText('模型小屋价目读取时间','Laohu prices checked')};
+        smartPriceComparisonNote.classList.toggle('pending',hasLaohu&&['stale','unavailable'].includes(feed.status));
+        smartPriceComparisonNote.textContent=[hasLaohu?[status[feed.status],stamp].filter(Boolean).join(' '):'',
+            priceUiText('历史参考仅反映已有样本。本次预估见运行按钮，实扣以平台结算为准。','Historical prices reflect past samples. See Run for an estimate. Final charges depend on usage.')].filter(Boolean).join(' · ');
     }
     if(smartPriceComparisonSub) smartPriceComparisonSub.textContent = priceUiText(`${rows.length} 个模型分组 · ${providers.length} 个平台`, `${rows.length} model groups · ${providers.length} providers`);
-    if(!rows.length){ smartPriceComparisonBody.innerHTML = `<div class="price-comparison-empty">${escapeHtml(priceUiText('没有匹配的已启用模型','No enabled models match the filter'))}</div>`; return; }
+    if(!rows.length){ smartPriceComparisonBody.innerHTML = `<div class="price-comparison-empty">${escapeHtml(priceUiText('没有匹配的模型','No matching models'))}</div>`; return; }
     const header = `<thead><tr><th>${escapeHtml(priceUiText('模型 / 类型','Model / type'))}</th>${providers.map(provider => `<th>${escapeHtml(priceProviderName(provider))}</th>`).join('')}</tr></thead>`;
-    const body = rows.map(row => `<tr id="${escapeAttr(`smart-price-row-${row.key}`)}" data-price-row-key="${escapeAttr(row.key)}" data-price-model-ids="${escapeAttr(row.variants.map(item => item.modelId).join('|'))}" class="${row.key === smartPriceHighlightKey || row.variants.some(item => item.modelId === smartPriceHighlightModelId) ? 'highlight' : ''}"><td><div class="price-model-cell"><span class="price-model-name">${escapeHtml(row.label)}</span><span class="price-model-meta">${escapeHtml(priceUiText(row.nodeType.replace('_generation','') === 'text' ? '文本' : row.nodeType.replace('_generation',''), row.nodeType))}</span></div></td>${providers.map(provider => {
+    const body = rows.map(row => `<tr id="${escapeAttr(`smart-price-row-${row.key}`)}" data-price-row-key="${escapeAttr(row.key)}" data-price-model-ids="${escapeAttr(row.variants.map(item => item.modelId).join('|'))}" class="${row.key === smartPriceHighlightKey || row.variants.some(item => item.modelId === smartPriceHighlightModelId) ? 'highlight' : ''}"><td><div class="price-model-cell"><span class="price-model-name">${escapeHtml(row.label)}</span><span class="price-model-meta">${escapeHtml(priceUiText(...SMART_PRICE_NODE_TYPES.find(type=>type.key===row.nodeType).label))}</span></div></td>${providers.map(provider => {
         const variants = row.providers[provider.id] || [];
         const providerLabel = priceProviderName(provider);
         if(!variants.length) return `<td class="price-empty" data-provider-label="${escapeAttr(providerLabel)}"><span class="price-source">—</span></td>`;
         return `<td data-provider-label="${escapeAttr(providerLabel)}"><div class="price-provider-values">${variants.map(item => {
             const detail = priceUiText(item.record?.details_zh || item.record?.source_label_zh || '', item.record?.details_en || item.record?.source_label_en || '');
             const lookup = priceLookupButton(provider, item.modelId, item.record, row.nodeType);
-            const price = `<span class="price-value ${escapeAttr(item.record.status || 'pending')}">${escapeHtml(formatPriceRecord(item.record, row.nodeType))}</span>`;
+            const mode=provider.id==='ai-money'&&item.profile?capabilityVariantLabel(item.profile):'';
+            const price = `${mode&&mode!==item.modelId?`<span class="price-mode">${escapeHtml(mode)}</span>`:''}<span class="price-value ${escapeAttr(item.record.status || 'pending')}">${escapeHtml(formatPriceRecord(item.record, row.nodeType))}</span>`;
             const highlighted = provider.id === smartPriceHighlightProviderId && item.modelId === smartPriceHighlightModelId;
-            return `<div class="price-cell ${highlighted ? 'highlight' : ''}" data-price-provider-id="${escapeAttr(provider.id)}" data-price-model-id="${escapeAttr(item.modelId)}" title="${escapeAttr([item.modelId, detail].filter(Boolean).join(' · '))}">${price}${lookup}<span class="price-source price-model-id">${escapeHtml(item.modelId)}</span></div>`;
+            return `<div class="price-cell ${highlighted ? 'highlight' : ''}" data-price-provider-id="${escapeAttr(provider.id)}" data-price-model-id="${escapeAttr(item.modelId)}" title="${escapeAttr([item.modelId, detail].filter(Boolean).join(' · '))}">${price}<span class="price-source price-model-id">${escapeHtml(item.modelId)}</span>${provider.id==='ai-money'?renderLaohuPriceDetails(item):''}${lookup}</div>`;
         }).join('')}</div></td>`;
     }).join('')}</tr>`).join('');
+    const expanded=new Set([...smartPriceComparisonBody.querySelectorAll('details[open]')].map(el=>el.closest('.price-cell').dataset.priceModelId));
+    const filterKey=JSON.stringify([query,kind]);
+    const reset=smartPriceComparisonBody.dataset.filterKey!==filterKey;
+    smartPriceComparisonBody.dataset.filterKey=filterKey;
+    const top=reset?0:smartPriceComparisonBody.scrollTop,left=reset?0:smartPriceComparisonBody.scrollLeft;
+    const focused=document.activeElement?.closest('.price-cell');
+    const focusSelector=focused&&smartPriceComparisonBody.contains(focused)
+        ?`[data-price-provider-id="${CSS.escape(focused.dataset.priceProviderId)}"][data-price-model-id="${CSS.escape(focused.dataset.priceModelId)}"] ${document.activeElement.localName}`:'';
+
     smartPriceComparisonBody.innerHTML = `<table class="price-comparison-table">${header}<tbody>${body}</tbody></table>`;
+    smartPriceComparisonBody.querySelectorAll('details').forEach(el=>{el.open=expanded.has(el.closest('.price-cell').dataset.priceModelId);});
+    if(focusSelector)smartPriceComparisonBody.querySelector(focusSelector)?.focus({preventScroll:true});
+    smartPriceComparisonBody.scrollTo(left,top);
 }
 function populatePriceComparisonFilters(){
     if(!smartPriceComparisonKind) return;
     const current = smartPriceComparisonKind.value || 'all';
     smartPriceComparisonKind.innerHTML = `<option value="all">${escapeHtml(priceUiText('全部类型','All types'))}</option>${SMART_PRICE_NODE_TYPES.map(type => `<option value="${type.key}">${escapeHtml(priceUiText(type.label[0], type.label[1]))}</option>`).join('')}`;
-    smartPriceComparisonKind.value = SMART_PRICE_NODE_TYPES.some(type => type.key === current) ? current : 'all';
+    if(modelPricingCatalog.image_reference_prices?.rows?.length){
+        smartPriceComparisonKind.add(new Option(priceUiText('图片参考示例','Image examples'),'image_examples'));
+    }
+    smartPriceComparisonKind.value = [...smartPriceComparisonKind.options].some(option=>option.value===current)?current:'all';
 }
 function openSmartPriceComparison(target={}){
+    closeAllSmartPopovers();
     closeSmartTopPanels('prices');
+    if(apiProviders.some(item=>item.id==='ai-money'))void laohuPriceFeed.refresh();
     populatePriceComparisonFilters();
     if(target?.providerId && target?.modelId){
         smartPriceHighlightKey = priceModelKey(target.modelId, target.profile, target.nodeType);
@@ -33478,6 +33557,7 @@ runBtn.onclick = runSelectedNode;
 dynamicParams.addEventListener('click',event=>{
     if(!event.target.closest('[data-canvas-cost-refresh]'))return;
     event.preventDefault();event.stopPropagation();
+    if(dynamicParams.querySelector('[data-smart-price-jump]')?.dataset.providerId==='ai-money')void laohuPriceFeed.refresh();
     runCostController.refresh();cascadeCostController.refresh();
 });
 window.addEventListener('studio-lang-change',syncRunCostLabels);
@@ -33524,6 +33604,11 @@ smartPriceToggle?.addEventListener('click', event => {
     event.stopPropagation();
     if(smartPriceComparisonPanel?.classList.contains('open')) closeSmartPriceComparison();
     else openSmartPriceComparison();
+});
+document.getElementById('smartPriceRefresh')?.addEventListener('click',async event=>{
+    const button=event.currentTarget;
+    button.disabled=true;
+    try{await laohuPriceFeed.refresh(true);}finally{button.disabled=false;}
 });
 smartPriceComparisonClose?.addEventListener('click', event => {
     event.preventDefault();
@@ -34417,6 +34502,7 @@ window.addEventListener('studio-lang-change', () => {
         setImageEditMode(imageEditMode);
     }
     if(promptTemplatePanel?.classList?.contains('open')) renderPromptTemplatePanel();
+    if(smartPriceComparisonPanel?.classList.contains('open')){populatePriceComparisonFilters();renderPriceComparisonTable();}
     render();
 });
 let smartCanvasStartupPromise=null;
