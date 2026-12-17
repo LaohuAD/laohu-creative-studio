@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: 核对主分支同一程序的 Mac 和 Windows 回归
         id: verify
@@ -46,9 +46,9 @@ jobs:
               .head_branch == "main" and .path == ".github/workflows/regression.yml" and
               .status == "completed" and .conclusion == "success") | .head_sha')
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
-          # 仅允许当前提交，或本次只修改发布流程时的主分支直接前任。
+          # 只接受主分支近期提交，除发布流程外整个仓库必须完全一致。
           if [[ "$sha" != "$GITHUB_SHA" ]]; then
-            [[ "$sha" == "$(git rev-parse HEAD^1)" ]]
+            git rev-list --first-parent -3 HEAD | grep -Fx "$sha"
             git diff --exit-code --stat "$sha" HEAD -- . ':(exclude).github/workflows/publish-r2.yml'
           fi
           gh api "$endpoint/jobs" | jq -e --arg sha "$sha" '
@@ -59,7 +59,8 @@ jobs:
           echo "已确认 $sha 双平台回归通过，记录 $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" >> "$GITHUB_STEP_SUMMARY"
   publish:
     needs: [regression, verified-regression]
-    runs-on: ubuntu-latest
+    # Python 3.14.5 在 Ubuntu 24.04 有官方构建。
+    runs-on: ubuntu-24.04
     if: >-
       ${{ always() && !cancelled() && github.ref == 'refs/heads/main' &&
         (needs.regression.result == 'success' ||
