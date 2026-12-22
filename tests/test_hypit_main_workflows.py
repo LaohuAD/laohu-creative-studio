@@ -222,6 +222,17 @@ class HypitMainWorkflowTests(unittest.TestCase):
                 self.assertEqual(task["status"], "succeeded", task)
                 self.assertEqual(task["canvas_id"], "hypit-settings")
 
+                # The task row is committed before StudioExecution saves its result on the node.
+                # Wait for both writes before submitting the independent connect command.
+                deadline = time.monotonic() + 3
+                while True:
+                    source = next(node for node in load_canvas("hypit-settings")["nodes"] if node["id"] == "image-source")
+                    if any(version["id"] == task_ids[0] for version in source["resultVersions"]):
+                        break
+                    if time.monotonic() >= deadline:
+                        self.fail("任务已完成，但结果尚未写入来源节点")
+                    time.sleep(0.01)
+
                 before_connect = client.get("/api/hypit/settings-canvas").json()["canvas"]
                 self.assertFalse(before_connect["test_statuses"]["image-output"]["test_passed"])
                 self.assertEqual(before_connect["test_statuses"]["image-output"]["status"], "unconfigured")
