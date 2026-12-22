@@ -3506,19 +3506,19 @@ function whisperOutputBody(node, status){
     const sourceId=hypitIncomingConnections(node.id)[0]?.from;
     const source=nodes.find(item=>item.id===sourceId);
     if(source?.type!==SMART_NODE_TYPES.textGenerator || source.runSettings?.textProvider!=='ai-money'
-        || source.runSettings?.textModel!=='whisper-1')return '';
+        || !['whisper-1','stepfun/stepaudio-3-asr-max','voxtral-mini-transcribe-3.1','voxtral-small-transcribe-3.1'].includes(source.runSettings?.textModel))return '';
     const taskId=isCanvasSettingsMode
         ? source.resultVersions?.[source.activeResultVersion]?.id
         : hypitOutputStatusEntry(node).run_id;
     const task=source.creationTasks?.find(item=>item.id===taskId && item.runStatus==='succeeded');
-    if(task?.runSettings?.textProvider!=='ai-money' || task.runSettings.textModel!=='whisper-1')return '';
+    if(task?.runSettings?.textProvider!=='ai-money' || task.runSettings.textModel!==source.runSettings.textModel)return '';
     if(isCanvasSettingsMode){
         const current=textGenerationRequestForNode(source);
         if(current.message.trim() || current.audios.length!==1 || current.audios[0]!==task.runSnapshot?.audios?.[0])return '';
     }
     const media=task.images?.find(item=>item.kind==='text' && (item.resultId||item.result_id));
     const text=SMART_NODE_CONTRACT.textContentForMediaItem(media);
-    return text.trim() ? `<pre class="media-text-preview hypit-whisper-result" tabindex="0" aria-label="${escapeAttr(capabilityUiText('Whisper 转写结果','Whisper transcript'))}">${escapeHtml(text)}</pre>` : '';
+    return text.trim() ? `<pre class="media-text-preview hypit-whisper-result" tabindex="0" aria-label="${escapeAttr(capabilityUiText('转写结果','Transcript'))}">${escapeHtml(text)}</pre>` : '';
 }
 function hypitObserveRecipeChanges(){
     const currentIds=new Set();
@@ -15145,7 +15145,19 @@ function migrateLegacyMusicGeneratorNodes(){
     });
     return changed;
 }
+// The workbench checks the same cancellation signal before removing an editor.
+// Count content edits only. Panning and zooming never require a close prompt.
+let tabEditSequence = 0, tabSavedSequence = 0;
+if(window.frameElement?.dataset.projectModule === 'canvas'){
+    window.addEventListener('beforeunload', event=>{
+        if(canvasSyncSaveBlocked || canvasSyncConflictState || tabEditSequence !== tabSavedSequence){
+            event.preventDefault();
+            event.returnValue = '';
+        }
+    });
+}
 function scheduleSave(){
+    tabEditSequence++;
     scheduleRunCostEstimate();
     if(canvasSyncSaveBlocked||hypitResetPending) return;
     if(isSettingsCanvasMode)updateHypitOutputStatuses();
@@ -15202,6 +15214,7 @@ async function saveCanvas(options={}){
     if(!canvasId || !canvas || canvasSyncSaveBlocked || hypitResetPending) return false;
     if(canvasSyncInFlight){ canvasSyncSaveQueued = true; return false; }
     const started=performance.now();
+    const savingSequence = tabEditSequence;
     const storageCanvas = canvasSyncCurrentSnapshot();
     if(!storageCanvas) return false;
     const base = canvasSyncRetryBase || canvasSyncBase || storageCanvas;
@@ -15244,6 +15257,7 @@ async function saveCanvas(options={}){
         if(res.ok){
             const data = await res.json().catch(() => ({}));
             const savedCanvas = canvasSyncRememberBase(data.canvas || storageCanvas);
+            tabSavedSequence = savingSequence;
             if(syncServerMediaUrls(data.canvas?.nodes) || syncServerNodeNumbers(data.canvas?.nodes)){
                 canvas.nodes = nodes;
                 render();
@@ -17069,7 +17083,7 @@ function priceNodeTypeForModel(providerId, modelId, requestedType){
     if(requestedType !== 'music_generation' && priceProfileFor(providerId, modelId, 'music_generation')) return 'music_generation';
     if(requestedType === 'music_generation' && priceProfileFor(providerId, modelId, 'audio_generation')) return 'audio_generation';
     const normalized = String(modelId || '').toLowerCase();
-    if(requestedType === 'audio_generation' && /(suno|mureka|music|song|melody|lyrics)/.test(normalized)) return 'music_generation';
+    if(requestedType === 'audio_generation' && /(suno|mureka|music|song|melody|lyrics|lyria)/.test(normalized)) return 'music_generation';
     return requestedType;
 }
 function priceUnitForNodeType(nodeType){

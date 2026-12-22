@@ -65,13 +65,14 @@ def hypit_profile_reasons(slot_id: str, profile: Dict[str, Any], *, settings_can
     model_id = str(profile.get('model_id') or profile.get('catalog_model_id') or '').lower()
     inputs = profile.get('inputs') or {}
     audio = inputs.get('reference_audio') or {}
-    whisper = (settings_canvas and slot_id == 'text' and model_id == 'whisper-1'
+    from laohu_protocols import TRANSCRIPTION_MODELS
+    transcription = (settings_canvas and slot_id == 'text' and model_id in TRANSCRIPTION_MODELS
                and (profile.get('connection_id') or profile.get('provider_id')) == 'ai-money'
                and profile.get('operation') == 'transcription'
                and audio.get('media_type') == 'audio' and audio.get('min') == audio.get('max') == 1)
-    if not whisper and profile.get('operation') not in _SLOT_OPERATIONS.get(slot_id, set()):
+    if not transcription and profile.get('operation') not in _SLOT_OPERATIONS.get(slot_id, set()):
         reasons.append('OPERATION_NOT_ALLOWED')
-    if not whisper and not any(spec.get('media_type') == 'text' for spec in inputs.values()):
+    if not transcription and not any(spec.get('media_type') == 'text' for spec in inputs.values()):
         reasons.append('INPUT_TYPE_UNSUPPORTED')
     roles = _SLOT_INPUT_ROLES.get(slot_id, [])
     for key, spec in inputs.items():

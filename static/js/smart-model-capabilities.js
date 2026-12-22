@@ -65,6 +65,7 @@
     }
 
     const PROMPTLESS_DRAFT_TO_VIDEO_IDS = new Set([
+        'kling-v4.5-preview-draft-to-video',
         'seedance-2.5-standard-draft-to-video',
         'seedance-2.5-global-standard-draft-to-video'
     ]);
@@ -194,13 +195,21 @@
             const images = Number(inputCounts.image) || 0;
             const videos = Number(inputCounts.video) || 0;
             const audios = Number(inputCounts.audio) || 0;
+            if(profile.model_id === 'pixverse-v7' && (
+                values.generation_type === 'frame' && images !== 1 || audios && !images && !videos
+            )) issues.generation_type = 'PARAM_INVALID';
             if(values.generation_type === 'text' && (images || videos || audios)
                 || values.generation_type === 'frame' && (images < 1 || images > 2 || videos || audios)
                 || values.generation_type === 'reference' && !(images || videos || audios)){
                 issues.generation_type = 'PARAM_INVALID';
             }
         }
-        if(/^seedance-2\.5-(?:global-)?(?:flash|standard)-(?:t2v|i2v|multi)$/.test(String(profile?.model_id || '').trim())){
+        if(profile?.model_id === 'volc-subtitle-erase' && values.mode !== 'high_precision'){
+            for(const key of ['erase_type','encode_mode']){
+                if(values[key] && values[key] !== 'auto') issues[key] = 'PARAM_INVALID';
+            }
+        }
+        if(/^seedance-2\.[56]-(?:global-)?(?:flash|standard)-(?:t2v|i2v|multi)$/.test(String(profile?.model_id || '').trim())){
             if(values?.draft === true && String(values?.resolution || '') !== '480p'){
                 issues.resolution = 'PARAM_INVALID';
             }

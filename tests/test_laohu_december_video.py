@@ -22,6 +22,23 @@ def profile_for(model):
 
 
 class DecemberVideoContracts(unittest.TestCase):
+    def test_new_task_and_media_constraints(self):
+        build = main.ai_money_video_request_body
+        self.assertEqual(build("kling-v4.5-preview-draft-to-video", "", 5,
+                               capability_parameters={"metadata": {"draft_task_id": "sample"}}),
+                         {"model": "kling-v4.5-preview-draft-to-video", "metadata": {"draft_task_id": "sample"}})
+        self.assertEqual(build("volc-subtitle-erase", "", 5, video_urls=["clip"],
+                               capability_parameters={"metadata": {"mode": "standard"}})["metadata"],
+                         {"video_url": "clip", "mode": "standard"})
+        with self.assertRaises(HTTPException):
+            build("volc-subtitle-erase", "", 5, video_urls=["clip"],
+                  capability_parameters={"metadata": {"mode": "standard", "erase_type": "text"}})
+        with self.assertRaises(HTTPException):
+            build("seedance-2.6-flash-multi", "clouds", 5, image_urls=["frame"] * 11)
+        with self.assertRaises(HTTPException):
+            build("pixverse-v7", "clouds", 5, audio_urls=["audio"])
+        self.assertNotIn("prompt", build("pixverse-v7", "", 5, image_urls=["frame"]))
+
     def test_music_avatar_v4_defaults_and_input_checks(self):
         self.assertEqual(MUSIC_AVATAR_V4, "rh-ai-2119720152632049665")
         self.assertEqual(main.classify_upstream_model(MUSIC_AVATAR_V4), "video")
@@ -40,7 +57,7 @@ class DecemberVideoContracts(unittest.TestCase):
                 build(MUSIC_AVATAR_V4, "", 5, **{"image_urls": ["portrait"], "audio_urls": ["song"], **changes})
 
     def test_profiles_and_native_query_route_for_every_sku(self):
-        self.assertEqual(len(DECEMBER_VIDEO_MODELS), 27)
+        self.assertEqual(len(DECEMBER_VIDEO_MODELS), 45)
         for model in DECEMBER_VIDEO_MODELS:
             with self.subTest(model=model):
                 profile = profile_for(model)
@@ -253,6 +270,8 @@ class DecemberVideoHttpTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioT
         source_video = ["https://media.invalid/source.mp4"]
         image = ["https://media.invalid/first.png"]
         cases = {
+            "volc-subtitle-erase": ("", {"source_video": source_video}, {"mode": "high_precision", "erase_type": "subtitle"}),
+            "kling-v4.5-preview-draft-to-video": ("", {}, {"draft_task_id": "task_example"}),
             "comfyui-relayvsr-x2": ("", {"source_video": source_video}, {"detail": 0.85}),
             "comfyui-flashvsr-plus-2k": ("", {"source_video": source_video}, {}),
             "magi-2": ("waves", {"reference_audio": ["https://media.invalid/sea.wav"]},
@@ -263,6 +282,8 @@ class DecemberVideoHttpTests(ConfiguredProvidersMixin, unittest.IsolatedAsyncioT
         }
         for model in sorted(DECEMBER_VIDEO_MODELS):
             prompt, inputs, params = cases.get(model, ("clouds", {}, {"duration": 5}))
+            if model.endswith("-i2v"):
+                inputs = {"first_frame": image}
             if model in HAPPYWAN_MODELS:
                 if model.endswith('-i2v'):
                     inputs = {'first_frame':image}

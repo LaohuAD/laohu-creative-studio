@@ -4164,6 +4164,8 @@ def canvas_video_capability_parameters(payload: CanvasVideoRequest) -> Dict[str,
     }
     if payload.model in DECEMBER_VIDEO_MODELS:
         mapping["seed"] = ("seed", payload.seed)
+        if payload.model.startswith("seedance-2.6-global-"):
+            mapping["return_last_frame"] = ("return_last_frame", payload.return_last_frame)
     values = {
         parameter: value
         for request_field, (parameter, value) in mapping.items()
@@ -9034,6 +9036,10 @@ def ai_money_suno_request_body(model, prompt, capability_parameters=None):
         body["prompt"] = prompt_text
     body = merge_request_body(body, capability_parameters)
     action = model_name.removeprefix("suno-")
+    if action == "download":
+        if prompt_text or not str(body.get("task_id") or "").strip():
+            raise HTTPException(400, "下载歌曲需要填写 Suno 源任务 ID，无需提示词")
+        body["formats"] = [body.pop("format", "mp3")]
     if action == "upload-cover" and body.get("custom") is not True:
         body["gpt_description"] = body.pop("prompt", "")
     if action == "create-model":
@@ -9067,6 +9073,14 @@ def ai_money_flowmusic_request_body(model, prompt, reference_audio_url="", capab
 
 def ai_money_audio_request_body(model, prompt, reference_audio_url="", speaker="", audio_format="wav", sample_rate=24000, speech_rate=0, loudness_rate=0, pitch_rate=0, capability_parameters=None, *, image_urls=None, video_urls=None, audio_urls=None):
     model_name = normalize_laohu_model_id(selected_model(model, "doubao-seed-audio-1.0"))
+    if model_name in {"stepfun/stepaudio-3-tts", "voxtral-mini-tts-3.1", "laohu/lyria-4"}:
+        body = merge_request_body({"model": model_name, "prompt": str(prompt or "")}, capability_parameters)
+        refs = audio_urls or ([reference_audio_url] if reference_audio_url else [])
+        if refs:
+            if model_name != "laohu/lyria-4" or len(refs) != 1 or not refs[0].startswith("https://"):
+                raise HTTPException(400, "仅 Lyria 4 接受一段公开 HTTPS 器乐参考音频")
+            body.setdefault("metadata", {})["audio_urls"] = refs
+        return body
     if model_name in SEED_AUDIO_VARIANTS:
         try:
             return seed_audio_body(model_name, prompt, image_urls or [], video_urls or [],
@@ -9213,6 +9227,8 @@ def ai_money_audio_output_urls(raw):
 def ai_money_suno_output_urls(raw):
     data = raw["data"] if isinstance(raw.get("data"), dict) else raw
     result = data.get("result")
+    if isinstance(result, dict) and isinstance(result.get("files"), list):
+        return ai_money_audio_output_urls(result["files"])
     tracks = result.get("music") if isinstance(result, dict) else None
     if isinstance(tracks, list):
         # Suno may expose only the first track while the second is still rendering.
@@ -9562,7 +9578,7 @@ async def generate_ai_money_image(prompt, size, quality, model, reference_images
             )
             profile = ai_money_profile_from_model_id(model_name, "image_generation")
             ref_spec = profile["inputs"].get("reference", {})
-            if refs and ref_spec.get("mime_types"):
+            if refs and (ref_spec.get("mime_types") or ref_spec.get("max_total_bytes")):
                 known = [{**ref, "width": ref.get("natural_w") or ref.get("width") or None,
                           "height": ref.get("natural_h") or ref.get("height") or None} for ref in refs]
                 metadata = canvas_input_metadata(profile, {"reference": refs}, {"reference": known})
@@ -21094,7 +21110,7 @@ async def canvas_audio_generation(payload: CanvasAudioRequest, node_type: str = 
     model = str(profile.get("model_id") or model)
     payload.model = model
     capability_parameters = canvas_audio_capability_parameters(payload)
-    if model in SEED_AUDIO_VARIANTS or model in {"doubao-seed-audio-1.0", "bytedance-seed/seed-tts-3-0", "qwen/qwen3-tts-1.7b"} or model.startswith("mureka-v9.5-"):
+    if model in SEED_AUDIO_VARIANTS or model in {"doubao-seed-audio-1.0", "bytedance-seed/seed-tts-3-0", "qwen/qwen3-tts-1.7b"} or model.startswith("mureka-v9.5-") or model in {"stepfun/stepaudio-3-tts", "voxtral-mini-tts-3.1", "laohu/lyria-4"}:
         validate_laohu_media_metadata(profile, payload.prompt, payload.reference_images, payload.source_videos, references)
     platform_parameters = MODEL_CAPABILITY_REGISTRY.platform_parameters(profile, capability_parameters)
     kind = "音乐" if node_type == "music_generation" else "音频"
@@ -21167,7 +21183,7 @@ async def canvas_video(payload: CanvasVideoRequest):
     validate_canvas_video_prompt(profile, payload.prompt)
     model = str(profile.get("model_id") or model)
     if model in DECEMBER_VIDEO_MODELS or SEED_AUDIO_VARIANTS.get(model) == "dubbing":
-        if model.startswith("happywan-") and model.endswith("-i2v"):
+        if "first_frame" in profile.get("inputs", {}) and "last_frame" in profile["inputs"]:
             payload.images = sorted(payload.images, key=lambda item: item.role == "last_frame")
         validate_laohu_media_metadata(profile, payload.prompt, [item.url for item in payload.images], payload.videos, payload.audios)
     payload.model = model
@@ -21712,9 +21728,8 @@ async def generate_ai_money_special_text(payload, provider, profile, platform_pa
             try:
                 raw = response.json()
             except ValueError as exc:
-                if payload.model != "whisper-1":
-                    raise
-                raise HTTPException(status_code=502, detail="Whisper 转写接口未返回有效的 JSON 结果。") from exc
+                name = "Whisper" if payload.model == "whisper-1" else payload.model
+                raise HTTPException(status_code=502, detail=f"{name} 转写接口未返回有效的 JSON 结果。") from exc
         elif operation == "structured_decision":
             from laohu_protocols import decision_questions
             try:

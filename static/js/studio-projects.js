@@ -10,8 +10,9 @@
     const requestedModule = String(params.has('module') ? params.get('module') : (document.body?.dataset?.studioModule || 'canvas')).trim().toLowerCase();
     const moduleIsValid = supportedModules.includes(requestedModule);
     const module = moduleIsValid ? requestedModule : null;
+    const workspace = window.frameElement?.id === 'frame-' + module ? window.parent.StudioProjectTabs : null;
     const focusedProjectId = params.get('id') || '';
-    const state = { projects: [], loading: true, query: '', articleFilter: 'all', blockedProject: null, trashCount: 0, loadError: '', templates: [], templatesLoading: true, templatesError: '', selectedTemplateId: '', dialogReturn: null };
+    const state = { projects: [], loading: true, query: '', articleFilter: 'all', blockedProject: null, trashCount: 0, loadError: '', templates: [], templatesLoading: true, templatesError: '', selectedTemplateId: '' };
     const articleCategoryFilters = module === 'article' && document.body?.dataset?.studioModule === 'article'
         ? document.getElementById('articleCategoryFilters') : null;
     const articleCategoryTabs = articleCategoryFilters ? [...articleCategoryFilters.querySelectorAll('[data-article-filter]')] : [];
@@ -126,19 +127,19 @@
         return response.text();
     }
 
-    async function dialogAlert(message, options={}){
-        if(window.StudioDialog?.alert) return window.StudioDialog.alert(String(message || ''), options);
+    async function dialogAlert(message, options={}, host=window){
+        if(host.StudioDialog?.alert) return host.StudioDialog.alert(String(message || ''), options);
         setState('error', String(message || copy().operationFailed), '');
         return null;
     }
 
-    async function dialogConfirm(message, options={}){
-        if(window.StudioDialog?.confirm) return window.StudioDialog.confirm(String(message || ''), options);
+    async function dialogConfirm(message, options={}, host=window){
+        if(host.StudioDialog?.confirm) return host.StudioDialog.confirm(String(message || ''), options);
         return false;
     }
 
-    async function dialogPrompt(message, options={}){
-        if(window.StudioDialog?.prompt) return window.StudioDialog.prompt(String(message || ''), options);
+    async function dialogPrompt(message, options={}, host=window){
+        if(host.StudioDialog?.prompt) return host.StudioDialog.prompt(String(message || ''), options);
         return null;
     }
 
@@ -255,6 +256,27 @@
         return forms.join(' · ') || L('尚无角色', 'No avatar yet');
     }
 
+    // One action catalogue for the shelf, its compact view and workspace context menus.
+    function projectActions(project){
+        const text=copy();
+        const actions=[
+            ['open',text.open,'arrow-right'],
+            ['connect',text.connect,'plug-zap'],
+            ['separate',L('在新窗口打开','Open in new window'),'external-link'],
+            ['rename',text.rename,'pencil'],
+            ['media',L('项目素材','Project media'),'folder-open']
+        ];
+        if(project.module==='canvas') actions.push(['export-json',text.exportJson,'file-json'],['export-zip',text.exportZip,'package']);
+        actions.push(['delete',text.remove,'trash-2']);
+        return actions;
+    }
+    function actionMarkup(project,[type,title,icon],menu=false){
+        const utility=['separate','media','export-json','export-zip'].includes(type);
+        const cls=menu?(type==='delete'?'danger':'pt-action'):utility?'studio-card-utility':'studio-card-action'+(type==='open'?' open':type==='delete'?' danger':'');
+        const label=escapeHtml(title);
+        return `<button class="${cls}" type="button" data-card-action="${type}" data-project-id="${escapeHtml(project.id)}" title="${label}">${utility&&!menu?label:`<i data-lucide="${icon}" aria-hidden="true"></i><span>${label}</span>`}</button>`;
+    }
+
     function cardMarkup(project, index){
         const isHypit = project.module === 'hypit';
         const isArticle = module === 'article' || project.module === 'article';
@@ -263,10 +285,7 @@
         const isNovel = project.module === 'novel';
         const selected = focusedProjectId && focusedProjectId === project.id ? ' selected' : '';
         const icon = module === 'live2d' ? 'scan-face' : module === 'motion' ? 'film' : isHypit ? 'flask-conical' : isArticle ? 'notebook-pen' : isMusic ? 'music-2' : isScript ? 'scroll-text' : isNovel ? 'book-open' : 'layers-3';
-        const exports = project.module !== 'canvas' ? '' : `
-                <button class="studio-card-utility" type="button" data-card-action="export-json" data-project-id="${escapeHtml(project.id)}">${escapeHtml(copy().exportJson)}</button>
-                <button class="studio-card-utility" type="button" data-card-action="export-zip" data-project-id="${escapeHtml(project.id)}">${escapeHtml(copy().exportZip)}</button>
-            `;
+        const actions=projectActions(project);
         return `<article class="studio-project-card${selected}" data-project-id="${escapeHtml(project.id)}">
             <div class="studio-project-card-head">
             <div class="studio-project-card-icon${isHypit ? ' hypit' : isArticle ? ' article' : isMusic ? ' music' : ''}" data-module-label="${escapeHtml(moduleText().listTitle)}"><i data-lucide="${icon}" aria-hidden="true"></i></div>
@@ -278,16 +297,12 @@
             </div>
             <div class="studio-project-card-meta"><i data-lucide="clock-3" aria-hidden="true"></i><span>${escapeHtml(copy().updated)} ${escapeHtml(formatTime(project.updated_at))}</span></div>
             <div class="studio-project-card-actions">
-                <button class="studio-card-action open" type="button" data-card-action="open" data-project-id="${escapeHtml(project.id)}" title="${escapeHtml(copy().open)}"><i data-lucide="external-link" aria-hidden="true"></i><span>${escapeHtml(copy().open)}</span></button>
-                <button class="studio-card-action" type="button" data-card-action="connect" data-project-id="${escapeHtml(project.id)}" title="${escapeHtml(copy().connect)}"><i data-lucide="plug-zap" aria-hidden="true"></i><span>${escapeHtml(copy().connect)}</span></button>
+                ${actions.slice(0,2).map(item=>actionMarkup(project,item)).join('')}
                 <button type="button" class="studio-card-action shelf-more" popovertarget="actions-${index}" aria-label="${L('更多操作','More actions')}"><i data-lucide="ellipsis" aria-hidden="true"></i></button>
             </div>
             <div popover="auto" class="shelf-actions" id="actions-${index}" role="group" aria-labelledby="name-${index}">
                 <strong id="name-${index}">${escapeHtml(project.name || '')}</strong>
-                <button class="studio-card-action" type="button" data-card-action="rename" data-project-id="${escapeHtml(project.id)}" title="${escapeHtml(copy().rename)}"><i data-lucide="pencil" aria-hidden="true"></i><span>${escapeHtml(copy().rename)}</span></button>
-            <button class="studio-card-utility" type="button" data-card-action="media" data-project-id="${escapeHtml(project.id)}">${isEnglish()?'Project media':'项目素材'}</button>
-                ${exports}
-                <button class="studio-card-action danger" type="button" data-card-action="delete" data-project-id="${escapeHtml(project.id)}" title="${escapeHtml(copy().remove)}"><i data-lucide="trash-2" aria-hidden="true"></i><span>${escapeHtml(copy().remove)}</span></button>
+                ${actions.slice(2).filter(([type])=>workspace || type!=='separate').map(item=>actionMarkup(project,item)).join('')}
             </div>
         </article>`;
     }
@@ -429,17 +444,28 @@
         }
     }
 
-    async function loadProjects(){
-        state.loading = true;
-        state.loadError = '';
-        setState('loading', copy().loading, copy().loadingHint);
+    let listRequest = 0;
+    async function loadProjects({background=false}={}){
+        if(background && (state.loading || state.loadError)) return;
+        const request = ++listRequest;
+        if(!background){
+            state.loading = true;
+            state.loadError = '';
+            setState('loading', copy().loading, copy().loadingHint);
+        }
         try {
             const data = await api(`/api/studio/projects?module=${encodeURIComponent(module)}`);
-            state.projects = Array.isArray(data?.projects) ? data.projects : [];
+            if(request !== listRequest) return;
+            if(!Array.isArray(data?.projects)) throw new Error(copy().loadFailed);
+            if(background && JSON.stringify(state.projects) === JSON.stringify(data.projects)) return;
+            state.projects = data.projects;
             state.loading = false;
             renderProjects();
+            workspace?.sync(window, module, state.projects.map(p=>({id:p.id, name:p.name, url:projectPath(p)})),
+                () => loadProjects({background:true}), showProjectMenu);
             await refreshTrashBadge();
         } catch(error){
+            if(request !== listRequest || background) return;
             state.loading = false;
             const hint = error?.message || L('请确认服务端已装配共用项目路由。','Check that the shared project router is mounted on the server.');
             state.loadError = hint;
@@ -465,8 +491,11 @@
         refreshIcons();
     }
 
+    function projectPath(project){
+        return module === 'script' ? `/static/script.html?id=${encodeURIComponent(project?.id || '')}` : module === 'novel' ? `/static/novel.html?id=${encodeURIComponent(project?.id || '')}` : project?.url || (module === 'article' ? `/static/article.html?id=${encodeURIComponent(project?.id || '')}` : module === 'music' ? `/static/music.html?id=${encodeURIComponent(project?.id || '')}` : '');
+    }
     function navigatePopup(popup, project){
-        const path = module === 'script' ? `/static/script.html?id=${encodeURIComponent(project?.id || '')}` : module === 'novel' ? `/static/novel.html?id=${encodeURIComponent(project?.id || '')}` : project?.url || (module === 'article' ? `/static/article.html?id=${encodeURIComponent(project?.id || '')}` : module === 'music' ? `/static/music.html?id=${encodeURIComponent(project?.id || '')}` : '');
+        const path = projectPath(project);
         if(!path) return;
         const target = new URL(path, location.origin).href;
         if(popup){
@@ -477,9 +506,14 @@
         openFallback(project);
     }
 
-    function openProject(project, popup=null){
+    function openProject(project, separate=false){
         if(!project) return;
-        navigatePopup(popup || window.open('', '_blank'), project);
+        if(!separate && workspace) return workspace.open(window, module, project.id);
+        if(!separate && window.parent === window){
+            location.assign('/?' + new URLSearchParams({studioModule:module, studioProject:project.id}));
+            return;
+        }
+        navigatePopup(window.open('', '_blank'), project);
     }
 
     async function createProject(){
@@ -496,36 +530,39 @@
         }
     }
 
-    async function renameProject(project){
-        const name = await dialogPrompt(copy().confirmRename, { title: copy().confirmRename, defaultValue: project.name || '', placeholder: copy().renamePlaceholder });
+    async function renameProject(project,host=window){
+        const name = await dialogPrompt(copy().confirmRename, { title: copy().confirmRename, defaultValue: project.name || '', placeholder: copy().renamePlaceholder },host);
         if(name == null) return;
         if(!String(name).trim()){
-            await dialogAlert(copy().renameRequired, {type:'warning'});
+            await dialogAlert(copy().renameRequired, {type:'warning'},host);
             return;
         }
         try {
             await api(`/api/studio/projects/${encodeURIComponent(project.id)}?module=${encodeURIComponent(module)}`, { method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({module, name:String(name).trim(), revision:project.revision}) });
             await loadProjects();
-        } catch(error){ await dialogAlert(error?.message || copy().operationFailed, {type:'warning'}); }
+        } catch(error){ await dialogAlert(error?.message || copy().operationFailed, {type:'warning'},host); }
     }
 
-    async function deleteProject(project){
-        if(!await dialogConfirm(copy().confirmDelete(project.name || ''), {type:'danger', title:copy().remove})) return;
+    async function deleteProject(project,host=window){
+        if(workspace?.isOpen(module, project.id)){
+            await dialogAlert(L('请先关闭这个项目的工作台标签，确认草稿已保存后再删除。','Close this project tab and check your drafts before deleting.'), {type:'warning'},host);
+            return;
+        }
+        if(!await dialogConfirm(copy().confirmDelete(project.name || ''), {type:'danger', title:copy().remove},host)) return;
         try {
             await api(`/api/studio/projects/${encodeURIComponent(project.id)}?module=${encodeURIComponent(module)}${project.revision ? `&revision=${encodeURIComponent(project.revision)}` : ''}`, { method:'DELETE' });
             await loadProjects();
-        } catch(error){ await dialogAlert(error?.message || copy().operationFailed, {type:'warning'}); }
+        } catch(error){ await dialogAlert(error?.message || copy().operationFailed, {type:'warning'},host); }
     }
 
-    async function copyText(value){
+    async function copyText(value,field){
+        const doc=field.ownerDocument, clipboard=doc.defaultView.navigator.clipboard;
         try {
-            if(navigator.clipboard?.writeText){ await navigator.clipboard.writeText(value); return true; }
+            if(clipboard?.writeText){ await clipboard.writeText(value); return true; }
         } catch(e) {}
         try {
-            const textarea = document.createElement('textarea');
-            textarea.value = value; textarea.setAttribute('readonly',''); textarea.style.position = 'fixed'; textarea.style.opacity = '0';
-            document.body.appendChild(textarea); textarea.select();
-            const copied = document.execCommand('copy'); textarea.remove(); return copied;
+            field.focus();field.select();
+            return doc.execCommand('copy');
         } catch(e){ return false; }
     }
 
@@ -611,37 +648,39 @@
         guide.innerHTML=steps.map(([title,body],i)=>`<div><b>${i+1}</b><section><strong>${escapeHtml(title)}</strong><p>${escapeHtml(body)}</p></section></div>`).join('');
     }
 
-    async function showInstructions(title, intro, value){
-        let dialog=document.getElementById('studioConnectionDialog');
+    async function showInstructions(title, intro, value, host=window){
+        const doc=host.document;
+        let dialog=doc.getElementById('studioConnectionDialog');
         if(!dialog){
-            dialog=document.createElement('dialog');dialog.id='studioConnectionDialog';dialog.className='studio-instructions';
+            dialog=doc.createElement('dialog');dialog.id='studioConnectionDialog';dialog.className='studio-instructions';
             dialog.innerHTML='<h2></h2><p></p><textarea readonly></textarea><div><button data-copy class="studio-primary-button"></button><button data-close class="studio-secondary-button"></button></div>';
-            document.body.append(dialog);
+            doc.body.append(dialog);
             dialog.querySelector('[data-close]').onclick=()=>dialog.close();
-            dialog.addEventListener('close',()=>{if(dialog.open)return;const target=state.dialogReturn;state.dialogReturn=null;if(document.activeElement===document.body&&target?.isConnected)target.focus();});
+            dialog.addEventListener('close',()=>{if(dialog.open)return;const target=dialog.returnTarget;dialog.returnTarget=null;if(doc.activeElement===doc.body&&target?.isConnected)target.focus();});
         }
         dialog.querySelector('h2').textContent=title;dialog.querySelector('p').textContent=intro;
         dialog.querySelector('textarea').value=value;dialog.querySelector('textarea').setAttribute('aria-label',title);
         const button=dialog.querySelector('[data-copy]');button.textContent=L('复制指令','Copy instructions');
-        button.onclick=async()=>{button.textContent=await copyText(value)?L('已复制，请粘贴给 Agent','Copied — paste into your Agent'):L('请选中上方内容复制','Select the text above to copy');};
-        dialog.querySelector('[data-close]').textContent=L('关闭','Close');state.dialogReturn=document.activeElement;dialog.showModal();dialog.querySelector('textarea').focus();dialog.querySelector('textarea').select();
+        button.onclick=async()=>{button.textContent=await copyText(value,dialog.querySelector('textarea'))?L('已复制，请粘贴给 Agent','Copied — paste into your Agent'):L('请选中上方内容复制','Select the text above to copy');};
+        dialog.querySelector('[data-close]').textContent=L('关闭','Close');dialog.returnTarget=doc.activeElement;dialog.showModal();dialog.querySelector('textarea').focus();dialog.querySelector('textarea').select();
     }
 
     let instructionRequest = 0;
 
-    async function connectProject(project){
+    async function connectProject(project,host=window){
         const request = ++instructionRequest;
+        const stillCurrent = () => request === instructionRequest && (host===window || workspace?.isCurrent(module));
         try {
             const response = await api(`/api/studio/projects/${encodeURIComponent(project.id)}/connection?module=${encodeURIComponent(module)}&lang=${isEnglish()?'en':'zh'}`);
-            if(request !== instructionRequest) return;
+            if(!stillCurrent()) return;
             if(response?.project_id !== project.id || response.module !== module || typeof response.text !== 'string' || !response.text.trim()){
                 throw new Error(L('未取得这个项目的接入指令。请刷新项目列表后重试。','Could not verify the instructions for this project. Refresh the project list and try again.'));
             }
             const introduction = module === 'live2d'
                 ? L('复制指令发给外部 Agent，可以同时附图并说“把这张图做成我的虚拟形象，拆好眼口和双臂，试一下挥手”。已有角色可以说“把左手抬高一点，保留其他动作”或“把这个 GLB 设为同一角色的桌宠，接入我的工作状态”。', 'Send these instructions to your external Agent with an image and ask “Rig the face and arms, then test the wave.” For an existing avatar try “Raise the left arm a little” or “Use this GLB as my companion and connect my work status.”')
                 : L('点“复制指令”，粘贴到外部 Agent 对话中发送。可以同时写明任务。Agent 核对项目后会直接执行，并回复结果。','Choose Copy instructions and send them in your external Agent chat. Include your task in the same message. The Agent verifies the project, completes the task and reports back.');
-            await showInstructions(L('接入：','Connect: ')+(response.project?.name || project.name), introduction, response.text);
-        } catch(error){ if(request === instructionRequest) await dialogAlert(error?.message || copy().operationFailed, {type:'warning'}); }
+            await showInstructions(L('接入：','Connect: ')+(response.project?.name || project.name), introduction, response.text,host);
+        } catch(error){ if(stillCurrent()) await dialogAlert(error?.message || copy().operationFailed, {type:'warning'},host); }
     }
 
     async function prepareEnvironment(){
@@ -672,21 +711,21 @@
         return response?.canvas || response;
     }
 
-    async function exportCanvasJson(project){
+    async function exportCanvasJson(project,host=window){
         try {
             const canvas = await readCanvas(project);
             downloadBlob(new Blob([JSON.stringify(canvas, null, 2)], {type:'application/json'}), `${safeName(canvas?.title || project.name)}.json`);
-        } catch(error){ await dialogAlert(error?.message || copy().exportFailed, {type:'warning'}); }
+        } catch(error){ await dialogAlert(error?.message || copy().exportFailed, {type:'warning'},host); }
     }
 
-    async function exportCanvasZip(project){
+    async function exportCanvasZip(project,host=window){
         try {
             const canvas = await readCanvas(project);
             const response = await fetch('/api/canvas-workflows/export', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({nodes:canvas?.nodes || [], connections:canvas?.connections || [], settings:canvas?.settings || {}, name:canvas?.title || project.name, filename:`${safeName(canvas?.title || project.name)}.zip`, include_resources:true})});
             if(!response.ok) throw await responseError(response);
             downloadBlob(await response.blob(), `${safeName(canvas?.title || project.name)}.zip`);
-            await dialogAlert(copy().zipHint, {type:'info', title:copy().exported});
-        } catch(error){ await dialogAlert(error?.message || copy().exportFailed, {type:'warning'}); }
+            await dialogAlert(copy().zipHint, {type:'info', title:copy().exported},host);
+        } catch(error){ await dialogAlert(error?.message || copy().exportFailed, {type:'warning'},host); }
     }
 
     async function showImportGuide(){
@@ -751,9 +790,66 @@
 
     function projectById(id){ return state.projects.find(project => String(project.id) === String(id)); }
 
+    function performAction(type,id,event,host=window){
+        const project=projectById(id);
+        if(!project || (host!==window && !workspace?.isCurrent(module))) return;
+        switch(type){
+            case 'models': return host.open('/static/api-settings.html?section=hypit','_blank','noopener');
+            case 'media': return host.open('/static/asset-manager.html?'+new URLSearchParams({tab:'projects',module:project.module,project:project.id}), '_blank', 'noopener');
+            case 'open': return openProject(project,event.metaKey || event.ctrlKey || event.shiftKey);
+            case 'separate': return host.open(projectPath(project),'_blank','noopener');
+            case 'rename': return renameProject(project,host);
+            case 'delete': return deleteProject(project,host);
+            case 'connect': return connectProject(project,host);
+            case 'export-json': return exportCanvasJson(project,host);
+            case 'export-zip': return exportCanvasZip(project,host);
+        }
+    }
+
+    function showProjectMenu(id,x,y,host=window){
+        const project=projectById(id);
+        if(!project) return;
+        const doc=host.document;
+        doc.querySelector('.pt-context')?.remove();
+        const menu=doc.createElement('div');
+        menu.className='pt-context';
+        menu.popover='auto';
+        menu.setAttribute('role','group');
+        menu.setAttribute('aria-label',project.name);
+        menu.innerHTML='<strong>'+escapeHtml(project.name)+'</strong>'+projectActions(project).map(item=>actionMarkup(project,item,true)).join('');
+        doc.body.append(menu);
+        host.lucide?.createIcons({root:menu});
+        menu.addEventListener('toggle',()=>{if(!menu.matches(':popover-open'))menu.remove()});
+        menu.addEventListener('click',event=>{
+            const action=event.target.closest('[data-card-action]');
+            if(!action)return;
+            menu.hidePopover();
+            performAction(action.dataset.cardAction,id,event,host);
+        });
+        menu.addEventListener('keydown',event=>{
+            const items=[...menu.querySelectorAll('button')];
+            const i=items.indexOf(doc.activeElement);
+            const next={ArrowDown:i+1,ArrowUp:i-1,Home:0,End:items.length-1}[event.key];
+            if(next===undefined)return;
+            event.preventDefault();
+            items[(next+items.length)%items.length].focus();
+        });
+        menu.showPopover();
+        const bounds=menu.getBoundingClientRect();
+        menu.style.left=Math.max(6,Math.min(x,host.innerWidth-bounds.width-6))+'px';
+        menu.style.top=Math.max(6,Math.min(y,host.innerHeight-bounds.height-6))+'px';
+        menu.querySelector('button').focus({preventScroll:true});
+    }
+    page.addEventListener('contextmenu',event=>{
+        const card=event.target.closest('.studio-project-card');
+        if(!card || event.target.closest('[popover],input,textarea') || window.getSelection()?.toString())return;
+        event.preventDefault();
+        showProjectMenu(card.dataset.projectId,event.clientX,event.clientY);
+    });
+
     let dismissedMenu = false;
     page.addEventListener('pointerdown', event => {
-        dismissedMenu = !!page.querySelector('.shelf-actions:popover-open') && !event.target.closest('[popover]');
+        dismissedMenu = !!document.querySelector('.shelf-actions:popover-open,.pt-context:popover-open') && !event.target.closest('[popover]');
     });
     page.addEventListener('click', event => {
         const templateOption = event.target.closest('.article-template-option');
@@ -764,23 +860,13 @@
         const card = event.target.closest('.studio-project-card');
         if(card && !event.target.closest('button, a, [popover]') && !window.getSelection()?.toString() && !dismissedMenu){
 
-            card.querySelector('[data-card-action="open"]')?.click();
+            openProject(projectById(card.dataset.projectId), event.metaKey || event.ctrlKey || event.shiftKey);
             return;
         }
         const action = event.target.closest('[data-card-action]');
         action?.closest('[popover]')?.hidePopover();
         if(action){
-            const project = projectById(action.dataset.projectId);
-            if(!project) return;
-            const type = action.dataset.cardAction;
-            if(type === 'models') window.open('/static/api-settings.html?section=hypit','_blank','noopener');
-            if(type === 'media') window.open('/static/asset-manager.html?'+new URLSearchParams({tab:'projects',module:project.module,project:project.id}), '_blank', 'noopener');
-            if(type === 'open') openProject(project);
-            if(type === 'rename') renameProject(project);
-            if(type === 'delete') deleteProject(project);
-            if(type === 'connect') connectProject(project);
-            if(type === 'export-json') exportCanvasJson(project);
-            if(type === 'export-zip') exportCanvasZip(project);
+            performAction(action.dataset.cardAction,action.dataset.projectId,event);
             return;
         }
         const trashAction = event.target.closest('[data-trash-action]');
@@ -851,7 +937,6 @@
     window.addEventListener('message', event => {
         if(event.origin !== location.origin || event.source !== window.parent) return;
         if(event.data?.type === 'studio-lang' && event.data.lang && window.StudioI18n) window.StudioI18n.set(event.data.lang);
-        updateLanguage();
     });
 
     async function runtimeSetup(){

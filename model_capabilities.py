@@ -23,6 +23,7 @@ def generation_visibility_issue(profile: Dict[str, Any]) -> str:
         output_type = (profile.get('output') or {}).get('media_type') or str(profile.get('output_contract') or '').split(',')[0]
         exact_draft_exception = (
             model_id in {
+                'kling-v4.5-preview-draft-to-video',
                 'seedance-2.5-standard-draft-to-video',
                 'seedance-2.5-global-standard-draft-to-video',
             }
@@ -34,7 +35,15 @@ def generation_visibility_issue(profile: Dict[str, Any]) -> str:
             and draft_mapping == 'metadata.draft_task_id'
             and output_type == 'video'
         )
-        if not exact_draft_exception:
+        source_task = parameters.get('task_id') or {}
+        suno_download = (
+            model_id == 'suno-download' and operation == 'music_download'
+            and profile.get('node_type') == 'music_generation' and profile.get('inputs') == {}
+            and source_task.get('type') == 'string' and source_task.get('level') == 'required'
+            and (profile.get('request_mapping') or {}).get('task_id') == 'task_id'
+            and output_type == 'audio'
+        )
+        if not (exact_draft_exception or suno_download):
             return '生成输入契约尚未完整登记'
     expected = {'text_generation': 'text', 'image_generation': 'image', 'video_generation': 'video',
                 'audio_generation': 'audio', 'music_generation': 'audio'}.get(profile.get('node_type'))
@@ -187,7 +196,7 @@ def jimeng_image_resolution_options(model_id: str, mode: str = "text2image") -> 
 
 def _is_music_model_id(model_id: str) -> bool:
     lower = str(model_id or "").strip().lower()
-    return lower.startswith("flowmusic") or bool(re.search(r"(?:^|[-/:_])(music|mureka|suno)(?:[-/:_]|$)", lower))
+    return lower == "laohu/lyria-4" or lower.startswith("flowmusic") or bool(re.search(r"(?:^|[-/:_])(music|mureka|suno)(?:[-/:_]|$)", lower))
 
 
 _MODEL_TIER_LABELS = {
@@ -3398,9 +3407,9 @@ class ModelCapabilityRegistry:
         effective_parameters = self._effective_parameters(profile, parameters)
         mapping = profile.get("request_mapping") or {}
         platform_request: Dict[str, Any] = {}
-        from laohu_protocols import HAPPYWAN_MODELS, MUSIC_AVATAR_V4, music_avatar_values
+        from laohu_protocols import FRAME_VIDEO_MODELS, MUSIC_AVATAR_V4, music_avatar_values
         fields = {**inputs, **effective_parameters}
-        if profile.get("model_id") in HAPPYWAN_MODELS:
+        if profile.get("model_id") in FRAME_VIDEO_MODELS:
             # The two frame roles share one ordered array, even when the UI supplied the tail first.
             if profile["operation"] == "image_to_video":
                 frames = []

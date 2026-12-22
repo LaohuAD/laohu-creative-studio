@@ -736,3 +736,24 @@ html[data-studio-theme] .asset-grid {
     & .asset-card-meta { font:400 12px/1.45 var(--studio-font-ui); }
     & .asset-card:focus-within .asset-card-quick { opacity:1; pointer-events:auto; }
 }
+
+/* Same project menu in both the shelf document and its parent workbench. */
+.pt-context[popover] {
+    position:fixed;inset:auto;margin:0;padding:6px;box-sizing:border-box;
+    width:min(242px,calc(100vw - 12px));max-height:calc(100dvh - 12px);overflow:auto;
+    background:var(--studio-surface);color:var(--studio-text);border:1px solid var(--studio-line);
+    border-radius:12px;box-shadow:0 8px 32px var(--studio-shadow-color);font:14px/1.45 var(--studio-font-ui);
+}
+.pt-context strong {
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;
+    padding:7px 10px 10px;margin-bottom:4px;border-bottom:1px solid var(--studio-line);
+    font:600 13px/1.55 var(--studio-font-ui);color:var(--studio-muted);
+}
+.pt-context[popover] button {
+    display:flex;width:100%;min-height:36px;justify-content:flex-start;align-items:center;gap:11px;
+    padding:7px 10px;border:0;border-radius:7px;background:none;box-shadow:none;font:inherit;color:inherit;cursor:pointer;
+}
+.pt-context[popover] button svg {width:16px;height:16px;flex:none;stroke-width:1.8}
+.pt-context[popover] button.danger {color:var(--studio-danger);margin-top:5px}
+.pt-context[popover] button:is(:hover,:focus-visible) {background:var(--studio-accent-soft)}
+.pt-context[popover] button:focus-visible {outline:2px solid var(--studio-focus);outline-offset:-2px}

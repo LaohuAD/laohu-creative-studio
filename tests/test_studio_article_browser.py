@@ -1128,16 +1128,20 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id!==undefined)console.log(JSON
         self.assertEqual(after, before, "创建项目不应自动打开文章页或新增标签")
         self.assertEqual(type(self).fixture["requests"][0], {"method": "POST", "path": "/api/studio/projects", "body": {"module": "article", "name": "新文章样例"}})
 
-        # 新标签打开动作由真实卡片按钮触发；禁用弹窗拦截后核验新 target 的完整 URL。
         self.evaluate("document.querySelector('#frame-article').contentDocument.querySelector('[data-card-action=open][data-project-id=article-fixture]').click()")
-        opened = False
+        self.wait_for("""document.querySelector('iframe.active[data-project-module="article"][data-project-id="article-fixture"]')
+                      ?.contentWindow.location.href.includes('/static/article.html?id=article-fixture')""",
+                      "工作台未在当前标签区打开对应文章")
+        self.assertEqual({item.get("url") for item in self.targets() if item.get("type") == "page"}, before,
+                         "普通点击文章项目不应再打开浏览器页面")
+        self.evaluate("document.querySelector('#frame-article').contentDocument.querySelector('[data-card-action=separate][data-project-id=article-fixture]').click()")
         for _ in range(60):
             urls = {item.get("url", "") for item in self.targets() if item.get("type") == "page"}
-            if any("/static/article.html?id=article-fixture" in url for url in urls):
-                opened = True
+            if any("/static/article.html?id=article-fixture" in url for url in urls - before):
                 break
             time.sleep(0.1)
-        self.assertTrue(opened, f"显式打开未导航到文章 URL；targets={self.targets()}")
+        else:
+            self.fail("在新窗口打开未进入对应文章")
 
     def test_body_history_list_keeps_position_while_adoption_refreshes_manifest(self):
         self.navigate("/static/article.html?id=article-fixture")

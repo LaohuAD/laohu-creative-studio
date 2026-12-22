@@ -92,7 +92,9 @@ def _profile_fixture(profile):
         parameters.update(num_layers=3, layers="背景\n人物\n前景")
     elif model == "mai-transcribe-2.5":
         parameters["response_format"] = "verbose_json"
-    elif model == "typesafe/jev-1.13":
+    elif model == "volc-subtitle-erase":
+        parameters["mode"] = "high_precision"
+    elif model in {"typesafe/jev-1.13", "laohu/gm-decision-latest"}:
         parameters["questions"] = '{"route":{"type":"choice","instructions":"Choose a team","criteria":{"sales":"Purchases","service":"Repairs"}}}'
     elif model == "qwen/qwen3-tts-1.7b":
         parameters.pop("reference_text", None)
@@ -221,6 +223,29 @@ class ConfiguredModelCapabilityMatrixTests(ConfiguredProvidersMixin, unittest.Te
             parameters={},
         )
         self.assertEqual(dry_run["platform_request"]["--model"], "gpt-5.6-luna")
+
+    def test_laohu_december_update_reaches_management_and_enabled_canvas_options(self):
+        from studio_module_models import select_options_for_slot
+        import json
+
+        path = Path(main.BASE_DIR) / "data/model_capabilities/providers/ai-money.json"
+        models = json.loads(path.read_text(encoding="utf-8"))["models"]
+        added = {p["model_id"] for p in models if any(
+            src.get("checked_at") == "2026-12-22" for src in p.get("sources", [])
+        )}
+        self.assertEqual(len(added), 36)
+        provider = next(p for p in configured_providers() if p["id"] == "ai-money")
+        options = main.build_model_capability_catalog([provider])["options"]
+        management = main._build_model_management_catalog([provider])["options"]
+        for catalog in (management, options):
+            self.assertFalse(added - {item["catalog_model_id"] for item in catalog if item["selectable"]})
+        text = select_options_for_slot(options, "hypit", "text", settings_canvas=True)["options"]
+        self.assertTrue({"stepfun/stepaudio-3-asr-max", "voxtral-mini-transcribe-3.1",
+                         "voxtral-small-transcribe-3.1"} <= {o["catalog_model_id"] for o in text})
+        for field in ("chat_models", "image_models", "video_models", "audio_models"):
+            provider[field] = [mid for mid in provider[field] if mid not in added]
+        remaining = main.build_model_capability_catalog([provider])["options"]
+        self.assertFalse(added.intersection(item["catalog_model_id"] for item in remaining))
 
     def test_every_configured_ready_model_builds_a_no_network_request(self):
         providers = [provider for provider in main.load_api_providers() if provider.get("enabled") is not False]

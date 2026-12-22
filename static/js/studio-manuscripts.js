@@ -1799,9 +1799,24 @@
         }catch(error){if(startEpoch===state.requestEpoch)setStatus(error.message||L('同步更新失败','Could not sync updates'),'error');}
         finally{state.syncBusy=false;}
     }
+    function syncDirectoryToggle(){
+        const workspace=$('smWorkspace'), button=$('smDirectoryToggle');
+        const open=queryState()?workspace.classList.contains('sm-drawer-open'):!workspace.classList.contains('is-directory-collapsed');
+        const icon=open?'panel-left-close':'panel-left-open';
+        const name=production?.showingParts()?$('smPartsDirectoryTitle').textContent:
+            state.tab==='settings'?L('设定库目录','settings directory'):isNovel?L('小说目录','novel outline'):L('剧本目录','script outline');
+        $('smDrawerScrim').hidden=!(open && queryState());
+        button.setAttribute('aria-expanded',String(open));
+        button.title=button.ariaLabel=(open?L('收起','Collapse '):L('展开','Expand '))+name;
+        if(button.firstElementChild?.getAttribute('data-lucide')!==icon){
+            button.innerHTML='<i data-lucide="'+icon+'" aria-hidden="true"></i>';
+            window.lucide?.createIcons?.({root:button});
+        }
+    }
     function openDrawer(){
-        $('smWorkspace').classList.add('sm-drawer-open');$('smWorkspace').classList.remove('is-directory-collapsed');
-        $('smDirectoryToggle').setAttribute('aria-expanded','true');
+        $('smWorkspace').classList.toggle('sm-drawer-open',queryState());
+        if(!queryState())$('smWorkspace').classList.remove('is-directory-collapsed');
+        syncDirectoryToggle();
         if(queryState()){
             const partLink=$('smPartsNav')?.querySelector('.sm-tree-select');
             if(production?.showingParts())(partLink||$('smDirectoryClose')).focus();
@@ -1812,7 +1827,7 @@
         const overlay=queryState(),wasOpen=$('smWorkspace').classList.contains('sm-drawer-open');
         $('smWorkspace').classList.remove('sm-drawer-open');
         if(!overlay)$('smWorkspace').classList.add('is-directory-collapsed');
-        $('smDirectoryToggle').setAttribute('aria-expanded','false');
+        syncDirectoryToggle();
         if(overlay&&wasOpen)$('smDirectoryToggle').focus();
     }
     function closeDrawerForOverlay(){if(queryState()&&$('smWorkspace').classList.contains('sm-drawer-open'))closeDrawer();}
@@ -1852,7 +1867,7 @@
         $('smRefreshButton').title=$('smRefreshButton').ariaLabel=L('重新读取','Refresh');
         $('smLanguageButton').textContent=english?'EN':'中';$('smLanguageButton').title=$('smLanguageButton').ariaLabel=L('切换语言','Switch language');
         $('smThemeButton').title=$('smThemeButton').ariaLabel=L('切换明暗模式','Switch appearance');
-        $('smDirectoryToggle').title=$('smDirectoryToggle').ariaLabel=L('打开或收起目录','Toggle outline');
+        syncDirectoryToggle();
         $('smTextSize').title=$('smTextSize').ariaLabel=L('正文字号（仅影响本机显示）','Text size on this device');
         $('smDirectoryClose').title=$('smDirectoryClose').ariaLabel=L('关闭目录','Close outline');
         $('smEditButton').querySelector('span').textContent=L('编辑正文','Edit text');
@@ -1967,13 +1982,18 @@
             if(dialog)renderOptimizationCost(dialog,state.optimizationRuns.get(dialog.key));
         });
         window.addEventListener('message',event=>{if(event.origin!==location.origin||event.source!==window.parent)return;if(event.data?.type==='studio-lang'&&event.data.lang)window.StudioI18n?.set?.(event.data.lang);if(event.data?.type==='studio-theme')window.StudioTheme?.applyPreference?.(event.data.preference);});
-        window.addEventListener('resize',()=>{if(!queryState())$('smWorkspace').classList.remove('sm-drawer-open');});
+        matchMedia('(max-width: 1020px)').addEventListener('change',()=>{
+            // A narrow-screen click can arrive before the media query event.
+            if(!queryState())$('smWorkspace').classList.remove('sm-drawer-open');
+            syncDirectoryToggle();
+        });
+        new MutationObserver(syncDirectoryToggle).observe($('smDirectoryTitle'),{childList:true});
+        if(!isNovel)new MutationObserver(syncDirectoryToggle).observe($('smPartsDirectoryTitle'),{childList:true,attributes:true,attributeFilter:['hidden']});
         document.addEventListener('visibilitychange',()=>{if(!document.hidden)void syncRemote();});
     }
     async function init(){
         bind();applyLanguage();
         if(!isNovel)production=window.ScriptProduction({api,post,commandPayload,projectId,root,L,esc,icons,treeButton,treeDisclosure,beforeNavigate,selectOutline,closeDrawerForOverlay,setStatus,validCommandReceipt});
-        if(queryState()){$('smWorkspace').classList.remove('sm-drawer-open');$('smDirectoryToggle').setAttribute('aria-expanded','false');}
         if(!projectId){$('smProjectName').textContent=L('缺少项目 ID','Project ID required');setStatus(L('项目链接缺少 id 参数。请从对应模块的项目列表打开作品。','The project link has no id parameter. Open this work from its module list.'),'error');return;}
         try{await loadSummary(false);}catch(error){$('smProjectName').textContent=L('暂时无法读取作品','Could not load work');setStatus(L('读取作品失败：','Could not open work: ')+(error.message||''),'error');}
         state.syncTimer=window.setInterval(()=>{void syncRemote();},5000);

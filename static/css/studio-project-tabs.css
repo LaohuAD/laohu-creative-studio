@@ -1,0 +1,119 @@
+/* Host navigation only. Each editor continues to lay out its own viewport. */
+.stage {
+    --pt-scale:var(--studio-ui-scale,1);
+    --pt-bar:calc(46px * var(--pt-scale));
+    --pt-width:clamp(210px,calc(238px * var(--pt-scale)),285px);
+    --pt-rule:color-mix(in srgb,var(--studio-line) 65%,transparent);
+    min-width:0;
+    min-height:0;
+}
+.stage.pt-enabled > iframe {
+    top:var(--pt-bar);
+    height:calc(100% - var(--pt-bar));
+    transition:none;
+    transform:none;
+}
+.stage.pt-split > iframe[data-project-module] {
+    left:var(--pt-width);
+    width:calc(100% - var(--pt-width));
+}
+.stage > iframe:not(.active) {visibility:hidden;pointer-events:none;transition:none;filter:none;transform:none}
+.stage > iframe[data-project-module]:not(.active){content-visibility:hidden}
+.project-switcher[hidden], .project-switcher [hidden]{display:none!important}
+.project-switcher {
+    position:absolute;
+    inset:0;
+    z-index:3;
+    pointer-events:none;
+    color:var(--studio-text);
+    font:calc(13px * var(--pt-scale))/1.4 var(--studio-font-ui);
+}
+.project-switcher > * {pointer-events:auto}
+.project-switcher :is(button,input) {color:inherit;font:inherit;min-width:0;border:none;background:none}
+.project-switcher button {
+    display:inline-flex;align-items:center;justify-content:center;gap:7px;cursor:pointer;
+    min-height:32px;padding:0 9px;border-radius:8px;white-space:nowrap;
+}
+.project-switcher button:hover {background:var(--studio-accent-soft);color:var(--studio-accent-text)}
+.project-switcher button:focus-visible,.project-switcher .pt-find:focus-within {
+    outline:2px solid var(--studio-focus);outline-offset:-2px;
+}
+.project-switcher svg {height:1.26em;width:1.26em;flex:none;stroke-width:1.75}
+.pt-header {
+    position:absolute;inset:0 0 auto;height:var(--pt-bar);padding:0 10px;
+    display:flex;gap:8px;align-items:center;background:var(--studio-bg);border-bottom:1px solid var(--pt-rule);
+}
+.pt-header > button {flex:none;color:var(--studio-muted)}
+.pt-header .pt-home[aria-current=true], .pt-row:has([aria-current=true]) {
+    background:var(--studio-soft-strong);color:var(--studio-accent-text);font-weight:600;
+}
+.pt-tabs {flex:1;min-width:0;height:100%;display:flex;align-items:end;overflow:auto;scrollbar-width:none}
+.pt-tabs::-webkit-scrollbar {display:none}
+.pt-tab {
+    position:relative;flex:none;display:flex;align-items:center;height:calc(100% - 5px);
+    max-width:min(18em,100%);min-width:min(8em,100%);padding:0 5px 0 3px;
+}
+.pt-tab:not(:has([aria-current=true]))::before {
+    content:'';position:absolute;left:0;height:1.25em;border-left:1px solid var(--studio-line);
+}
+.pt-tab:has([aria-current=true]){
+    color:var(--studio-accent-text);background:var(--studio-surface);font-weight:600;
+    border-radius:11px 11px 0 0;box-shadow:inset 0 3px var(--studio-accent-line);
+}
+.project-switcher .pt-name {justify-content:flex-start;flex:1;gap:0;text-align:left;height:100%}
+.pt-start {overflow:hidden;text-overflow:ellipsis;white-space:pre}
+.pt-end {flex:none;white-space:pre;max-width:52%;overflow:hidden;text-overflow:ellipsis}
+.project-switcher :is(.pt-close,.pt-pin,.pt-hide,.pt-toggle){flex:none;width:32px;padding:0;color:var(--studio-muted)}
+.project-switcher :is(.pt-close,.pt-pin){width:26px;min-height:26px}
+.project-switcher :is(.pt-close,.pt-pin) svg {width:1.1em;height:1.1em}
+.pt-shade {position:absolute;inset:var(--pt-bar) 0 0;background:#1115}
+#ptDirectory,.pt-picker {
+    display:flex;flex-direction:column;position:absolute;background:var(--studio-surface);
+    top:var(--pt-bar);padding:12px 9px 0;
+}
+#ptDirectory {left:0;bottom:0;width:min(var(--pt-width),95%);border-right:1px solid var(--pt-rule)}
+.pt-heading {display:flex;align-items:center;justify-content:space-between;gap:4px;margin:0 3px 10px 10px}
+.pt-heading strong {font-size:1.23em}
+.pt-find {
+    display:flex;align-items:center;gap:7px;background:var(--studio-card);margin:0 4px 10px;
+    border:1px solid var(--pt-rule);padding:0 10px;min-height:36px;border-radius:9px;color:var(--studio-faint);
+}
+.pt-find input {flex:1;outline:none;height:100%;color:var(--studio-text)}
+.pt-find input::placeholder {color:var(--studio-faint)}
+.pt-projects,.pt-results {overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--studio-scrollbar) transparent;padding-bottom:12px}
+.pt-label {font-size:.93em;color:var(--studio-faint);margin:15px 10px 6px;text-align:left;font-weight:500}
+.pt-label:first-child {margin-top:6px}
+.pt-row {display:flex;align-items:center;border-radius:8px;padding-right:4px;position:relative;min-height:39px}
+.pt-row.is-open::before {content:'';position:absolute;left:7px;width:6px;height:6px;border-radius:50%;background:var(--studio-accent-text);pointer-events:none}
+.pt-row .pt-name {min-height:39px;padding:6px 2px 6px 20px}
+.pt-row:hover {background:var(--studio-accent-soft)}
+.pt-row .pt-name:hover {background:none}
+.pt-pin {opacity:0}
+.pt-pin[aria-pressed=true],.pt-row:hover .pt-pin,.pt-row:focus-within .pt-pin {opacity:1}
+.pt-picker {
+    border:1px solid var(--studio-line);border-radius:12px;box-shadow:0 8px 30px var(--studio-shadow-color);
+    position:absolute;background:var(--studio-surface);z-index:2;
+}
+.pt-picker {right:8px;width:min(370px,96%);max-height:calc(90% - var(--pt-bar))}
+.pt-picker .pt-start {white-space:normal;overflow-wrap:anywhere}
+@media (max-width:1050px) {
+    .pt-header{gap:3px;padding:0 4px}
+    .pt-header .pt-home,.pt-header .pt-list{padding:0 7px}
+    #ptDirectory {box-shadow:5px 8px 23px var(--studio-shadow-color)}
+}
+@media (max-width:620px){.pt-header .pt-home span{display:none}}
+@media (hover:none){.pt-pin{opacity:1}}
+
+/* The Agent instructions opened from a tab belong above the visible editor. */
+.app-shell ~ .studio-instructions {
+    margin:auto;width:min(760px,92vw);max-height:90dvh;overflow:auto;padding:24px;
+    background:var(--studio-surface);color:var(--studio-text);border:1px solid var(--studio-line);
+    border-radius:16px;font:14px/1.65 var(--studio-font-ui);
+}
+.studio-instructions::backdrop {background:#0007;backdrop-filter:blur(5px)}
+.studio-instructions h2 {font-size:18px;font-weight:650;overflow-wrap:anywhere}
+.studio-instructions p {color:var(--studio-muted);margin:12px 0}
+.studio-instructions textarea {width:100%;height:min(220px,38vh);resize:vertical;padding:14px;border:1px solid var(--studio-line);border-radius:9px;background:var(--studio-card);color:inherit;font:13px/1.7 monospace}
+.studio-instructions>div {display:flex;justify-content:flex-end;flex-wrap:wrap;gap:10px;margin-top:14px}
+.studio-instructions button {border-radius:8px;padding:8px 15px;background:var(--studio-soft);color:var(--studio-text)}
+.studio-instructions button[data-copy] {background:var(--studio-accent);color:var(--studio-strong-text)}

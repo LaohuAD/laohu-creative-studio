@@ -30,12 +30,24 @@ HAPPYWAN_MODELS = {
     for edition in ("standard", "prime")
     for mode in ("t2v", "i2v", "r2v")
 }
-DECEMBER_VIDEO_GENERATORS = AUTO_MODE_VIDEO_MODELS | PIXVERSE_MAX_MODELS | H3_REFERENCE_WORKFLOWS | HAPPYWAN_MODELS
-DECEMBER_VIDEO_MODELS = DECEMBER_VIDEO_GENERATORS | COMFY_VIDEO_UPSCALERS
+SEEDANCE_26_MODELS = {
+    f"seedance-2.6-{edition}-{mode}"
+    for edition in ("standard", "global-standard", "flash")
+    for mode in ("t2v", "i2v", "multi")
+} | {"seedance-2.6-lowprice", "seedance-2.6-flash-lowprice"}
+KLING_45_MODELS = {"kling-v4.5-preview-t2v", "kling-v4.5-preview-i2v"}
+FRAME_VIDEO_MODELS = HAPPYWAN_MODELS | SEEDANCE_26_MODELS | KLING_45_MODELS
+KLING_DRAFT = "kling-v4.5-preview-draft-to-video"
+SUBTITLE_ERASE = "volc-subtitle-erase"
+REFERENCE_GENERATORS = SEEDANCE_26_MODELS | KLING_45_MODELS | {"pixverse-v7", "magi-2-per-task", "laohu-video-muse2"}
+TRANSCRIPTION_MODELS = {"whisper-1", "stepfun/stepaudio-3-asr-max", "voxtral-mini-transcribe-3.1", "voxtral-small-transcribe-3.1"}
+DECEMBER_VIDEO_GENERATORS = REFERENCE_GENERATORS | AUTO_MODE_VIDEO_MODELS | PIXVERSE_MAX_MODELS | H3_REFERENCE_WORKFLOWS | HAPPYWAN_MODELS
+DECEMBER_VIDEO_MODELS = DECEMBER_VIDEO_GENERATORS | COMFY_VIDEO_UPSCALERS | {KLING_DRAFT, SUBTITLE_ERASE}
 NATIVE_REFERENCE_VIDEO_MODELS = DECEMBER_VIDEO_GENERATORS | MINIMAX_WORKFLOW_MODELS | {"minimax-h3-comfyui-max"}
 NANO_BANANA_3_MODELS = {"laohu-image-nb-3", "laohu-image-nb-3-lowprice"}
 NANO_BANANA_3_LAYERS = {"laohu-image-nb-3-layer-decomposition", "laohu-image-nb-3-layer-decomposition-lowprice"}
 DECEMBER_IMAGE_MODELS = NANO_BANANA_3_MODELS | NANO_BANANA_3_LAYERS | {
+    "comfyui-wonder-3.5", "comfyui-moss-portrait", "laohu-image-muse2", "laohu-ideogram-4.6",
     "Anima-base-t2i", "Anima-v1-t2i", "moss-image", "moss-image-jc", "recraft-v2", "qwen-image-global-2.1",
     "flux-3.1-image", "ideogram-v4.6", "ideogram-v4.6-edit",
     "comfyui-ben3-background-removal", "comfyui-rmbg3-background-removal",
@@ -266,7 +278,7 @@ def validate_parameters(model, parameters, counts=None, roles=None, metadata=Non
         validate_mureka_95(model, p, counts)
     if model == "mai-transcribe-2.5" and (p.get("diarize") or p.get("timestamp_granularity")) and p.get("response_format") != "verbose_json":
         raise ValueError("时间戳和说话人标注需要 verbose_json 返回格式")
-    if model == "typesafe/jev-1.13":
+    if model in {"typesafe/jev-1.13", "laohu/gm-decision-latest"}:
         decision_questions(p.get("questions"))
     if model == "qwen/qwen3-tts-1.7b" and counts:
         has_reference = bool(counts.get("audio") or roles.get("reference_audio"))
@@ -361,6 +373,50 @@ def minimax_h3_body(prompt, images, videos, audios, parameters):
 
 def validate_december_video(model, parameters, counts, prompt):
     images, videos, audios = (counts.get(kind, 0) for kind in ("image", "video", "audio"))
+    if model == KLING_DRAFT:
+        if not str(_parameter(parameters, "draft_task_id") or "").strip() or images or videos or audios or (prompt or "").strip():
+            raise ValueError("Kling 样片转正片只接受本账号的 4.5 Preview 480p 样片任务 ID")
+        return
+    if model == SUBTITLE_ERASE:
+        if videos != 1 or images or audios or (prompt or "").strip():
+            raise ValueError("字幕擦除只接受一段视频")
+        if _parameter(parameters, "mode") != "high_precision" and any(
+            _parameter(parameters, key) not in (None, "", "auto") for key in ("erase_type", "encode_mode")
+        ):
+            raise ValueError("只有高精度模式可设置擦除范围和编码偏好")
+        return
+    if model in REFERENCE_GENERATORS:
+        from model_capabilities import ai_money_profile_from_model_id
+        inputs = ai_money_profile_from_model_id(model, "video_generation")["inputs"]
+        for kind in ("image", "video", "audio"):
+            specs = [spec for spec in inputs.values() if spec["media_type"] == kind]
+            if not sum(s["min"] for s in specs) <= counts.get(kind, 0) <= sum(s["max"] for s in specs):
+                raise ValueError(f"{model} 的 {kind} 输入数量不符合模型要求")
+        if model in KLING_45_MODELS and prompt:
+            ascii_count = sum(ch.isascii() for ch in prompt)
+            if ascii_count * 22000 + (len(prompt) - ascii_count) * 52000 > 52000 * 22000:
+                raise ValueError("Kling 4.5 提示词超过中英文混合长度上限")
+        task = _parameter(parameters, "omni_reference_task_type")
+        if task in ("extend", "edit"):
+            if not videos or _parameter(parameters, "ratio", "aspect_ratio") != "adaptive":
+                raise ValueError("视频编辑或续写需要源视频和自适应比例")
+            if task == "edit" and str(_parameter(parameters, "duration", "seconds")) != "-1":
+                raise ValueError("视频编辑需选择自动时长")
+        mode = _parameter(parameters, "generation_type")
+        single_frame = images == 1 and not videos and not audios
+        if mode == "frame" and not single_frame:
+            raise ValueError("首帧模式只接受一张图片")
+        if mode == "text" and (images or videos or audios):
+            raise ValueError("文生视频模式不接受参考素材")
+        if mode == "reference" and not (images or videos):
+            raise ValueError("参考模式需要图片或视频")
+        if model == "pixverse-v7":
+            if audios and not (images or videos):
+                raise ValueError("PixVerse 参考音频需搭配图片或视频")
+            if prompt and len(prompt) > 5000:
+                raise ValueError("PixVerse V7 提示词最多 5000 个字符")
+            if single_frame and mode in (None, "", "frame", "auto"):
+                return
     if model in COMFY_VIDEO_UPSCALERS:
         if videos != 1 or images or audios or (prompt or "").strip():
             raise ValueError("视频超分只接受一条源视频")
@@ -432,9 +488,9 @@ def december_video_parameters(model, mapped, legacy, seconds):
                 supplied.update({f"metadata.{key}": item for key, item in value.items()})
             else:
                 supplied[path] = value
-    if model in HAPPYWAN_MODELS and "metadata.duration" in supplied:
+    if model in FRAME_VIDEO_MODELS and "metadata.duration" in supplied:
         if supplied["metadata.duration"] != -1 or "seconds" in supplied:
-            raise ValueError("HappyWan 自动时长应仅传 metadata.duration=-1")
+            raise ValueError("自动时长应仅传 metadata.duration=-1")
         supplied["seconds"] = supplied.pop("metadata.duration")
     if "duration" in specs:
         supplied.setdefault("seconds", seconds)
@@ -515,6 +571,10 @@ def native_video_body(model, prompt, seconds, images, videos, audios, parameters
         # 该应用只接收 node_values，不发送通用视频模型的秒数或素材数组。
         values = music_avatar_values(p, {"reference": images, "reference_audio": audios, "prompt": prompt})
         return {"model": model, "node_values": values}
+    if model == SUBTITLE_ERASE:
+        return {"model": model, "metadata": {**p.get("metadata", {}), "video_url": videos[0]}}
+    if model == KLING_DRAFT:
+        return {"model": model, "metadata": {"draft_task_id": _parameter(p, "draft_task_id").strip()}}
     if model in COMFY_VIDEO_UPSCALERS:
         metadata = {"video_url": list(videos)}
         if model == "comfyui-relayvsr-x2":
@@ -591,7 +651,12 @@ def native_video_body(model, prompt, seconds, images, videos, audios, parameters
             metadata["audio_urls"] = list(audios)
         body["metadata"] = metadata
         body = merge_body(body, p, omit={"metadata", "seconds", "duration"})
-        if model in HAPPYWAN_MODELS and body["seconds"] == "-1":
+        if model == "pixverse-v7":
+            if not prompt.strip():
+                body.pop("prompt")
+            if len(images) == 1 and not videos and not audios and metadata.get("generation_type", "frame") == "frame":
+                body["metadata"].pop("ratio", None)
+        if model in FRAME_VIDEO_MODELS and body["seconds"] == "-1":
             del body["seconds"]
             body["metadata"]["duration"] = -1
         return body
