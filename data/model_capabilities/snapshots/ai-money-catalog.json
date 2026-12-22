@@ -12,12 +12,7 @@
     "deepseek/deepseek-v4-flash",
     "deepseek/deepseek-v4-pro",
     "deepseek/deepseek-v4.1-flash",
-    "glm-5",
-    "glm-5-turbo",
-    "glm-5.1",
-    "glm-5.2",
     "glm-5.3",
-    "glm-5v-turbo",
     "glm/glm-5.3-flash",
     "kimi-k3",
     "kling-elements-advanced",
@@ -48,7 +43,6 @@
     "minmax-h3-context-ir-text",
     "moonshotai/kimi-k3.1-pro",
     "qwen/qwen3.6-flash",
-    "qwen/qwen3.6-plus",
     "qwen/qwen3.7-max",
     "qwen/qwen3.7-plus",
     "qwen/qwen3.8-flash-next",
@@ -57,7 +51,17 @@
     "qwen/qwen4-35b-a3b",
     "tencent/hy4-flash",
     "typesafe/jev-1.13",
-    "whisper-1"
+    "whisper-1",
+    "deepseek/deepseek-v4.1-flash-1214",
+    "laohu-op-5.6",
+    "laohu-sn-5.6",
+    "laohu/g6.3-astra-lowprice",
+    "laohu/gm-helium",
+    "laohu/muse-glimmer-1.5",
+    "laohu/gm-decision-latest",
+    "stepfun/stepaudio-3-asr-max",
+    "voxtral-mini-transcribe-3.1",
+    "voxtral-small-transcribe-3.1"
   ],
   "image_models": [
     "Anima-base-t2i",
@@ -159,7 +163,11 @@
     "laohu-image-nb-3",
     "laohu-image-nb-3-layer-decomposition",
     "laohu-image-nb-3-layer-decomposition-lowprice",
-    "laohu-image-nb-3-lowprice"
+    "laohu-image-nb-3-lowprice",
+    "comfyui-moss-portrait",
+    "comfyui-wonder-3.5",
+    "laohu-ideogram-4.6",
+    "laohu-image-muse2"
   ],
   "video_models": [
     "FlashVSR_video_upscale",
@@ -346,7 +354,25 @@
     "happywan-prime-t2v",
     "happywan-standard-i2v",
     "happywan-standard-r2v",
-    "happywan-standard-t2v"
+    "happywan-standard-t2v",
+    "seedance-2.6-flash-i2v",
+    "seedance-2.6-flash-lowprice",
+    "seedance-2.6-flash-multi",
+    "seedance-2.6-flash-t2v",
+    "seedance-2.6-global-standard-i2v",
+    "seedance-2.6-global-standard-multi",
+    "seedance-2.6-global-standard-t2v",
+    "seedance-2.6-lowprice",
+    "seedance-2.6-standard-i2v",
+    "seedance-2.6-standard-multi",
+    "seedance-2.6-standard-t2v",
+    "kling-v4.5-preview-t2v",
+    "kling-v4.5-preview-i2v",
+    "kling-v4.5-preview-draft-to-video",
+    "magi-2-per-task",
+    "pixverse-v7",
+    "laohu-video-muse2",
+    "volc-subtitle-erase"
   ],
   "audio_models": [
     "bytedance-seed/seed-tts-3-0",
@@ -419,7 +445,11 @@
     "suno-upload-extend",
     "suno-upsample-tags",
     "suno-vox",
-    "suno-wav"
+    "suno-wav",
+    "stepfun/stepaudio-3-tts",
+    "voxtral-mini-tts-3.1",
+    "laohu/lyria-4",
+    "suno-download"
   ],
   "source_models": [
     {
@@ -861,7 +891,7 @@
       "id": "laohu/gm-4-carbon",
       "object": "model",
       "created": 1626777600,
-      "owned_by": "openai",
+      "owned_by": "openrouter",
       "supported_endpoint_types": [
         "openai"
       ]
@@ -2275,15 +2305,6 @@
       "owned_by": "doubaovideo",
       "supported_endpoint_types": [
         "image-generation"
-      ]
-    },
-    {
-      "id": "qwen/qwen3.6-plus",
-      "object": "model",
-      "created": 1626777600,
-      "owned_by": "openai",
-      "supported_endpoint_types": [
-        "openai"
       ]
     },
     {
@@ -4547,10 +4568,332 @@
       "supported_endpoint_types": [
         "openai"
       ]
+    },
+    {
+      "id": "comfyui-moss-portrait",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "comfyui-wonder-3.5",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash-1214",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openai",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "kling-v4.5-preview-draft-to-video",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "kling-v4.5-preview-i2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "kling-v4.5-preview-t2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu-ideogram-4.6",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu-image-muse2",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu-op-5.6",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu-sn-5.6",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu-video-muse2",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu/g6.3-astra-lowprice",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openai",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu/gm-decision-latest",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "decisions"
+      ]
+    },
+    {
+      "id": "laohu/gm-helium",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu/lyria-4",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "laohu/muse-glimmer-1.5",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "magi-2-per-task",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "pixverse-v7",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "seedance-2.6-flash-i2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai-video"
+      ]
+    },
+    {
+      "id": "seedance-2.6-flash-lowprice",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai-video"
+      ]
+    },
+    {
+      "id": "seedance-2.6-flash-multi",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai-video"
+      ]
+    },
+    {
+      "id": "seedance-2.6-flash-t2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai-video"
+      ]
+    },
+    {
+      "id": "seedance-2.6-global-standard-i2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai-video"
+      ]
+    },
+    {
+      "id": "seedance-2.6-global-standard-multi",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai-video"
+      ]
+    },
+    {
+      "id": "seedance-2.6-global-standard-t2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai-video"
+      ]
+    },
+    {
+      "id": "seedance-2.6-lowprice",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai-video"
+      ]
+    },
+    {
+      "id": "seedance-2.6-standard-i2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai-video"
+      ]
+    },
+    {
+      "id": "seedance-2.6-standard-multi",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai-video"
+      ]
+    },
+    {
+      "id": "seedance-2.6-standard-t2v",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai-video"
+      ]
+    },
+    {
+      "id": "stepfun/stepaudio-3-asr-max",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "audio-transcription"
+      ]
+    },
+    {
+      "id": "stepfun/stepaudio-3-tts",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "suno-download",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "apimart music",
+      "supported_endpoint_types": []
+    },
+    {
+      "id": "volc-subtitle-erase",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "voxtral-mini-transcribe-3.1",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "audio-transcription"
+      ]
+    },
+    {
+      "id": "voxtral-mini-tts-3.1",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "doubaovideo",
+      "supported_endpoint_types": [
+        "openai"
+      ]
+    },
+    {
+      "id": "voxtral-small-transcribe-3.1",
+      "object": "model",
+      "created": 1626777600,
+      "owned_by": "openrouter",
+      "supported_endpoint_types": [
+        "audio-transcription"
+      ]
     }
   ],
-  "source_model_count": 468,
-  "source_retrieved_at": "2026-12-14T05:09:07.894483+00:00",
+  "source_model_count": 503,
+  "source_retrieved_at": "2026-12-22T08:55:24.543056+00:00",
   "unclassified_models": [
     "hitem3d-portrait-v2.1-image-to-3d",
     "hitem3d-portrait-v2.1-multi-image-to-3d",
@@ -4618,7 +4961,7 @@
   "source_document": {
     "url": "https://api.lao-hu.com/docs/llms.txt",
     "kind": "official_documented",
-    "checked_at": "2026-12-14",
-    "sha256": "4436c73323ea88b4e1ac29cfdd2113912d4ba441f6ec09acab6ec8974383405a"
+    "checked_at": "2026-12-22",
+    "sha256": "c1a1b3e91d10bafcb340b27f13c80cddafd6b7352020f5a4083f41f9cbde1add"
   }
 }

@@ -1316,6 +1316,7 @@
     </style>
     <link rel="stylesheet" href="/static/css/studio-theme-palettes.css?v=2026.11.19.garden">
     <link rel="stylesheet" href="/static/css/studio-ui-polish.css?v=2026.10.04.theme-1">
+    <link rel="stylesheet" href="/static/css/studio-project-tabs.css">
 </head>
 
 <body>
@@ -1596,6 +1597,8 @@
         </div>
     </div>
 
+    <script src="/static/vendor/js/lucide.js"></script>
+    <script src="/static/js/studio-project-tabs.js"></script>
     <script>
         function generateUUID() {
             if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -1686,9 +1689,8 @@
             if(!PAGE_IDS.includes(id)) id = DEFAULT_PAGE_ID;
             document.querySelectorAll('.nav-item,.side-pill').forEach(n => n.classList.remove('active'));
             if(el) el.classList.add('active');
-            document.querySelectorAll('iframe').forEach(f => f.classList.remove('active'));
             const target = document.getElementById('frame-' + id);
-            target.classList.add('active');
+            StudioProjectTabs.activate(id, target);
             if (!target.src) target.src = target.dataset.src;
             if(!options.skipRemember) localStorage.setItem(ACTIVE_PAGE_KEY, id);
             // sync theme to newly activated iframe
@@ -1727,7 +1729,8 @@
 
         function restoreActivePage() {
             restoreSidebarPinned();
-            const id = PAGE_IDS.includes(localStorage.getItem(ACTIVE_PAGE_KEY)) ? localStorage.getItem(ACTIVE_PAGE_KEY) : DEFAULT_PAGE_ID;
+            const savedPage = StudioProjectTabs.entryModule || localStorage.getItem(ACTIVE_PAGE_KEY);
+            const id = PAGE_IDS.includes(savedPage) ? savedPage : DEFAULT_PAGE_ID;
             restoreSidebarSettings(id);
             const trigger = document.querySelector(`[onclick*="'${id}'"],[onclick*='"${id}"']`);
             switchUI(trigger, id, { skipRemember:true });
@@ -1771,10 +1774,9 @@
                         iframe.contentWindow.postMessage(data, location.origin);
                     }
                 } else if (data.type === 'canvas_updated') {
-                    const iframe = document.querySelector('iframe.active');
-                    if (iframe && iframe.contentWindow) {
-                        iframe.contentWindow.postMessage(data, location.origin);
-                    }
+                    document.querySelectorAll('iframe.active, iframe[data-project-module="canvas"]').forEach(frame => {
+                        frame.contentWindow?.postMessage(data, location.origin);
+                    });
                 } else if (data.type === 'asset_library_updated') {
                     document.querySelectorAll('iframe').forEach(iframe => {
                         if (iframe && iframe.contentWindow) iframe.contentWindow.postMessage(data, location.origin);

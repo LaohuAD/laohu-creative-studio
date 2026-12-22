@@ -1,21 +1,21 @@
 {
-  "version": "2026.12.17.1",
-  "updated_at": "2026-12-17T15:25:23+08:00",
+  "version": "2026.12.22.1",
+  "updated_at": "2026-12-22T17:06:06+08:00",
   "items": [
     {
       "type": "feature",
-      "text": "普通安装版可在「设置 → 软件更新」关闭自动更新。默认后台下载正式版，下次启动服务时安装。旧版用户请先点击左下角更新按钮，确认本次安装。",
-      "text_en": "Confirm this update once from the sidebar. Standard installations then download official releases in the background and install on next launch. Turn this off in Settings → Updates."
+      "text": "同一板块的项目可在工作台内用标签切换。左侧目录支持搜索和置顶，右键项目可接入 Agent、在新窗口打开或使用该板块的管理操作。",
+      "text_en": "Switch projects in named workspace tabs. Search or pin projects in the sidebar and right-click for Agent access, a separate window or project actions."
     },
     {
       "type": "improvement",
-      "text": "模型小屋在模型列表、运行模式和价格对比中展示单价、计费单位和适用条件，并区分历史参考和实际用量。",
-      "text_en": "See published rates, units, billing conditions and historical estimates in Laohu model lists, mode selection and comparison."
+      "text": "短剧和小说目录的箭头随展开、收起状态切换，悬停可查看下一步操作。",
+      "text_en": "Script and novel directory buttons now show the next action with a directional icon and tooltip."
     },
     {
-      "type": "fix",
-      "text": "虚拟形象检查图层时，复制的参数跟随最新预览帧。",
-      "text_en": "Copied layer parameters follow the latest preview frame."
+      "type": "feature",
+      "text": "模型小屋新增 Seedance 2.6、可灵 4.5 Preview、Muse 2、Lyria 4、语音转写等 36 个选项。请在模型管理中按需启用，已有选择保持不变。",
+      "text_en": "36 new Laohu options include Seedance 2.6, Kling 4.5 Preview, Muse 2, Lyria 4 and transcription. Enable them in model management. Existing selections are preserved."
     }
   ]
 }

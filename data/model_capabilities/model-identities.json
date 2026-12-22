@@ -644,6 +644,69 @@
         "zh": "HappyWan",
         "en": "HappyWan"
       }
+    },
+    {
+      "id": "series-text-stepaudio",
+      "label": {
+        "zh": "StepAudio",
+        "en": "StepAudio"
+      }
+    },
+    {
+      "id": "series-text-voxtral",
+      "label": {
+        "zh": "Voxtral",
+        "en": "Voxtral"
+      }
+    },
+    {
+      "id": "series-image-wonder",
+      "label": {
+        "zh": "Wonder",
+        "en": "Wonder"
+      }
+    },
+    {
+      "id": "series-image-muse",
+      "label": {
+        "zh": "Muse Image",
+        "en": "Muse Image"
+      }
+    },
+    {
+      "id": "series-audio-stepaudio",
+      "label": {
+        "zh": "StepAudio",
+        "en": "StepAudio"
+      }
+    },
+    {
+      "id": "series-audio-voxtral",
+      "label": {
+        "zh": "Voxtral",
+        "en": "Voxtral"
+      }
+    },
+    {
+      "id": "series-music-lyria",
+      "label": {
+        "zh": "Lyria",
+        "en": "Lyria"
+      }
+    },
+    {
+      "id": "series-video-muse",
+      "label": {
+        "zh": "Muse Video",
+        "en": "Muse Video"
+      }
+    },
+    {
+      "id": "series-video-volc",
+      "label": {
+        "zh": "Volcengine",
+        "en": "Volcengine"
+      }
     }
   ],
   "bindings": [
@@ -17983,6 +18046,614 @@
         "status": "reviewed",
         "source_ref": "https://api.lao-hu.com/docs/llms.txt",
         "matched_token": "happywan-standard-t2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "deepseek/deepseek-v4.1-flash-1214",
+        "node_type": "text_generation",
+        "operation": "chat"
+      },
+      "canonical_family_id": "series-text-deepseek",
+      "display_mode": "V4.1 Flash 1214",
+      "display_mode_en": "V4.1 Flash 1214",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "deepseek/deepseek-v4.1-flash-1214"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu-op-5.6",
+        "node_type": "text_generation",
+        "operation": "chat"
+      },
+      "canonical_family_id": "series-text-claude",
+      "display_mode": "Opus 5.6",
+      "display_mode_en": "Opus 5.6",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu-op-5.6"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu-sn-5.6",
+        "node_type": "text_generation",
+        "operation": "chat"
+      },
+      "canonical_family_id": "series-text-claude",
+      "display_mode": "Sonnet 5.6",
+      "display_mode_en": "Sonnet 5.6",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu-sn-5.6"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu/g6.3-astra-lowprice",
+        "node_type": "text_generation",
+        "operation": "chat"
+      },
+      "canonical_family_id": "series-text-gpt",
+      "display_mode": "6.3 Astra · 低价版",
+      "display_mode_en": "6.3 Astra · Low price",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu/g6.3-astra-lowprice"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu/gm-helium",
+        "node_type": "text_generation",
+        "operation": "chat"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Helium",
+      "display_mode_en": "Helium",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu/gm-helium"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu/muse-glimmer-1.5",
+        "node_type": "text_generation",
+        "operation": "chat"
+      },
+      "canonical_family_id": "series-text-muse",
+      "display_mode": "Glimmer 1.5",
+      "display_mode_en": "Glimmer 1.5",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu/muse-glimmer-1.5"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu/gm-decision-latest",
+        "node_type": "text_generation",
+        "operation": "structured_decision"
+      },
+      "canonical_family_id": "series-text-gemini",
+      "display_mode": "Decision · 结构化决策",
+      "display_mode_en": "Decision · Latest",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu/gm-decision-latest"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "stepfun/stepaudio-3-asr-max",
+        "node_type": "text_generation",
+        "operation": "transcription"
+      },
+      "canonical_family_id": "series-text-stepaudio",
+      "display_mode": "3 ASR Max · 语音转写",
+      "display_mode_en": "3 ASR Max · Transcription",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "stepfun/stepaudio-3-asr-max"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "voxtral-mini-transcribe-3.1",
+        "node_type": "text_generation",
+        "operation": "transcription"
+      },
+      "canonical_family_id": "series-text-voxtral",
+      "display_mode": "Mini 3.1 · 语音转写",
+      "display_mode_en": "Mini 3.1 · Transcription",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "voxtral-mini-transcribe-3.1"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "voxtral-small-transcribe-3.1",
+        "node_type": "text_generation",
+        "operation": "transcription"
+      },
+      "canonical_family_id": "series-text-voxtral",
+      "display_mode": "Small 3.1 · 语音转写",
+      "display_mode_en": "Small 3.1 · Transcription",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "voxtral-small-transcribe-3.1"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "comfyui-moss-portrait",
+        "node_type": "image_generation",
+        "operation": "text_to_image"
+      },
+      "canonical_family_id": "series-image-moss-image",
+      "display_mode": "人像写真",
+      "display_mode_en": "Portrait",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "comfyui-moss-portrait"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "comfyui-wonder-3.5",
+        "node_type": "image_generation",
+        "operation": "image_upscale"
+      },
+      "canonical_family_id": "series-image-wonder",
+      "display_mode": "3.5 · 图片放大",
+      "display_mode_en": "3.5 · Upscale",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "comfyui-wonder-3.5"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu-ideogram-4.6",
+        "node_type": "image_generation",
+        "operation": "text_or_reference_to_image"
+      },
+      "canonical_family_id": "series-image-ideogram",
+      "display_mode": "4.6 · 文生图 / 编辑",
+      "display_mode_en": "4.6 · Generate / edit",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu-ideogram-4.6"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu-image-muse2",
+        "node_type": "image_generation",
+        "operation": "text_or_reference_to_image"
+      },
+      "canonical_family_id": "series-image-muse",
+      "display_mode": "2 · 文生图 / 参考图",
+      "display_mode_en": "2 · Generate / reference",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu-image-muse2"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "stepfun/stepaudio-3-tts",
+        "node_type": "audio_generation",
+        "operation": "text_to_speech"
+      },
+      "canonical_family_id": "series-audio-stepaudio",
+      "display_mode": "3 TTS",
+      "display_mode_en": "3 TTS",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "stepfun/stepaudio-3-tts"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "voxtral-mini-tts-3.1",
+        "node_type": "audio_generation",
+        "operation": "text_to_speech"
+      },
+      "canonical_family_id": "series-audio-voxtral",
+      "display_mode": "Mini TTS 3.1",
+      "display_mode_en": "Mini TTS 3.1",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "voxtral-mini-tts-3.1"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu/lyria-4",
+        "node_type": "music_generation",
+        "operation": "music_song"
+      },
+      "canonical_family_id": "series-music-lyria",
+      "display_mode": "4 · 歌曲 / 纯音乐",
+      "display_mode_en": "4 · Song / instrumental",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu/lyria-4"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "suno-download",
+        "node_type": "music_generation",
+        "operation": "music_download"
+      },
+      "canonical_family_id": "series-music-suno",
+      "display_mode": "下载歌曲",
+      "display_mode_en": "Download track",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "suno-download"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.6-flash-i2v",
+        "node_type": "video_generation",
+        "operation": "image_to_video"
+      },
+      "canonical_family_id": "series-video-seedance",
+      "display_mode": "2.6 Flash · 首尾帧",
+      "display_mode_en": "2.6 Flash · Image to video",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "seedance-2.6-flash-i2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.6-flash-lowprice",
+        "node_type": "video_generation",
+        "operation": "text_or_reference_to_video"
+      },
+      "canonical_family_id": "series-video-seedance",
+      "display_mode": "2.6 Flash · 特价版",
+      "display_mode_en": "2.6 Flash · Low price",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "seedance-2.6-flash-lowprice"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.6-flash-multi",
+        "node_type": "video_generation",
+        "operation": "multimodal_to_video"
+      },
+      "canonical_family_id": "series-video-seedance",
+      "display_mode": "2.6 Flash · 多模态",
+      "display_mode_en": "2.6 Flash · Multimodal",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "seedance-2.6-flash-multi"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.6-flash-t2v",
+        "node_type": "video_generation",
+        "operation": "text_to_video"
+      },
+      "canonical_family_id": "series-video-seedance",
+      "display_mode": "2.6 Flash · 文生视频",
+      "display_mode_en": "2.6 Flash · Text to video",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "seedance-2.6-flash-t2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.6-global-standard-i2v",
+        "node_type": "video_generation",
+        "operation": "image_to_video"
+      },
+      "canonical_family_id": "series-video-seedance",
+      "display_mode": "2.6 Global Standard · 首尾帧",
+      "display_mode_en": "2.6 Global Standard · Image to video",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "seedance-2.6-global-standard-i2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.6-global-standard-multi",
+        "node_type": "video_generation",
+        "operation": "multimodal_to_video"
+      },
+      "canonical_family_id": "series-video-seedance",
+      "display_mode": "2.6 Global Standard · 多模态",
+      "display_mode_en": "2.6 Global Standard · Multimodal",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "seedance-2.6-global-standard-multi"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.6-global-standard-t2v",
+        "node_type": "video_generation",
+        "operation": "text_to_video"
+      },
+      "canonical_family_id": "series-video-seedance",
+      "display_mode": "2.6 Global Standard · 文生视频",
+      "display_mode_en": "2.6 Global Standard · Text to video",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "seedance-2.6-global-standard-t2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.6-lowprice",
+        "node_type": "video_generation",
+        "operation": "text_or_reference_to_video"
+      },
+      "canonical_family_id": "series-video-seedance",
+      "display_mode": "2.6 Standard · 特价版",
+      "display_mode_en": "2.6 Standard · Low price",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "seedance-2.6-lowprice"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.6-standard-i2v",
+        "node_type": "video_generation",
+        "operation": "image_to_video"
+      },
+      "canonical_family_id": "series-video-seedance",
+      "display_mode": "2.6 Standard · 首尾帧",
+      "display_mode_en": "2.6 Standard · Image to video",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "seedance-2.6-standard-i2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.6-standard-multi",
+        "node_type": "video_generation",
+        "operation": "multimodal_to_video"
+      },
+      "canonical_family_id": "series-video-seedance",
+      "display_mode": "2.6 Standard · 多模态",
+      "display_mode_en": "2.6 Standard · Multimodal",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "seedance-2.6-standard-multi"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "seedance-2.6-standard-t2v",
+        "node_type": "video_generation",
+        "operation": "text_to_video"
+      },
+      "canonical_family_id": "series-video-seedance",
+      "display_mode": "2.6 Standard · 文生视频",
+      "display_mode_en": "2.6 Standard · Text to video",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "seedance-2.6-standard-t2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "kling-v4.5-preview-t2v",
+        "node_type": "video_generation",
+        "operation": "text_to_video"
+      },
+      "canonical_family_id": "series-video-kling",
+      "display_mode": "4.5 Preview · 文生视频",
+      "display_mode_en": "4.5 Preview · Text to video",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "kling-v4.5-preview-t2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "kling-v4.5-preview-i2v",
+        "node_type": "video_generation",
+        "operation": "image_to_video"
+      },
+      "canonical_family_id": "series-video-kling",
+      "display_mode": "4.5 Preview · 首尾帧",
+      "display_mode_en": "4.5 Preview · Image to video",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "kling-v4.5-preview-i2v"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "kling-v4.5-preview-draft-to-video",
+        "node_type": "video_generation",
+        "operation": "draft_to_video"
+      },
+      "canonical_family_id": "series-video-kling",
+      "display_mode": "4.5 Preview · 样片转正片",
+      "display_mode_en": "4.5 Preview · Draft to video",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "kling-v4.5-preview-draft-to-video"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "magi-2-per-task",
+        "node_type": "video_generation",
+        "operation": "text_or_reference_to_video"
+      },
+      "canonical_family_id": "series-video-magi",
+      "display_mode": "2 · 按条计费",
+      "display_mode_en": "2 · Per task",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "magi-2-per-task"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "pixverse-v7",
+        "node_type": "video_generation",
+        "operation": "text_or_reference_to_video"
+      },
+      "canonical_family_id": "series-video-pixverse",
+      "display_mode": "V7 · 文生 / 首帧 / 参考",
+      "display_mode_en": "V7 · Text / frame / reference",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "pixverse-v7"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu-video-muse2",
+        "node_type": "video_generation",
+        "operation": "text_or_reference_to_video"
+      },
+      "canonical_family_id": "series-video-muse",
+      "display_mode": "2 · 文生 / 首帧 / 参考",
+      "display_mode_en": "2 · Text / frame / reference",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu-video-muse2"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "volc-subtitle-erase",
+        "node_type": "video_generation",
+        "operation": "subtitle_erase"
+      },
+      "canonical_family_id": "series-video-volc",
+      "display_mode": "视频字幕擦除",
+      "display_mode_en": "Subtitle removal",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "volc-subtitle-erase"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu-image-muse",
+        "node_type": "image_generation",
+        "operation": "text_or_reference_to_image"
+      },
+      "canonical_family_id": "series-image-muse",
+      "display_mode": "1 · 原版",
+      "display_mode_en": "1 · Original",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu-image-muse"
+      }
+    },
+    {
+      "match": {
+        "capability_provider_id": "ai-money",
+        "model_id": "laohu-video-muse",
+        "node_type": "video_generation",
+        "operation": "text_or_reference_to_video"
+      },
+      "canonical_family_id": "series-video-muse",
+      "display_mode": "1 · 原版",
+      "display_mode_en": "1 · Original",
+      "evidence": {
+        "status": "reviewed",
+        "source_ref": "https://api.lao-hu.com/docs/llms.txt",
+        "matched_token": "laohu-video-muse"
       }
     }
   ]

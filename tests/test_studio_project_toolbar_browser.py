@@ -202,6 +202,92 @@ class StudioProjectToolbarBrowserTests(unittest.TestCase):
                         return valid && !grid.classList.contains('compact');
                     })()"""))
 
+    def test_workbench_tabs_preserve_editor_and_directory(self):
+        browser = self.browser
+        browser.navigate("shell", "light", 1440)
+        report = browser.evaluate("""(async()=>{
+          const find=s=>document.querySelector(s), wait=async fn=>{
+            for(let i=0;i<160;i++){if(fn())return;await new Promise(r=>setTimeout(r,25))}
+            throw Error("Project view unavailable");
+          };
+          const shelf=find('#frame-canvas'), open='[data-card-action=open]';
+          let popups=0;
+          shelf.contentWindow.open=()=>{popups++;return null};
+          shelf.contentDocument.querySelector(open).click();
+          const first=find('iframe.active');
+          await wait(()=>first.contentDocument?.querySelector('#smartTitle')?.textContent==='安全画布样例');
+          const original=first.contentDocument;
+          const rows=Array.from({length:55},(_,i)=>({id:i?'tab-'+i:'safe-canvas',module:'canvas',
+            url:'/static/smart-canvas.html?id=brand-fixture', name:'安全视觉验收样例 · 第 '+i+' 集'}));
+          const realFetch=shelf.contentWindow.fetch.bind(shelf.contentWindow);
+          shelf.contentWindow.fetch=(url,opts)=>String(url).startsWith('/api/studio/projects?')
+            ? Promise.resolve(Response.json({projects:rows})):realFetch(url,opts);
+          find('.pt-home').click();
+          await wait(()=>shelf.contentDocument.querySelectorAll(open).length===55);
+          shelf.contentDocument.querySelector(open).click();
+          const dir=find('.pt-projects');
+          dir.scrollTop=915;
+          await new Promise(r=>requestAnimationFrame(r));
+          const start=dir.scrollTop;
+          for(const id of ['tab-25','tab-26','tab-25'])find('.pt-projects [data-open-id="'+id+'"]').click();
+          const count=document.querySelectorAll('.pt-tab').length;
+          const target=find('.pt-tabs [data-open-id="tab-26"]');
+          target.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:1430,clientY:970}));
+          const menu=find('.pt-context:popover-open');
+          const menuItems=[...menu.querySelectorAll('button')].map(el=>el.dataset.cardAction);
+          const menuBounds=menu.getBoundingClientRect();
+          const fits=menuBounds.right<=innerWidth && menuBounds.bottom<=innerHeight;
+          let connection='';
+          shelf.contentWindow.fetch=(url,opts)=>{
+            if(!String(url).includes('/connection?'))return realFetch(url,opts);
+            connection=String(url);
+            return Promise.resolve(Response.json({module:'canvas',project_id:'tab-26',text:'target-26'}));
+          };
+          menu.querySelector('[data-card-action=connect]').click();
+          await wait(()=>find('#studioConnectionDialog[open]'));
+          const instructions=find('#studioConnectionDialog textarea').value;
+          const stayed=find('iframe.active').dataset.projectId;
+          find('#studioConnectionDialog [data-close]').click();
+          shelf.contentWindow.fetch=(url,opts)=>String(url).startsWith('/api/studio/projects?')
+            ? Promise.resolve(Response.json({projects:rows})):realFetch(url,opts);
+          find('.pt-list').click();
+          const search=find('.pt-picker input');
+          search.value='26';search.dispatchEvent(new Event('input'));
+          find('.pt-results button').click();
+          const result=find('iframe.active').dataset.projectId;
+          find('[data-close="tab-26"]').click();
+          const previous=find('iframe.active').dataset.projectId;
+          find('#nav-novel').click();
+          document.querySelector('.sidebar nav .nav-item').click();
+          await wait(()=>find('iframe.active')?.dataset.projectId==='tab-25');
+          find('[data-close="tab-25"]').click();
+          const restored=find('iframe.active').contentDocument===original;
+          const end=dir.scrollTop;
+          const guard=e=>e.preventDefault();
+          first.contentWindow.addEventListener('beforeunload',guard);
+          find('.pt-close').click();
+          await wait(()=>find('.studio-dialog-btn'));
+          find('.studio-dialog-btn').click();
+          await new Promise(r=>setTimeout(r,20));
+          const retained=first.isConnected;
+          first.contentWindow.removeEventListener('beforeunload',guard);
+          find('.pt-close').click();
+          return {count,popups,result,previous,restored,retained,start,end,menuItems,connection,instructions,stayed,fits,
+            manager:find('iframe.active')===shelf,remaining:document.querySelectorAll('.pt-tab').length};
+        })()""")
+        self.assertEqual(report["count"], 3, report)
+        self.assertEqual(report["popups"], 0, report)
+        self.assertEqual(report["menuItems"], ["open","connect","separate","rename","media","export-json","export-zip","delete"])
+        self.assertTrue(report["fits"], report)
+        self.assertIn("/tab-26/connection?module=canvas", report["connection"])
+        self.assertEqual((report["instructions"], report["stayed"]), ("target-26", "tab-25"))
+        self.assertEqual(report["result"], "tab-26", report)
+        self.assertEqual(report["previous"], "tab-25", report)
+        self.assertGreater(report["start"], 0, report)
+        self.assertEqual(report["end"], report["start"], report)
+        self.assertTrue(report["restored"] and report["retained"] and report["manager"], report)
+        self.assertEqual(report["remaining"], 0, report)
+
     def test_sidebar_module_navigation_keeps_click_target_and_compact_spacing(self):
         browser = self.browser
         for width in (1440, 1280):
